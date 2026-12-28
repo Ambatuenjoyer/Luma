@@ -13,7 +13,7 @@ enum class Act {
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
-  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, LightRelease, MediaBack, MediaSkip,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
@@ -21,7 +21,7 @@ struct Light { std::wstring id, name; bool on = false; unsigned color = 0xffffff
   int kelvin = 0; bool online = true, follow = false, tuned = false; std::wstring icon = L"bulb";
   std::wstring effect, area = L"all"; std::vector<unsigned> palette; int speed = 40;
   bool split = false, flip = false, in = true;  // in: part of the scene that is being edited
-  bool usb = false, own = false; std::wstring busy, effect_name; }; // busy: the other program that drives it
+  bool usb = false, own = false; float match[4] = {1, 1, 1, .5f}; std::wstring busy, effect_name; }; // match: red, green, blue, colour strength (half = unchanged); busy: the other program that drives it
 struct Fx { std::wstring id, title, by; bool favorite = false; int missing = 0; };
 struct FxSetting { std::wstring key, label, type, text; double min = 0, max = 100, number = 0; unsigned color = 0; float hue = 0, sat = 1, val = 1; std::vector<std::wstring> values; };
 struct FxPage { std::wstring id, title, missing, error; std::vector<FxSetting> settings; };
@@ -47,7 +47,7 @@ struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph =
 struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false; };
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
 enum class Net { None, Wired, Wifi };
-enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect };
+enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match };
 struct Model {
   std::wstring title, time, date, network = L"Offline";
   Net net = Net::None;
@@ -62,6 +62,7 @@ struct Model {
   std::vector<Light> lights;
   std::vector<Fx> effects;
   FxPage fx;
+  std::wstring match; // the colour every light shows for comparison
   bool gaming = false; std::wstring game; // the effect that is shown while a game runs
   bool fx_back = false; // the settings were opened from the light, not from the list
   int fx_light = -1; // which light an effect is being chosen for, -1 = all
@@ -123,6 +124,7 @@ constexpr struct { wchar_t const *id, *glyph; } LightIcons[] = {{L"bulb", icon::
 constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10, FxRows = 7, SettingRows = 7;
 constexpr struct { wchar_t const *id, *name; } LightModes[] = {{L"", L"Color"}, {L"screen", L"DreamView"}, {L"breathe", L"Breathe"},
   {L"cycle", L"Cycle"}, {L"wave", L"Wave"}, {L"candle", L"Candle"}, {L"html:", L"Effects"}};
+constexpr unsigned MatchColors[] = {0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0x853DDD, 0xED4575};
 constexpr struct { wchar_t const *id, *name; } Areas[] = {{L"all", L"All"}, {L"left", L"Left"}, {L"right", L"Right"}, {L"top", L"Top"}, {L"bottom", L"Bottom"}};
 inline wchar_t const* light_icon(Light const& l) {
   for (auto& i : LightIcons) if (l.icon == i.id) return i.glyph;
@@ -525,6 +527,7 @@ class Painter {
       case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
       case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + 108;
       case Page::Device: return m.in_scene ? 390.f : 506.f;
+      case Page::Match: return 408.f;
       case Page::Scenes: return 56 + (m.scenes.empty() ? 56 : scene_rows(m) * 44.f) + 8 + 44 + 10;
       case Page::SceneEdit: return 126 + (std::min)(EditRows, int(m.open.size())) * 46.f + 3 * 46 + 12;
       case Page::Notes: return m.notes.empty() ? 156.f : 56 + (std::min)(NoteRows, int(m.notes.size())) * 72.f + 6;
@@ -554,6 +557,7 @@ class Painter {
       case Page::Device: return device(m);
       case Page::Scenes: return scenes(m);
       case Page::Effects: return effects(m);
+      case Page::Match: return match(m);
       case Page::Effect: return settings(m);
       case Page::SceneEdit: return scene_edit(m);
       case Page::Notes: return notes(m);
@@ -993,6 +997,28 @@ class Painter {
     float w = (Wide - 8) / 2;
     chip({Pad, 246, Pad + w, 278}, L"Its settings", false, Act::EffectOpen, -1);
     chip({Pad + w + 8, 246, FlyoutWidth - Pad, 278}, L"Another effect", false, Act::EffectsOne, 0);
+    chip({Pad, 288, FlyoutWidth - Pad, 320}, L"Match its colors to the other lights", false, Act::MatchOpen, 0);
+  }
+  // Lights show one and the same value differently. Here all of them show one colour while this one is adjusted.
+  void match(Model const& m) {
+    if (!has_device(m)) return lights(m);
+    auto& l = m.set()[m.device];
+    header(L"Match " + l.name);
+    c.text(L"All lights with an effect show this color:", {Pad, 50, FlyoutWidth - Pad, 72}, Align::Left, .6f, false, -1);
+    float step = (Wide - 30) / 5;
+    for (int i = 0; i < int(std::size(MatchColors)); i++) {
+      wchar_t hex[8]; swprintf_s(hex, L"#%06X", MatchColors[i]);
+      dab(Pad + 15 + i * step, 98, MatchColors[i], m.match == hex, Act::MatchShow, i);
+    }
+    wchar_t const* names[] = {L"Red", L"Green", L"Blue", L"Color strength"};
+    for (int i = 0; i < 4; i++) {
+      float y = 128 + i * 50.f;
+      label(names[i], std::to_wstring(int(l.match[i] * (i == 3 ? 200 : 100) + .5f)) + L"%", y);
+      slider({Pad + 8, y + 18, FlyoutWidth - Pad - 8, y + 44}, l.match[i], Act::MatchSlide, true);
+      v.hits.back().arg = i;
+    }
+    c.text(L"Going back shows the effect again.", {Pad, 328, FlyoutWidth - Pad, 348}, Align::Left, .55f, false, -2);
+    chip({Pad, 358, FlyoutWidth - Pad, 392}, L"Start over", false, Act::MatchReset, 0);
   }
   void dream(Light const& l) {
     if (l.usb) {

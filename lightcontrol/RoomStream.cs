@@ -26,7 +26,7 @@ namespace GoveeDreamView
         {
             public GoveeClient Client;       // or, for a light on USB:
             public UsbLight Usb;
-            public double[] Place, Gain;
+            public double[] Place, Gain; public int Vivid = 100;
             public string Ip, Area;
             public bool Split, Flip, Bars;   // Bars: two upright bars, left and right of the screen, on one controller
             public LightLook Look;
@@ -49,6 +49,7 @@ namespace GoveeDreamView
         private readonly ScriptHost _scripts;
         private Thread _worker;
         private bool _stop;
+        private string _same; private long _sameUntil;
 
         public RoomStream(Func<Config> cfg, Func<Config, IScreen> open, int port = 4003, UsbLights usb = null, ScriptHost scripts = null) { _cfg = cfg; _open = open; _port = port; _usb = usb; _scripts = scripts; }
 
@@ -65,10 +66,21 @@ namespace GoveeDreamView
                     if (d.Usb && usb == null) return;
                     _targets[d.Id] = t = new Target { Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, false, _port), Started = _clock.ElapsedMilliseconds };
                 }
-                t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray();
+                t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray(); t.Vivid = d.Vivid;
                 t.Area = d.Area; t.Split = d.Split; t.Bars = d.Split && d.Sku == "H6047"; t.Flip = d.Flip; t.Look = look;
                 if (_worker == null) { _worker = new Thread(Run) { IsBackground = true, Name = "room-stream" }; _worker.Start(); }
             }
+        }
+
+        // The colour all moving lights show for comparison, or null.
+        public string Comparing { get { lock (_gate) return _same != null && _clock.ElapsedMilliseconds < _sameUntil ? _same : null; } }
+        public void Compare(string color) { lock (_gate) { _same = color; _sameUntil = _clock.ElapsedMilliseconds + 60000; } }
+        private bool Same(double[] want)
+        {
+            var hex = Comparing; if (hex == null) return false;
+            int c = Rgb(hex);
+            for (int i = 0; i < want.Length; i += 3) { want[i] = c >> 16; want[i + 1] = c >> 8 & 255; want[i + 2] = c & 255; }
+            return true;
         }
 
         // After sleep a light has left the stream mode, without saying so.
@@ -149,7 +161,8 @@ namespace GoveeDreamView
             int n = t.Bars ? cfg.BarSegments * 2 : t.Split ? Segments : 1;
             var bars = t.Bars && t.Place == null ? Uprights(cfg, t.Flip) : null;
             var want = new double[n * 3];
-            if (t.Look.Effect.StartsWith(ScriptMark))
+            if (Same(want)) { }
+            else if (t.Look.Effect.StartsWith(ScriptMark))
             {
                 var drawn = _scripts?.Get(t.Look.Effect.Substring(ScriptMark.Length));
                 if (drawn == null) return;
@@ -182,7 +195,7 @@ namespace GoveeDreamView
             var want = new double[n * 3];
             bool script = look.Effect.StartsWith(ScriptMark);
             var from = !look.On ? null : script ? _scripts?.Get(look.Effect.Substring(ScriptMark.Length)) : look.Ambient ? screen : null;
-            if (!look.On) { }
+            if (!look.On || Same(want)) { }
             else if (script || look.Ambient)
             {
                 if (from == null) return;
@@ -210,7 +223,16 @@ namespace GoveeDreamView
             t.Last = rgb; u.Send(rgb);
         }
         // How much of its red, green and blue this light should show, to match the others.
-        private static void Tune(Target t, double[] rgb) { if (t.Gain != null) for (int i = 0; i < rgb.Length; i++) rgb[i] *= t.Gain[i % 3]; }
+        private static void Tune(Target t, double[] rgb)
+        {
+            if (t.Vivid != 100)
+                for (int i = 0; i + 2 < rgb.Length; i += 3)
+                {
+                    double grey = .299 * rgb[i] + .587 * rgb[i + 1] + .114 * rgb[i + 2];
+                    for (int k = i; k < i + 3; k++) rgb[k] = Math.Max(0, Math.Min(255, grey + (rgb[k] - grey) * t.Vivid / 100.0));
+                }
+            if (t.Gain != null) for (int i = 0; i < rgb.Length; i++) rgb[i] *= t.Gain[i % 3];
+        }
         private static int White(int kelvin)
         {
             double k = kelvin / 100.0, r = k <= 66 ? 255 : 329.7 * Math.Pow(k - 60, -.1332), g = k <= 66 ? 99.47 * Math.Log(k) - 161.1 : 288.1 * Math.Pow(k - 60, -.0755), b = k >= 66 ? 255 : k <= 19 ? 0 : 138.5 * Math.Log(k - 10) - 305;

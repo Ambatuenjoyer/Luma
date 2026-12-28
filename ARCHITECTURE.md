@@ -74,6 +74,7 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
     {"op":"effects"}  {"op":"effect.info|defaults","id"}  {"op":"effect.set","id","values":{}}  {"op":"effect.favorite","id","on"}
     {"op":"effect.preset","id","name"}  {"op":"effect.import","path"}  {"op":"effect.all","id"}  {"op":"event","name","value"}
     {"op":"game","id":"effect","on":true}   LOOK "effect" also takes "html:<file>"
+    {"op":"match","color":"#RRGGBB"} shows one color on all moving lights for a minute, to compare them. "set" takes "gain":[r,g,b] (0-1) and "vivid" (0-200).
 
 ### Games
 

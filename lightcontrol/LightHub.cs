@@ -38,6 +38,7 @@ namespace GoveeDreamView
         public bool Own { get; set; }             // USB only: Luma lights it. Off until the person sets something.
         public List<double> Place { get; set; }   // x, y, width, height on the room picture; null = by Area
         public List<double> Gain { get; set; }    // red, green, blue, 0-1, to match the other lights
+        public int Vivid { get; set; } = 100;    // colour strength in percent, for lights that look pale or too strong
         [ScriptIgnore] public bool Usb => Id.StartsWith("usb:");
         [ScriptIgnore] public DateTime Seen;     // last answer from the device
         [ScriptIgnore] public DateTime Touched;  // last command: a status sent before it must not undo it
@@ -172,6 +173,9 @@ namespace GoveeDreamView
                         foreach (var d in _store.Devices.Where(d => Online(d) && (!d.Usb || d.Own))) Apply(d, With(d.Look, l => l.On = Bool(q, "on")));
                         _dirty = true;
                         break;
+                    case "match": // one colour on every moving light, to compare them by eye. It ends by itself.
+                        _stream?.Compare(Str(q, "color") == "" ? null : Hex(Str(q, "color")));
+                        break;
                     case "release": // the device goes back to its own lighting
                         var gone = Find(Str(q, "id"));
                         if (!gone.Usb) throw new ArgumentException("Only for lights on USB.");
@@ -295,6 +299,8 @@ namespace GoveeDreamView
             if (q.ContainsKey("flip")) { d.Flip = Bool(q, "flip"); meta = true; }
             if (q.ContainsKey("place")) { d.Place = Numbers(q, "place", 4); if (d.Place != null && (d.Place[2] < .01 || d.Place[3] < .01 || d.Place[0] + d.Place[2] > 1.001 || d.Place[1] + d.Place[3] > 1.001)) { d.Place = null; throw new ArgumentException("place must lie inside the picture."); } meta = true; }
             if (q.ContainsKey("gain")) { d.Gain = Numbers(q, "gain", 3); meta = true; }
+            if (q.ContainsKey("vivid")) { d.Vivid = Range(q, "vivid", 0, 200); meta = true; }
+            if (q.ContainsKey("gain") || q.ContainsKey("vivid")) _stream?.Compare(_stream.Comparing);
             if (meta && _stream != null && _stream.Has(d.Id)) _stream.Set(d, d.Look);
             var look = d.Look.Copy();
             if (Edit(look, q)) { Apply(d, look); _dirty = true; }
@@ -401,12 +407,12 @@ namespace GoveeDreamView
             {
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
                 ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
-                ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["tuned"] = _ambient != null && _ambient.Supports(d.Ip, d.Sku),
+                ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["vivid"] = d.Vivid, ["tuned"] = _ambient != null && _ambient.Supports(d.Ip, d.Sku),
                 ["look"] = Show(d.Look, Following(d))
             }).ToList(),
             ["open"] = _store.Scenes.Where(s => s.Id == _open).SelectMany(s => s.Lights).ToDictionary(l => l.Key, l => (object)Show(l.Value, l.Value.Ambient)),
             ["scenes"] = _store.Scenes.Select(s => new Dictionary<string, object> { ["id"] = s.Id, ["name"] = s.Name }).ToList(),
-            ["scene"] = _store.Scene, ["dirty"] = _dirty,
+            ["scene"] = _store.Scene, ["dirty"] = _dirty, ["match"] = _stream?.Comparing ?? "",
             ["game"] = new Dictionary<string, object> { ["on"] = _store.Gaming, ["effect"] = _store.GameEffect, ["now"] = _store.Before != null }
         };
 

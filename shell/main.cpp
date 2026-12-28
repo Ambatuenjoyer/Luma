@@ -694,8 +694,10 @@ class Shell {
     redraw();
     ask(Lights::make(L"list"));
   }
+  void end_match() { if (model.page == Page::Match) { model.match.clear(); ask(Lights::make(L"match")); } }
   void close_flyout(char const* why = "action") {
     if (!flyout) return;
+    end_match();
     commit();
     trace("flyout closed by %s", why);
     auto w = std::exchange(flyout, nullptr);
@@ -723,6 +725,7 @@ class Shell {
     if (!flyout) return;
     commit();
     if (p != Page::Device) model.in_scene = false;
+    end_match();
     if (p == Page::Effects) model.fx_back = false;
     model.page = p; model.confirm = Act::None; model.scroll = 0; naming_new = false;
     view.hover = view.focus = view.last = -1;
@@ -899,7 +902,7 @@ class Shell {
       case Act::Bluetooth: open(L"ms-settings:bluetooth"); break;
       case Act::Sound: open(L"ms-settings:sound"); break;
       case Act::Settings: open(L"ms-settings:"); break;
-      case Act::Back: go(model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
+      case Act::Back: go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
       case Act::LightOpen: if (light_ok) open_device(h.arg); break;
       case Act::LightToggle: if (light_ok) { auto& l = set[h.arg]; l.on = !l.on; if (!l.on) l.follow = false; light(h.arg, L"on", Lights::flag(l.on)); redraw(); } break;
@@ -951,6 +954,12 @@ class Shell {
           ask(Lights::set_fx(model.fx.id, s.key, Lights::text(s.text)));
         }
         redraw();
+      } break;
+      case Act::MatchOpen: if (here) { go(Page::Match, true); model.match = L"#FFFFFF"; ask(Lights::make(L"match", L"", L"color", Lights::text(model.match))); redraw(); } break;
+      case Act::MatchShow: model.match = std::wstring(Lights::rgb(MatchColors[h.arg]).GetString()); ask(Lights::make(L"match", L"", L"color", Lights::text(model.match))); redraw(); break;
+      case Act::MatchReset: if (here) {
+        auto& l = set[model.device]; float none[] = {1, 1, 1, .5f}; std::copy(none, none + 4, l.match);
+        ask(Lights::make(L"set", l.id, L"gain", Lights::numbers(l.match, 3))); ask(Lights::make(L"set", l.id, L"vivid", Lights::number(100))); redraw();
       } break;
       case Act::EffectGame:
         model.gaming = !(model.gaming && model.game == model.fx.id); model.game = model.fx.id;
@@ -1004,6 +1013,16 @@ class Shell {
   void slide_to(Hit const& h, float x, bool done) {
     float v = std::clamp((x - h.rect.left) / (h.rect.right - h.rect.left), 0.f, 1.f);
     if (h.act == Act::Volume) { model.volume = v; model.muted = false; audio->set(v); }
+    if (h.act == Act::MatchSlide) {
+      if (!Painter::has_device(model)) return;
+      auto& l = model.set()[model.device];
+      l.match[h.arg] = v;
+      auto r = h.arg == 3 ? Lights::make(L"set", l.id, L"vivid", Lights::number(int(v * 200 + .5f))) : Lights::make(L"set", l.id, L"gain", Lights::numbers(l.match, 3));
+      if (done) { live.clear(); KillTimer(hub, TimerLive); ask(r); }
+      else { if (live.empty()) SetTimer(hub, TimerLive, 100, nullptr); live = r; }
+      redraw();
+      return;
+    }
     if (h.act == Act::EffectSlide) {
       if (h.arg >= int(model.fx.settings.size())) return;
       auto& s = model.fx.settings[h.arg];
@@ -1036,12 +1055,13 @@ class Shell {
   void animate(View& v, HWND w) {
     if (v.step(now_ms(), float(model.current), theme.motion > 0 && animations())) InvalidateRect(w, nullptr, FALSE);
   }
-  static bool slider(Hit const& h) { return h.act == Act::Volume || h.act == Act::EffectSlide || h.act == Act::LightBrightness || h.act == Act::LightSpeed || h.act == Act::LightHue || h.act == Act::LightSat || h.act == Act::LightKelvin; }
+  static bool slider(Hit const& h) { return h.act == Act::Volume || h.act == Act::EffectSlide || h.act == Act::MatchSlide || h.act == Act::LightBrightness || h.act == Act::LightSpeed || h.act == Act::LightHue || h.act == Act::LightSat || h.act == Act::LightKelvin; }
   float value(Hit const& h) const {
     auto a = h.act;
     if (a == Act::Volume) return model.volume;
     if (a == Act::EffectSlide) return h.arg < int(model.fx.settings.size()) ? Painter::fraction(model.fx.settings[h.arg]) : 0;
     if (!Painter::has_device(model)) return 0;
+    if (a == Act::MatchSlide) return model.set()[model.device].match[h.arg];
     auto& l = model.set()[model.device];
     return a == Act::LightBrightness ? l.brightness / 100.f : a == Act::LightSpeed ? l.speed / 100.f : a == Act::LightHue ? model.hue : a == Act::LightSat ? model.sat : float(l.kelvin - KelvinLow) / (KelvinHigh - KelvinLow);
   }
@@ -1230,7 +1250,8 @@ class Shell {
         auto& d = s.model;
         d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty; d.gaming = r->gaming; d.game = r->game;
         d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
-        if (d.page == Page::Device && !Painter::has_device(d)) { d.page = Page::Lights; d.in_scene = false; }
+        d.match = r->match;
+        if ((d.page == Page::Device || d.page == Page::Match) && !Painter::has_device(d)) { d.page = Page::Lights; d.in_scene = false; }
         if (d.page == Page::SceneEdit && std::none_of(d.scenes.begin(), d.scenes.end(), [&](auto& c) { return c.id == d.editing; })) d.page = Page::Scenes;
         s.sync_color();
         if (s.flyout && named) { s.edit_scene(d.scene); s.type(); }
@@ -1897,6 +1918,7 @@ void preview(std::wstring const& dir, Theme const& t) {
   { FxSetting s; s.label = L"Follow the sound"; s.type = L"boolean"; s.number = 1; m.fx.settings.push_back(s); s.label = L"Direction"; s.type = L"combobox"; s.text = L"To the left"; m.fx.settings.push_back(s); }
   m.page = Page::Effect; panel(L"flyout-effect");
   m.page = Page::Device; m.device = 3; panel(L"flyout-device-html");
+  m.page = Page::Match; m.match = L"#FFFFFF"; m.lights[3].match[1] = .82f; panel(L"flyout-match"); m.page = Page::Device;
   m.page = Page::SceneEdit; m.editing = L"b"; m.open = m.lights; m.open[1].in = false; panel(L"flyout-scene-edit");
   m.page = Page::Overview; m.confirm = Act::Restart; panel(L"flyout-power");
   m.year = 2026; m.month = 12; m.today = 20261227; m.day = 20261227; m.month_name = L"December 2026"; m.day_name = L"Today"; m.long_date = L"Sunday, 27 December";

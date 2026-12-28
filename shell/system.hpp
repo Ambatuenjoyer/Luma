@@ -220,7 +220,7 @@ inline int bluetooth_on() {
 // request at a time over a local pipe and gets the whole state back. See lightcontrol/LightHub.cs.
 class Lights {
  public:
-  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes; std::wstring scene; int about = 0; bool gaming = false; std::wstring game; std::vector<Fx> effects; FxPage fx; }; // about: 0 the lights, 1 the effects, 2 one effect
+  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes; std::wstring scene; int about = 0; std::wstring match; bool gaming = false; std::wstring game; std::vector<Fx> effects; FxPage fx; }; // about: 0 the lights, 1 the effects, 2 one effect
   static inline std::wstring pipe = L"\\\\.\\pipe\\LightControl.v1";
   using Json = winrt::Windows::Data::Json::JsonValue;
   static void send(HWND w, std::wstring request) {
@@ -252,6 +252,11 @@ class Lights {
     winrt::Windows::Data::Json::JsonObject o;
     o.Insert(key, value);
     return make(L"effect.set", id, L"values", o);
+  }
+  static winrt::Windows::Data::Json::JsonArray numbers(float const* v, int n) {
+    winrt::Windows::Data::Json::JsonArray a;
+    for (int i = 0; i < n; i++) a.Append(Json::CreateNumberValue(std::round(v[i] * 100) / 100));
+    return a;
   }
   static Json flag(bool b) { return Json::CreateBooleanValue(b); }
   static Json rgb(unsigned c) { wchar_t hex[8]; swprintf_s(hex, L"#%06X", c & 0xffffff); return text(hex); }
@@ -312,6 +317,8 @@ class Lights {
         l.area = o.GetNamedString(L"area", L"all"); l.split = o.GetNamedBoolean(L"split", false); l.flip = o.GetNamedBoolean(L"flip", false);
         l.tuned = o.GetNamedBoolean(L"tuned", false);
         l.usb = o.GetNamedBoolean(L"usb", false); l.own = o.GetNamedBoolean(L"own", false); l.busy = o.GetNamedString(L"busy", L"");
+        if (auto g = o.GetNamedArray(L"gain", {}); g.Size() == 3) for (int i = 0; i < 3; i++) l.match[i] = float(g.GetNumberAt(i));
+        l.match[3] = float(o.GetNamedNumber(L"vivid", 100) / 200);
         look(l, o.GetNamedObject(L"look"));
         r.lights.push_back(l);
       }
@@ -322,7 +329,7 @@ class Lights {
         if (l.in) look(l, open.GetNamedObject(l.id));
         r.open.push_back(l);
       }
-      r.scene = all.GetNamedString(L"scene", L""); r.dirty = all.GetNamedBoolean(L"dirty", false);
+      r.scene = all.GetNamedString(L"scene", L""); r.dirty = all.GetNamedBoolean(L"dirty", false); r.match = all.GetNamedString(L"match", L"");
       if (all.HasKey(L"game")) { auto g = all.GetNamedObject(L"game"); r.gaming = g.GetNamedBoolean(L"on", false); r.game = g.GetNamedString(L"effect", L""); }
       r.online = true;
     } catch (...) { r = {}; }

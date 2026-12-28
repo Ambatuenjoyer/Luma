@@ -26,6 +26,7 @@ def type_(t):
     time.sleep(.1)
 def height():
     r = (ctypes.c_long * 4)(); u.GetClientRect(panel(), r); return round(r[3] * 96 / u.GetDpiForWindow(panel())) - 20
+def near_(p, q): return all(abs(x - y) < 12 for x, y in zip(p, q))
 n = 0
 def check(what, ok, got=''):
     global n; print(('ok   ' if ok else 'FAIL ') + what, '' if ok else got); n += not ok
@@ -76,7 +77,9 @@ try:
     drag(87, 24, 100, 235); drag(137, 324, 200, 174); time.sleep(.6); check('sliders change the running effect', a.rgb[2] > 90 and a.rgb[0] < 30 and a.rgb[2] < 180, a.rgb)
     click(316, 182, .5); g = ask(op='list')['game']; check('shown while a game runs', g['on'] and g['effect'] == 'flat.html', g); click(170, 231, 1); check('back to its own settings', a.rgb == (255, 0, 0), a.rgb)
     click(26, 28); click(26, 28); check('back to the lights again', height() == 278, height())
-    click(60, 130); check('light shows the effect', height() == 506); click(215, 152, .8); check('Effects button on the light', height() == 192, height()); click(26, 28); click(65, 118); click(77, 348, .5); check('and leaves it for a color', a.rgb == (0xFF, 0x6B, 0x5E) and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
+    click(60, 130); check('light shows the effect', height() == 506); click(170, 304, 1); check('match page: white on the lights', height() == 408 and near_(a.rgb, (255, 255, 255)) and near_(b.rgb, (255, 255, 255)), (height(), a.rgb, b.rgb))
+    drag(209, 324, 250, 173); check('green turned down on this light only', near_(a.rgb, (255, 127, 255)) and near_(b.rgb, (255, 255, 255)), (a.rgb, b.rgb))
+    click(170, 375, .7); check('start over', near_(a.rgb, (255, 255, 255)), a.rgb); click(26, 28, .7); check('back shows the effect', height() == 506 and a.rgb == (255, 0, 0), (height(), a.rgb)); click(215, 152, .8); check('Effects button on the light', height() == 192, height()); click(26, 28); click(65, 118); click(77, 348, .5); check('and leaves it for a color', a.rgb == (0xFF, 0x6B, 0x5E) and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
     click(26, 28); hub.kill(); hub.wait(); time.sleep(4); check('Light Control gone: says so', height() == 196, height())
     check('Luma still running', shell.poll() is None)
     u.PostMessageW(own('LumaHub'), 0x10, 0, 0); check('clean exit', shell.wait(5) == 0)
