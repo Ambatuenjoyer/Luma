@@ -11,7 +11,7 @@ enum class Act {
   Back, LightsPage, LightsAll, LightToggle, LightOpen, LightBrightness, LightColor, LightHue, LightSat, LightKelvin,
   LightFollow, LightIcon, Field, ScenesPage, SceneApply, SceneOpen, SceneNew, SceneUpdate, SceneDelete, Search, Result,
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
-  Downloads, Plugin, PluginItem, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
+  Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
   Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
   Lock, Sleep, SignOut, Restart, Shutdown, App
@@ -44,7 +44,10 @@ struct Note { unsigned id = 0; std::wstring app, aumid, title, text, when; long 
 struct Download { std::wstring name, note, path; bool busy = false; wchar_t const* glyph = icon::File; };
 struct Event { int day = 0, minute = -1; std::wstring text; bool told = false; }; // day is yyyymmdd, minute -1 = all day
 struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph = nullptr; com_ptr<IWICBitmap> icon; std::wstring symbol; };
-struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false; };
+struct Playing { std::wstring name; int seconds = 0; bool recording = false; com_ptr<IWICBitmap> cover; };
+struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false;
+  // Only for the games from Nexus. app: the program itself; other: Steam's own menu could stand in this place.
+  std::wstring app; Playing now; bool online = false, other = false; };
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
 enum class Net { None, Wired, Wifi };
 enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match };
@@ -121,7 +124,7 @@ constexpr float BarHeight = 36, FlyoutWidth = 348, DockHeight = 58, DockGap = 8;
 constexpr float MaxContent = 2560;
 constexpr struct { wchar_t const *id, *glyph; } LightIcons[] = {{L"bulb", icon::Bulb}, {L"ceiling", icon::Light}, {L"desk", icon::Desk},
   {L"bars", icon::Bars}, {L"strip", icon::Strip}, {L"monitor", icon::Monitor}};
-constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10, FxRows = 7, SettingRows = 7;
+constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 10, EventRows = 3, StartRows = 10, FxRows = 7, SettingRows = 7;
 constexpr struct { wchar_t const *id, *name; } LightModes[] = {{L"", L"Color"}, {L"screen", L"DreamView"}, {L"breathe", L"Breathe"},
   {L"cycle", L"Cycle"}, {L"wave", L"Wave"}, {L"candle", L"Candle"}, {L"html:", L"Effects"}};
 constexpr unsigned MatchColors[] = {0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0x853DDD, 0xED4575};
@@ -319,11 +322,12 @@ class Painter {
   struct Slot { Act act; int arg; };
   static std::wstring key(Model const& m, Act a, int i) {
     if (a == Act::Tray) return L"tray";
-    if (a == Act::Plugin && i < int(m.plugins.size())) return L"plugin:" + m.plugins[i].name;
+    // The games from Nexus take the place of Steam's menu, also where that was moved to.
+    if (a == Act::Plugin && i < int(m.plugins.size())) return L"plugin:" + (m.plugins[i].source == L"nexus" ? L"Steam" : m.plugins[i].name);
     return a == Act::TrayItem && i < int(m.tray.size()) ? m.tray[i].key : L"";
   }
   // A plugin stands for its program: Steam shows once, a left click opens Luma's menu, a right click the program's own.
-  static bool stands_for(Plugin const& p, TrayIcon const& t) { return !_wcsicmp(t.key.substr(0, t.key.find(L'|')).c_str(), (p.name + L".exe").c_str()); }
+  static bool stands_for(Plugin const& p, TrayIcon const& t) { return !_wcsicmp(t.key.substr(0, t.key.find(L'|')).c_str(), (p.source == L"nexus" ? L"Nexus Launcher.exe" : p.name + L".exe").c_str()); }
   static bool doubled(Model const& m, TrayIcon const& t) { return std::any_of(m.plugins.begin(), m.plugins.end(), [&](auto& p) { return stands_for(p, t); }); }
   static int tray_of(Model const& m, Hit const& h) {
     if (h.act == Act::TrayItem) return h.arg < int(m.tray.size()) ? h.arg : -1;
@@ -540,10 +544,13 @@ class Painter {
       case Page::Calendar: return 380 + agenda(m).size() * 38.f + 48;
       case Page::Downloads: return (m.downloads.empty() ? 120.f : 56 + (std::min)(DownloadRows, int(m.downloads.size())) * 50.f) + 54;
       case Page::Tray: return drawer(m).empty() ? 116.f : 56 + tray_rows(m) * TrayCell + 40;
-      case Page::Plugin: return 58 + (has_plugin(m) ? (std::min)(PluginRows, int(m.plugins[m.plugin].items.size())) : 0) * 46.f + 8;
+      case Page::Plugin: if (is_games(m)) { auto& g = m.plugins[m.plugin]; return now_height(g) + 54 + (std::max)(1.f, float(g.items.size())) * 46 + 58; }
+        return 58 + (has_plugin(m) ? (std::min)(PluginRows, int(m.plugins[m.plugin].items.size())) : 0) * 46.f + 8;
       default: return (m.track.empty() ? 428.f : 494.f) + (m.confirm == Act::None ? 0 : 42);
     }
   }
+  static bool is_games(Model const& m) { return has_plugin(m) && m.plugins[m.plugin].source == L"nexus"; }
+  static float now_height(Plugin const& g) { return g.now.name.empty() ? 0.f : 100.f; }
   static constexpr int TrayColumns = 6;
   static constexpr float TrayCell = 53;
   static int tray_rows(Model const& m) { return (int(drawer(m).size()) + TrayColumns - 1) / TrayColumns; }
@@ -558,6 +565,7 @@ class Painter {
   void page(Model const& m) {
     if (m.page == Page::Overview) return overview(m);
     if (m.page == Page::Calendar) return calendar(m);
+    if (m.page == Page::Plugin && is_games(m)) return games(m);
     plate({0, 0, FlyoutWidth, flyout_height(m)});
     switch (m.page) {
       case Page::Device: return device(m);
@@ -660,6 +668,40 @@ class Painter {
       c.text(t.note, {FlyoutWidth - Pad - 84, y, FlyoutWidth - Pad - 2, y + 44}, Align::Right, .5f, false, -2);
     }
     track(FlyoutWidth - 5, 54, flyout_height(m) - 8, PluginRows, int(g.items.size()), m.scroll);
+  }
+  // The running game, then the ones played last. All of it comes from Nexus.
+  void games(Model const& m) {
+    auto& g = m.plugins[m.plugin];
+    float y = now_height(g), h = flyout_height(m), right = FlyoutWidth - Pad;
+    if (y) {
+      plate({0, 0, FlyoutWidth, y - 8}, 16);
+      control({4, 4, FlyoutWidth - 4, y - 12}, Act::GamesOpen, 0, 0, 13);
+      float edge = right - (g.now.cover ? 60 : 4);
+      c.text(g.now.name, {Pad + 4, 14, edge, 36}, Align::Left, 1, true, 1);
+      int minutes = g.now.seconds / 60;
+      auto time = minutes < 1 ? L"" : L" \u00B7 " + (minutes < 60 ? L"" : std::to_wstring(minutes / 60) + L" h ") + std::to_wstring(minutes % 60) + L" min";
+      c.draw(L"Playing now" + time, {Pad + 4, 36, edge, 56}, Align::Left, c.theme.inactive, 1, c.theme.size - 1, false, false);
+      c.text(g.now.recording ? L"Recording this session" : L"Not recording this session", {Pad + 4, 56, edge, 76}, Align::Left, .6f, false, -1);
+      if (g.now.cover) c.image(g.now.cover, {right - 48, 12, right, 80}, 7);
+    }
+    plate({0, y, FlyoutWidth, h}, 16);
+    c.text(g.name, {Pad + 4, y + 12, 220, y + 44}, Align::Left, 1, true, 1);
+    c.text(g.note, {150, y + 12, right - 4, y + 44}, Align::Right, .6f, false, -1);
+    y += 54;
+    if (g.items.empty()) c.text(g.online ? L"No installed games yet" : L"Nexus is not running", {Pad, y, right, y + 46}, Align::Center, .6f, false, -1);
+    for (int i = 0; i < int(g.items.size()); i++, y += 46) {
+      auto& t = g.items[i];
+      control({Pad - 6, y, right + 6, y + 44}, Act::PluginItem, i, 0, 12);
+      if (t.icon) c.image(t.icon, {Pad + 3, y + 9, Pad + 29, y + 35}, 6); else c.glyph(t.symbol.c_str(), {Pad, y, Pad + 32, y + 44}, c.theme.accent, .9f, 16);
+      c.text(t.title, {Pad + 42, y, right - 86, y + 44}, Align::Left, 1, false, -1);
+      c.text(t.note, {right - 84, y, right - 2, y + 44}, Align::Right, .5f, false, -2);
+    }
+    float split = g.other ? right - 96 : right + 4;
+    control({Pad - 4, h - 50, split, h - 10}, Act::GamesOpen, 0, .07f, 12);
+    c.text(L"Open Nexus", {Pad - 4, h - 50, split, h - 10}, Align::Center, 1, true, -1);
+    if (!g.other) return;
+    control({split + 6, h - 50, right + 4, h - 10}, Act::GamesSwitch, 0, .07f, 12);
+    c.text(L"Steam menu", {split + 6, h - 50, right + 4, h - 10}, Align::Center, .8f, false, -1);
   }
   // Time, the month and what is planned on the chosen day. Entries are Luma's own.
   void calendar(Model const& m) {
