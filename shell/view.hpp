@@ -165,8 +165,12 @@ class Painter {
   Painter(Canvas& canvas, View& view) : c(canvas), v(view) { v.hits.clear(); }
   bool hot() const { return v.hover == int(v.hits.size()) - 1; }
   float glow() const { return hot() ? v.lit : v.last == int(v.hits.size()) - 1 ? 1 - v.lit : 0; }
+  // Corners follow Windows 11: 8 for what floats (the theme's radius), half of that for what lies on it.
+  // Only the bar's pills, switches and round marks are fully round, as they are in Windows.
+  float inner() const { return c.theme.radius / 2; }
   // Registers a control and draws its shared hover and keyboard focus treatment.
-  void control(Rect r, Act a, int arg = 0, float rest = 0, float radius = 8) {
+  void control(Rect r, Act a, int arg = 0, float rest = 0) { control(r, a, arg, rest, inner()); }
+  void control(Rect r, Act a, int arg, float rest, float radius) {
     v.hits.push_back({r, a, arg});
     float alpha = rest + .09f * glow();
     if (alpha > 0) c.layer(r, radius, alpha);
@@ -200,6 +204,7 @@ class Painter {
 
   static constexpr float Top = 4, Bottom = 32;
   // The one surface everything floats on: near-black, a fine light edge, no box around the whole.
+  void plate(Rect r) { plate(r, c.theme.radius); }
   void plate(Rect r, float radius) {
     c.fill(r, radius, c.theme.dark() ? mix(c.theme.surface, 0, .3f) : c.theme.surface, (std::max)(c.theme.opacity, .94f));
     c.outline(r, radius, c.theme.text, .1f);
@@ -369,16 +374,16 @@ class Painter {
   // One near-black pill like those on the top bar, with nothing around it.
   void dock(Model const& m, float room) {
     c.clear_transparent();
-    plate({0, 0, dock_width(m, room), DockHeight}, 18);
+    plate({0, 0, dock_width(m, room), DockHeight});
     float cell = dock_cell(m.apps.size(), room), x = 6;
-    control({x, 6, x + cell, 52}, Act::Launcher, 0, 0, 12);
+    control({x, 6, x + cell, 52}, Act::Launcher);
     c.glyph(icon::Apps, {x, 6, x + cell, 52}, c.theme.accent, 1, 22);
     x += cell + 5;
     c.layer({x, 17, x + 1, 41}, 0, .2f);
     x += 6;
     for (int i = 0; i < int(m.apps.size()); i++, x += cell) {
       auto& a = m.apps[i];
-      control({x + 1, 6, x + cell - 1, 52}, Act::App, i, a.active ? .12f : 0, 12);
+      control({x + 1, 6, x + cell - 1, 52}, Act::App, i, a.active ? .12f : 0);
       float lift = 2 * glow(), mid = x + cell / 2;
       mark(a.icon, a.glyph, a.name, {x, 4 - lift, x + cell, 50 - lift}, 24 + lift, a.windows.empty() ? .75f : 1);
       if (a.active) c.fill({mid - 7, 47.5f, mid + 7, 50}, 1.25f, c.theme.accent);
@@ -392,7 +397,7 @@ class Painter {
   static float search_height(Query const& q) { return q.start ? StartHeight : q.text.empty() ? 56.f : 64 + (std::max)(1, int(q.found.size())) * 48.f + 12; }
   void search(Query const& q) { on_glass(search_width(q), search_height(q), [&] { if (q.start) start(q); else results(q); }); }
   void typed(Query const& q, float width) {
-    plate({0, 0, width, 52}, 18);
+    plate({0, 0, width, 52});
     c.glyph(icon::Search, {8, 0, 48, 52}, c.theme.text, .7f, 16);
     if (q.text.empty()) c.text(L"Type to search", {56, 0, width - 16, 52}, Align::Left, .45f, false, 1);
     else c.text(q.text, {50, 0, width - 16, 52}, Align::Left, 1, false, 1);
@@ -403,12 +408,12 @@ class Painter {
   void start(Query const& q) {
     constexpr float L = 360, R = 368;
     typed(q, L);
-    plate({0, 60, L, 424}, 18);
+    plate({0, 60, L, 424});
     c.text(L"Pinned", {18, 68, L, 92}, Align::Left, .6f, false, -1);
     if (q.pins.empty()) c.text(L"Right-click an app to pin it here", {0, 200, L, 230}, Align::Center, .5f, false, -1);
     for (int i = 0; i < int(q.pins.size()) && i < 16; i++) {
       float x = 8 + i % 4 * 86.f, y = 94 + i / 4 * 81.f;
-      control({x, y, x + 86, y + 79}, Act::StartPin, i, 0, 14);
+      control({x, y, x + 86, y + 79}, Act::StartPin, i);
       mark(q.pins[i].icon, q.pins[i].glyph, q.pins[i].name, {x, y + 6, x + 86, y + 50}, 24 + 2 * glow());
       c.text(q.pins[i].name, {x + 5, y + 52, x + 81, y + 72}, Align::Center, .85f, false, -2);
     }
@@ -417,36 +422,36 @@ class Painter {
     for (auto& b : Session) {
       bool now = q.confirm == b.a;
       if (now) ask = b.name;
-      plate({x, 432, x + w, 474}, 14);
-      if (now) c.fill({x, 432, x + w, 474}, 14, c.theme.accent);
-      control({x, 432, x + w, 474}, b.a, 0, 0, 14);
+      plate({x, 432, x + w, 474});
+      if (now) c.fill({x, 432, x + w, 474}, c.theme.radius, c.theme.accent);
+      control({x, 432, x + w, 474}, b.a, 0, 0, c.theme.radius);
       c.glyph(b.g, {x, 432, x + w, 474}, now ? c.theme.surface : c.theme.text, .95f, 16);
       x += w + 8;
     }
-    plate({0, 482, L, 520}, 14);
+    plate({0, 482, L, 520});
     if (!ask.empty()) c.text(L"Press again to " + ask, {0, 482, L, 520}, Align::Center, .9f, true, -1);
     else {
       c.glyph(icon::User, {10, 482, 38, 520}, c.theme.text, .7f, 14);
       c.text(q.user, {44, 482, 210, 520}, Align::Left, .9f, true, -1);
       x = L - 8;
       for (auto [g, i] : {std::pair{icon::Gear, 3}, {icon::Image, 2}, {icon::Down, 1}, {icon::Folder, 0}}) {
-        control({x - 34, 485, x, 517}, Act::Folder, i, 0, 10);
+        control({x - 34, 485, x, 517}, Act::Folder, i);
         c.glyph(g, {x - 34, 485, x, 517}, c.theme.text, .85f, 15);
         x -= 36;
       }
     }
 
-    plate({R, 0, StartWidth, StartHeight}, 18);
+    plate({R, 0, StartWidth, StartHeight});
     auto& all = q.list();
     if (q.text.empty()) for (int i = 0; i < 2; i++) {
       Rect r{R + 8 + i * 92, 9, R + 96 + i * 92, 39};
-      control(r, Act::StartTab, i, i == q.tab ? .14f : 0, 15);
+      control(r, Act::StartTab, i, i == q.tab ? .14f : 0);
       c.text(i ? L"Recent" : L"All apps", r, Align::Center, i == q.tab ? 1 : .6f, true, -1);
     } else c.text(L"Results", {R + 20, 9, StartWidth, 39}, Align::Left, .6f, false, -1);
     if (all.empty()) c.text(q.text.empty() ? q.tab ? L"No recent files" : L"Loading" : L"Nothing found", {R, 60, StartWidth, 100}, Align::Center, .5f);
     for (int i = q.scroll; i < (std::min)(int(all.size()), q.scroll + StartRows); i++) {
       float y = 50 + (i - q.scroll) * 46.f;
-      control({R + 6, y, StartWidth - 6, y + 44}, Act::StartItem, i, i == q.pick ? .12f : 0, 12);
+      control({R + 6, y, StartWidth - 6, y + 44}, Act::StartItem, i, i == q.pick ? .12f : 0);
       mark(all[i].icon, all[i].glyph, all[i].name, {R + 12, y, R + 50, y + 44}, 18);
       auto& note = all[i].note;
       float side = q.text.empty() && !q.tab ? 0.f : 96.f;
@@ -462,25 +467,25 @@ class Painter {
   }
   void notice(std::wstring const& title, std::wstring const& text) {
     c.clear_transparent();
-    plate({0, 0, NoticeWidth, NoticeHeight}, 18);
+    plate({0, 0, NoticeWidth, NoticeHeight});
     c.glyph(icon::Clock, {10, 0, 50, NoticeHeight}, c.theme.accent, 1, 18);
     c.text(title, {58, 10, NoticeWidth - 16, 32}, Align::Left, 1, true);
     c.text(text, {58, 31, NoticeWidth - 16, 51}, Align::Left, .7f, false, -1);
   }
   void results(Query const& q) {
-    plate({0, 0, SearchWidth, 56}, 18);
+    plate({0, 0, SearchWidth, 56});
     c.glyph(icon::Search, {10, 0, 54, 56}, c.theme.text, .7f, 17);
     if (q.text.empty()) c.text(L"Search apps, settings and files", {64, 0, SearchWidth - 20, 56}, Align::Left, .45f, false, 3);
     else c.text(q.text, {58, 0, SearchWidth - 20, 56}, Align::Left, 1, false, 3);
     float at = 58 + (q.text.empty() ? 0 : (std::min)(c.measure(q.text, false, 3) + 1, SearchWidth - 80));
     c.fill({at, 17, at + 1.5f, 39}, 0, c.theme.accent);
     if (q.text.empty()) return;
-    plate({0, 64, SearchWidth, search_height(q)}, 18);
+    plate({0, 64, SearchWidth, search_height(q)});
     if (q.found.empty()) c.text(L"Nothing found", {0, 70, SearchWidth, 118}, Align::Center, .6f);
     for (int i = 0; i < int(q.found.size()); i++) {
       auto& f = q.found[i];
       float y = 70 + i * 48.f;
-      control({6, y, SearchWidth - 6, y + 46}, Act::Result, i, i == q.pick ? .12f : 0, 12);
+      control({6, y, SearchWidth - 6, y + 46}, Act::Result, i, i == q.pick ? .12f : 0);
       mark(f.icon, f.glyph, f.name, {14, y, 50, y + 46}, 19);
       c.text(f.name, {60, y, 360, y + 46}, Align::Left, 1, i == q.pick);
       c.text(f.note, {370, y, SearchWidth - 20, y + 46}, Align::Right, .5f, false, -1);
@@ -488,7 +493,7 @@ class Painter {
   }
   void popup(wchar_t const* glyph, float value, bool off) {
     c.clear_transparent();
-    plate({0, 0, PopupWidth, PopupHeight}, PopupHeight / 2);
+    plate({0, 0, PopupWidth, PopupHeight});
     c.glyph(glyph, {10, 0, 46, PopupHeight}, c.theme.text, off ? .5f : 1, 16);
     c.layer({54, 21, 202, 25}, 2, .2f);
     if (!off) c.fill({54, 21, 54 + 148 * value, 25}, 2, c.theme.accent);
@@ -508,14 +513,14 @@ class Painter {
   static bool has_device(Model const& m) { return m.device >= 0 && m.device < int(m.set().size()); }
   static bool has_plugin(Model const& m) { return m.plugin >= 0 && m.plugin < int(m.plugins.size()); }
   // The panel and the search window lie on a sheet of the same glass as the top bar, this wide around the cards.
-  static constexpr float Glass = 10;
+  static constexpr float Glass = 10, SheetRadius = 8; // The radius Windows itself gives the live window.
   void sheet(float w, float h, float radius) {
     c.clear_transparent();
     c.fill({0, 0, w, h}, radius, mix(c.theme.surface, c.theme.text, .16f), .97f);
     c.outline({0, 0, w, h}, radius, c.theme.text, .12f);
   }
   template <class F> void on_glass(float w, float h, F&& draw) {
-    if (c.theme.drawn_glass) sheet(w + 2 * Glass, h + 2 * Glass, 24); else glass();
+    if (c.theme.drawn_glass) sheet(w + 2 * Glass, h + 2 * Glass, SheetRadius); else glass();
     c.origin(Glass, Glass);
     draw();
     c.origin(0, 0);
@@ -552,7 +557,7 @@ class Painter {
   void page(Model const& m) {
     if (m.page == Page::Overview) return overview(m);
     if (m.page == Page::Calendar) return calendar(m);
-    plate({0, 0, FlyoutWidth, flyout_height(m)}, 16);
+    plate({0, 0, FlyoutWidth, flyout_height(m)});
     switch (m.page) {
       case Page::Device: return device(m);
       case Page::Scenes: return scenes(m);
@@ -591,13 +596,13 @@ class Painter {
       bool no = m.access == 2;
       c.glyph(icon::Bell, {0, 60, FlyoutWidth, 90}, c.theme.text, .4f, 22);
       c.text(no ? L"Windows does not let Luma read notifications" : L"All caught up", {Pad, 94, FlyoutWidth - Pad, 116}, Align::Center, .9f, true, -1);
-      if (no) { control({90, 118, FlyoutWidth - 90, 146}, Act::NoteAllow, 0, .08f, 14); c.text(L"Open privacy settings", {90, 118, FlyoutWidth - 90, 146}, Align::Center, 1, false, -1); }
+      if (no) { control({90, 118, FlyoutWidth - 90, 146}, Act::NoteAllow, 0, .08f); c.text(L"Open privacy settings", {90, 118, FlyoutWidth - 90, 146}, Align::Center, 1, false, -1); }
       return;
     }
     for (int i = m.scroll; i < (std::min)(int(m.notes.size()), m.scroll + NoteRows); i++) {
       auto& n = m.notes[i];
       float y = 54 + (i - m.scroll) * 72.f;
-      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 68}, Act::NoteOpen, i, .05f, 12);
+      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 68}, Act::NoteOpen, i, .05f);
       mark(n.icon, n.glyph, n.app, {Pad, y + 8, Pad + 32, y + 40}, 17);
       c.text(n.app, {Pad + 42, y + 6, 220, y + 22}, Align::Left, .6f, false, -2);
       c.text(n.when, {200, y + 6, FlyoutWidth - Pad - 24, y + 22}, Align::Right, .5f, false, -2);
@@ -614,7 +619,7 @@ class Painter {
     if (m.downloads.empty()) c.text(L"The Downloads folder is empty", {0, y, FlyoutWidth, 110}, Align::Center, .6f);
     for (int i = m.scroll; i < (std::min)(int(m.downloads.size()), m.scroll + DownloadRows); i++, y += 50) {
       auto& d = m.downloads[i];
-      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 48}, Act::DownloadOpen, i, 0, 12);
+      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 48}, Act::DownloadOpen, i);
       c.glyph(d.busy ? icon::Down : d.glyph, {Pad, y, Pad + 32, y + 48}, d.busy ? 0x25B7EF : c.theme.accent, .9f, 17);
       c.text(d.name, {Pad + 42, y + 5, FlyoutWidth - Pad - 34, y + 25}, Align::Left, 1, false, -1);
       c.text(d.note, {Pad + 42, y + 24, FlyoutWidth - Pad - 34, y + 42}, Align::Left, .55f, false, -2);
@@ -623,7 +628,7 @@ class Painter {
     }
     float h = flyout_height(m);
     track(FlyoutWidth - 5, 54, h - 58, DownloadRows, int(m.downloads.size()), m.scroll);
-    control({Pad - 4, h - 50, FlyoutWidth - Pad + 4, h - 10}, Act::DownloadFolder, 0, .07f, 12);
+    control({Pad - 4, h - 50, FlyoutWidth - Pad + 4, h - 10}, Act::DownloadFolder, 0, .07f);
     c.text(L"Open the folder", {Pad, h - 50, FlyoutWidth - Pad, h - 10}, Align::Center, 1, true, -1);
   }
   // Icons the running programs put in the tray, and plugins taken off the bar. Clicks go to the program.
@@ -634,7 +639,7 @@ class Painter {
     std::wstring tip = L"Drag icons here or onto the top bar";
     for (int i = 0; i < int(all.size()); i++) {
       float x = Pad + (i % TrayColumns) * TrayCell, y = 52 + (i / TrayColumns) * TrayCell;
-      control({x + 2, y + 2, x + TrayCell - 2, y + TrayCell - 2}, all[i].act, all[i].arg, .05f, 12);
+      control({x + 2, y + 2, x + TrayCell - 2, y + TrayCell - 2}, all[i].act, all[i].arg, .05f);
       if (hot()) { if (all[i].act == Act::Plugin) tip = m.plugins[all[i].arg].name; else { auto& t = m.tray[all[i].arg]; tip = t.tip.empty() ? t.key.substr(0, t.key.find(L'|')) : t.tip; } std::replace(tip.begin(), tip.end(), L'\n', L' '); std::erase(tip, L'\r'); }
       slot(m, all[i], {x + 2, y + 2, x + TrayCell - 2, y + TrayCell - 2}, 20);
     }
@@ -647,7 +652,7 @@ class Painter {
     for (int i = m.scroll; i < (std::min)(int(g.items.size()), m.scroll + PluginRows); i++) {
       auto& t = g.items[i];
       float y = 54 + (i - m.scroll) * 46.f;
-      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 44}, Act::PluginItem, i, 0, 12);
+      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 44}, Act::PluginItem, i);
       auto glyph = !t.symbol.empty() ? t.symbol.c_str() : t.icon ? nullptr : icon::Next;
       if (t.icon && !glyph) c.image(t.icon, {Pad + 5, y + 11, Pad + 27, y + 33}); else c.glyph(glyph, {Pad, y, Pad + 32, y + 44}, c.theme.accent, .9f, 16);
       c.text(t.title, {Pad + 42, y, FlyoutWidth - Pad - (t.note.empty() ? 0.f : 86.f), y + 44}, Align::Left, 1, false, -1);
@@ -658,7 +663,7 @@ class Painter {
   // Time, the month and what is planned on the chosen day. Entries are Luma's own.
   void calendar(Model const& m) {
     using namespace std::chrono;
-    plate({0, 0, FlyoutWidth, 68}, 16);
+    plate({0, 0, FlyoutWidth, 68});
     c.text(m.time, {18, 6, 170, 62}, Align::Left, 1, true, 17);
     c.text(m.long_date, {130, 14, FlyoutWidth - 18, 36}, Align::Right, .9f, true, -1);
     auto days = [](int d) { return sys_days(year(d / 10000) / month(unsigned(d / 100 % 100)) / day(unsigned(d % 100))); };
@@ -668,8 +673,8 @@ class Painter {
     };
     if (m.today) c.text(L"Week " + std::to_wstring(week(days(m.today))), {130, 35, FlyoutWidth - 18, 54}, Align::Right, .55f, false, -2);
 
-    plate({0, 76, FlyoutWidth, 332}, 16);
-    control({12, 82, 220, 112}, Act::Today, 0, 0, 10);
+    plate({0, 76, FlyoutWidth, 332});
+    control({12, 82, 220, 112}, Act::Today);
     c.text(m.month_name, {20, 82, 220, 112}, Align::Left, 1, true);
     float x = FlyoutWidth - 12;
     tool(x, icon::Chevron, Act::Month, 81, 1);
@@ -693,7 +698,7 @@ class Painter {
     }
 
     float y = 340, bottom = flyout_height(m);
-    plate({0, y, FlyoutWidth, bottom}, 16);
+    plate({0, y, FlyoutWidth, bottom});
     c.text(m.day_name, {18, y + 6, FlyoutWidth - 16, y + 34}, Align::Left, .7f, true, -1);
     y += 36;
     for (int i : agenda(m)) {
@@ -726,7 +731,7 @@ class Painter {
   }
   // Separate floating cards rather than one box: controls, room, load, session.
   void overview(Model const& m) {
-    plate({0, 0, FlyoutWidth, 178}, 16);
+    plate({0, 0, FlyoutWidth, 178});
     control({Pad - 4, 10, Pad + 32, 46}, Act::Mute);
     c.glyph(volume_icon(m), {Pad - 4, 10, Pad + 32, 46}, m.muted ? c.theme.text : c.theme.accent, m.muted ? .5f : 1, 17);
     slider({Pad + 46, 10, FlyoutWidth - Pad - 50, 46}, m.volume, Act::Volume, m.audio);
@@ -736,8 +741,8 @@ class Painter {
     tile(0, 114, icon::Vol3, L"Sound output", L"Open settings", false, Act::Sound, false);
     tile(1, 114, icon::Gear, L"Settings", L"Windows", false, Act::Settings, false);
 
-    plate({0, 186, FlyoutWidth, 242}, 16);
-    control({4, 190, FlyoutWidth - 4, 238}, Act::LightsPage, 0, 0, 13);
+    plate({0, 186, FlyoutWidth, 242});
+    control({4, 190, FlyoutWidth - 4, 238}, Act::LightsPage);
     size_t lit = active(m);
     c.glyph(icon::Bulb, {Pad, 186, Pad + 32, 242}, lit ? c.theme.accent : c.theme.text, lit ? 1 : .6f, 18);
     c.text(L"Lighting", {Pad + 44, 195, 200, 215}, Align::Left, 1, true);
@@ -749,7 +754,7 @@ class Painter {
       if (m.lights[i].on && m.lights[i].online) c.dot(x - n++ * 13.f, 214, 4.5f, shown(m.lights[i]));
     c.glyph(icon::Next, {FlyoutWidth - Pad - 18, 186, FlyoutWidth - Pad, 242}, c.theme.text, .5f, 10);
 
-    plate({0, 250, FlyoutWidth, 376}, 16);
+    plate({0, 250, FlyoutWidth, 376});
     ring(L"CPU", m.cpu, 0x2FB4C6, FlyoutWidth / 6 + 6);
     ring(L"Memory", m.memory, c.theme.inactive, FlyoutWidth / 2);
     ring(L"Disk", m.disk, 0xB9A3EB, FlyoutWidth * 5 / 6 - 6);
@@ -758,24 +763,24 @@ class Painter {
     x = 0;
     for (auto& b : Session) {
       bool ask = m.confirm == b.a;
-      plate({x, 384, x + w, 428}, 14);
-      if (ask) c.fill({x, 384, x + w, 428}, 14, c.theme.accent);
-      control({x, 384, x + w, 428}, b.a, 0, 0, 14);
+      plate({x, 384, x + w, 428});
+      if (ask) c.fill({x, 384, x + w, 428}, c.theme.radius, c.theme.accent);
+      control({x, 384, x + w, 428}, b.a, 0, 0, c.theme.radius);
       c.glyph(b.g, {x, 384, x + w, 428}, ask ? c.theme.surface : c.theme.text, .95f, 17);
       if (ask) {
         float y = m.track.empty() ? 436.f : 502.f;
-        plate({0, y, FlyoutWidth, y + 34}, 14);
+        plate({0, y, FlyoutWidth, y + 34});
         c.text(std::wstring(L"Press again to ") + b.name, {0, y, FlyoutWidth, y + 34}, Align::Center, .9f, true, -1);
       }
       x += w + 8;
     }
     if (m.track.empty()) return;
-    plate({0, 436, FlyoutWidth, 494}, 16);
+    plate({0, 436, FlyoutWidth, 494});
     c.text(m.track, {Pad, 445, FlyoutWidth - 126, 465}, Align::Left, 1, true, -1);
     c.text(m.artist, {Pad, 464, FlyoutWidth - 126, 482}, Align::Left, .6f, false, -2);
     x = FlyoutWidth - 118;
     for (auto [g, a] : {std::pair{icon::Previous, Act::MediaBack}, {m.playing ? icon::Pause : icon::Play, Act::MediaPlay}, {icon::Skip, Act::MediaSkip}}) {
-      control({x, 447, x + 36, 483}, a, 0, 0, 12);
+      control({x, 447, x + 36, 483}, a);
       c.glyph(g, {x, 447, x + 36, 483}, c.theme.text, .95f, 15);
       x += 37;
     }
@@ -814,8 +819,8 @@ class Painter {
       bool on = l.on && l.online;
       unsigned rgb = shown(l);
       float x = Pad + i % 2 * (w + 8), y = 56 + (i / 2 - m.scroll) * 120.f;
-      control({x, y, x + w, y + 112}, Act::LightOpen, i, .07f, 12);
-      if (on) c.fill({x + 12, y + 12, x + 46, y + 46}, 10, rgb); else c.layer({x + 12, y + 12, x + 46, y + 46}, 10, .1f);
+      control({x, y, x + w, y + 112}, Act::LightOpen, i, .07f);
+      if (on) c.fill({x + 12, y + 12, x + 46, y + 46}, inner(), rgb); else c.layer({x + 12, y + 12, x + 46, y + 46}, inner(), .1f);
       bool pale = ((rgb >> 16 & 255) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114) > 140000;
       c.glyph(light_icon(l), {x + 12, y + 12, x + 46, y + 46}, !on ? c.theme.text : pale ? 0x16171B : 0xFFFFFF, on ? 1 : .5f, 17);
       control({x + w - 42, y + 8, x + w - 8, y + 42}, Act::LightToggle, i);
@@ -935,13 +940,13 @@ class Painter {
     if (m.typing) {
       float x = Pad + 13 + (std::min)(c.measure(s), Wide - 48);
       c.fill({x, y + 9, x + 1.5f, y + 27}, 0, c.theme.accent);
-      c.outline({Pad, y, FlyoutWidth - Pad, y + 36}, 8, c.theme.accent, .9f);
+      c.outline({Pad, y, FlyoutWidth - Pad, y + 36}, inner(), c.theme.accent, .9f);
     }
     c.glyph(m.typing ? icon::Check : icon::Edit, {FlyoutWidth - Pad - 32, y, FlyoutWidth - Pad - 4, y + 36}, c.theme.text, .6f, 13);
   }
   void chip(Rect r, std::wstring const& name, bool now, Act a, int arg) {
-    control(r, a, arg, now ? 0 : .07f, 13);
-    if (now) c.fill(r, 13, c.theme.accent);
+    control(r, a, arg, now ? 0 : .07f);
+    if (now) c.fill(r, inner(), c.theme.accent);
     c.draw(name, r, Align::Center, now ? c.theme.surface : c.theme.text, now ? 1.f : .85f, c.theme.size - 1, now, false);
   }
   void device(Model const& m) {
@@ -967,7 +972,7 @@ class Painter {
     float y = 382;
     label(L"Name and icon", L"", y);
     if (l.usb && l.own) {
-      control({FlyoutWidth - Pad - 130, y - 2, FlyoutWidth - Pad + 4, y + 21}, Act::LightRelease, 0, 0, 8);
+      control({FlyoutWidth - Pad - 130, y - 2, FlyoutWidth - Pad + 4, y + 21}, Act::LightRelease);
       c.text(L"Its own lighting", {FlyoutWidth - Pad - 126, y, FlyoutWidth - Pad, y + 20}, Align::Right, .9f, false, -1);
     }
     entry(m, l.name, y + 22);
@@ -1089,7 +1094,7 @@ class Painter {
     for (int i = m.scroll; i < (std::min)(int(m.open.size()), m.scroll + EditRows); i++, y += 46) {
       auto& l = m.open[i];
       control({Pad - 4, y, FlyoutWidth - Pad - 48, y + 42}, Act::SceneLightOpen, i, l.in ? .05f : 0);
-      if (l.in && l.on) c.fill({Pad + 4, y + 9, Pad + 28, y + 33}, 8, shown(l)); else c.layer({Pad + 4, y + 9, Pad + 28, y + 33}, 8, .1f);
+      if (l.in && l.on) c.fill({Pad + 4, y + 9, Pad + 28, y + 33}, inner(), shown(l)); else c.layer({Pad + 4, y + 9, Pad + 28, y + 33}, inner(), .1f);
       c.text(l.name, {Pad + 38, y + 3, 230, y + 23}, Align::Left, l.in ? 1 : .5f, true, -1);
       l.online ? c.text(!l.in ? L"Not in this scene" : mode(l), {Pad + 38, y + 21, 230, y + 39}, Align::Left, .55f, false, -2) : c.text(L"Not reachable", {Pad + 38, y + 21, 230, y + 39}, Align::Left, .55f, false, -2);
       if (l.in) c.text(std::to_wstring(l.brightness) + L"%", {200, y, FlyoutWidth - Pad - 56, y + 42}, Align::Right, l.on ? .6f : 0, false, -2);

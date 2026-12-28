@@ -293,8 +293,9 @@ class Apps {
 
 // Hides Explorer's taskbar while Luma runs. Explorer itself keeps running, so
 // Start, notifications, shortcuts and the tray host still work.
-// The original state is saved first. A second process (--guard) restores it if
-// Luma crashes or stops responding; --restore-taskbar does it by hand.
+// The original state is saved first and stays saved across sign-outs, so the taskbar does not come back in between.
+// A second process (--guard) starts Luma again if it crashes or stops responding, and brings the taskbar back only
+// when that does not help. A normal exit brings it back too; --restore-taskbar does it by hand.
 class NativeTaskbar {
   static constexpr wchar_t Key[] = L"Software\\Luma", Value[] = L"TaskbarState";
   static inline HWINEVENTHOOK hook = nullptr;
@@ -304,10 +305,6 @@ class NativeTaskbar {
     return !wcscmp(c, L"Shell_TrayWnd") || !wcscmp(c, L"Shell_SecondaryTrayWnd");
   }
   static bool ours(HWND w) { DWORD pid = 0; GetWindowThreadProcessId(w, &pid); return pid == GetCurrentProcessId(); } // See tray.hpp.
-  static HWND native() {
-    for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) != nullptr;) if (!ours(w)) return w;
-    return nullptr;
-  }
   static void each(int show) {
     for (auto c : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"})
       for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, c, nullptr)) != nullptr;) if (!ours(w)) ShowWindow(w, show);
@@ -323,6 +320,10 @@ class NativeTaskbar {
     SHAppBarMessage(ABM_SETSTATE, &a);
   }
  public:
+  static HWND native() { // Explorer's taskbar. Not there yet when Luma is up before Explorer at sign-in.
+    for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, L"Shell_TrayWnd", nullptr)) != nullptr;) if (!ours(w)) return w;
+    return nullptr;
+  }
   static void hide() {
     HWND tray = native();
     if (!tray) return;
@@ -332,6 +333,7 @@ class NativeTaskbar {
       state = DWORD(SHAppBarMessage(ABM_GETSTATE, &a));
       if (RegSetKeyValueW(HKEY_CURRENT_USER, Key, Value, REG_DWORD, &state, sizeof state)) return; // No record, no change.
     }
+    each(SW_HIDE); // First, so that it shows as briefly as possible at sign-in.
     set(state | ABS_AUTOHIDE); // Auto-hide releases the taskbar's screen space.
     each(SW_HIDE);
     if (hook) UnhookWinEvent(hook);
@@ -349,25 +351,36 @@ class NativeTaskbar {
     set(state);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, Key, Value);
   }
-  static void spawn_guard() {
+  static bool start(std::wstring const& arguments) { // Luma itself.
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    auto cmd = L"\"" + std::wstring(exe) + L"\" --guard " + std::to_wstring(GetCurrentProcessId());
+    auto cmd = L"\"" + std::wstring(exe) + L"\" " + arguments;
     STARTUPINFOW s{sizeof s};
     PROCESS_INFORMATION p{};
-    if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p)) { CloseHandle(p.hThread); CloseHandle(p.hProcess); }
+    if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p)) return false;
+    CloseHandle(p.hThread); CloseHandle(p.hProcess);
+    return true;
   }
-  static int guard(DWORD pid, wchar_t const* hub) {
-    HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid);
-    if (!p) { restore(); return 0; }
-    for (int silent = 0; WaitForSingleObject(p, 5000) == WAIT_TIMEOUT;) {
-      HWND w = FindWindowW(hub, nullptr);
-      DWORD_PTR r;
-      silent = w && !SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, &r) ? silent + 1 : 0;
-      if (silent >= 3) TerminateProcess(p, 9);
+  // `again`: how often Luma was started again in a row. `arguments`: what it runs with.
+  static void spawn_guard(int again, std::wstring const& arguments) {
+    start(L"--guard " + std::to_wstring(GetCurrentProcessId()) + L" --again " + std::to_wstring(again) + L" " + arguments);
+  }
+  static int guard(DWORD pid, wchar_t const* hub, int again, std::wstring const& arguments) {
+    auto began = GetTickCount64();
+    if (HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid)) {
+      for (int silent = 0; WaitForSingleObject(p, 5000) == WAIT_TIMEOUT;) {
+        HWND w = FindWindowW(hub, nullptr);
+        DWORD_PTR r;
+        silent = w && !SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, &r) ? silent + 1 : 0;
+        if (silent >= 3) TerminateProcess(p, 9);
+      }
+      CloseHandle(p);
     }
-    CloseHandle(p);
-    restore(); // Does nothing after a clean exit, which already restored it.
+    DWORD state;
+    if (!saved(state)) return 0; // A normal exit, which already brought the taskbar back.
+    if (GetSystemMetrics(SM_SHUTTINGDOWN)) return 0; // Signing out: it stays hidden for the next time.
+    again = GetTickCount64() - began < 60000 ? again + 1 : 1;
+    if (again > 3 || !start(arguments + L" --again " + std::to_wstring(again))) restore();
     return 0;
   }
 };

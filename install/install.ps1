@@ -2,27 +2,51 @@
 #   install.ps1              copy, start now and with Windows
 #   install.ps1 -Wallpaper   also give depth to the picture set in Windows, on all monitors; -NoWallpaper stops that
 #   install.ps1 -Remove      stop Luma, bring the Windows taskbar back, remove the program and autostart
-# Needs no administrator rights and changes no Windows files. Calendar entries and pins in %LOCALAPPDATA%\Luma stay.
+# Each part is started by a scheduled task when you sign in, because Windows holds back what lies in the Startup folder.
+# Where a task is not allowed, the Startup folder is used. Needs no administrator rights and changes no Windows files. Calendar entries and pins in %LOCALAPPDATA%\Luma stay.
 param([switch]$Remove,[switch]$Wallpaper,[switch]$NoWallpaper)
 $ErrorActionPreference='Stop'
 $to="$env:LOCALAPPDATA\Programs\Luma"; $exe="$to\shell\luma-shell.exe"
-$startup=[Environment]::GetFolderPath('Startup'); $link="$startup\Luma.lnk"
+$startup=[Environment]::GetFolderPath('Startup'); $me=[Security.Principal.WindowsIdentity]::GetCurrent().Name
 # The right-click menu and the wallpaper are programs of their own, so a fault in one leaves the others alone.
-$parts=@{menu="$startup\Luma menu.lnk";wallpaper="$startup\Luma wallpaper.lnk"}
-if(Test-Path $parts.wallpaper){$Wallpaper=!$NoWallpaper}
+# The names of their tasks, and of the shortcuts earlier versions used.
+$parts=[ordered]@{shell='Luma';menu='Luma menu';wallpaper='Luma wallpaper'}
+function Find-Start($n){Get-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -ErrorAction SilentlyContinue}
+function Remove-Start($n){
+ if(Find-Start $n){Unregister-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -Confirm:$false}
+ if(Test-Path "$startup\$($parts[$n]).lnk"){Remove-Item "$startup\$($parts[$n]).lnk"}
+}
+# Starts a part now and at every sign-in.
+function Add-Start($n,$arguments){
+ $run="$to\$n\luma-$n.exe"
+ try{
+  $act=@{Execute="`"$run`"";WorkingDirectory="$to\$n"};if($arguments){$act.Argument=$arguments}
+  # Priority 4 is that of an ordinary program; tasks get less by default.
+  $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
+  # Without administrator rights Windows allows this trigger only for the person's own sign-in.
+  Register-ScheduledTask -TaskName $parts[$n] -Description "Luma: starts at sign-in" -Action (New-ScheduledTaskAction @act) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) -Principal (New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited) -Settings $set -Force -ErrorAction Stop|Out-Null
+  Start-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -ErrorAction Stop
+ }catch{
+  "No task for '$($parts[$n])' ($($_.Exception.Message.Trim())). It starts from the Startup folder, a little later."
+  Remove-Start $n
+  $link="$startup\$($parts[$n]).lnk"
+  $s=(New-Object -ComObject WScript.Shell).CreateShortcut($link);$s.TargetPath=$run;$s.Arguments=$arguments;$s.WorkingDirectory="$to\$n";$s.Save()
+  Start-Process explorer.exe "`"$link`"" # Through Explorer, so Luma does not depend on this window.
+ }
+}
+if((Test-Path "$startup\$($parts.wallpaper).lnk") -or (Find-Start wallpaper)){$Wallpaper=!$NoWallpaper}
 if(Get-Process luma-shell -ErrorAction SilentlyContinue){
  $any=if(Test-Path $exe){$exe}else{"$(Split-Path $PSScriptRoot)\local\shell\luma-shell.exe"}
  & $any --exit | Out-Null
  for($i=0;(Get-Process luma-shell -ErrorAction SilentlyContinue) -and $i -lt 20;$i++){Start-Sleep -Milliseconds 300}
  if(Get-Process luma-shell -ErrorAction SilentlyContinue){throw 'Luma did not close. Nothing was changed.'}
 }
-foreach($n in $parts.Keys){
+foreach($n in 'menu','wallpaper'){
  $run=Get-Process "luma-$n" -ErrorAction SilentlyContinue
  if($run){Start-Process $run[0].Path '--exit' -Wait;for($i=0;(Get-Process "luma-$n" -ErrorAction SilentlyContinue) -and $i -lt 20;$i++){Start-Sleep -Milliseconds 200}}
- if(Test-Path $parts[$n]){Remove-Item $parts[$n]}
 }
+foreach($n in $parts.Keys){Remove-Start $n}
 if($Remove){
- if(Test-Path $link){Remove-Item $link}
  if(Test-Path $to){Remove-Item $to -Recurse}
  'Luma removed, the Windows taskbar is back.'
  if(Get-ScheduledTask 'Luma keys' -ErrorAction SilentlyContinue){'The key helper is still installed and does nothing without Luma. install\keys.ps1 -Remove takes it away.'}
@@ -42,16 +66,9 @@ if($Wallpaper){
  if(Test-Path "$to\wallpaper\lake"){Remove-Item "$to\wallpaper\lake" -Recurse} # Luma's own landscape, no longer used.
 }
 Copy-Item $PSCommandPath "$to\install.ps1" -Force
-$s=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
-$s.TargetPath=$exe; $s.Arguments='--dock'; $s.WorkingDirectory="$to\shell"; $s.Description='Luma desktop'; $s.Save()
-function Add-Start($n,$arguments){
- $s=(New-Object -ComObject WScript.Shell).CreateShortcut($parts[$n]);$s.TargetPath="$to\$n\luma-$n.exe";$s.Arguments=$arguments;$s.WorkingDirectory="$to\$n";$s.Save()
- Start-Process explorer.exe "`"$($parts[$n])`""
-}
+Add-Start shell '--dock'
 Add-Start menu ''
 if($Wallpaper){Add-Start wallpaper '--windows'}
-# Through Explorer, so Luma does not depend on this window.
-Start-Process explorer.exe "`"$link`""
 Start-Sleep 5
 $p=Get-Process luma-shell -ErrorAction SilentlyContinue
 if($p){"Luma is running (process $($p.Id -join ', ')) and starts with Windows. Installed in $to"}else{'Luma did not start.'}

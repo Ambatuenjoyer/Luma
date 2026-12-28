@@ -31,7 +31,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Workspace list and switching | Undocumented | Windows has no public API for this. Reads Explorer's registry state and sends Ctrl+Win+Arrow. Isolated in `Desktops` in `shell/system.hpp`. |
 | Start (`Search` in `main.cpp`) | Own window | Pinned and all apps, recent files, search, session buttons. Pins are in `%LOCALAPPDATA%\Luma\start.txt`; Windows has no public API to read its own Start pins. |
 | Windows key, Win+S, Win+N, Win+A | Own, with `--dock` | Documented low-level keyboard hook (`WinKey` in `winkey.hpp`). It compares key codes and stores nothing. While a program run as administrator is in front, Windows does not pass it keys; that is what the key helper is for. `--keep-windows-key` turns it off. |
-| `--dock` in `shell/` | Own window, opt-in | **Hides** the Windows taskbar (it belongs to Explorer and cannot be removed) and restores it on exit. The dock takes no screen space: it leaves while a window is open on its monitor and returns when the pointer touches the bottom edge. |
+| `--dock` in `shell/` | Own window, opt-in | **Hides** the Windows taskbar (it belongs to Explorer and cannot be removed), also across sign-outs and crashes of Luma, and restores it when Luma is closed or removed. The dock takes no screen space: it leaves while a window is open on its monitor and returns when the pointer touches the bottom edge. |
 | `shell/` search | Own window, own app and settings list | Alt+Space or the bar. Files come from the Windows Search index through its documented OLE DB provider, so unindexed files are not found. Win+S opens it too. |
 | `shell/` volume pop-up | Own window | Luma registers the volume keys while it runs, which also stops the Windows pop-up. |
 | Now playing | Documented Windows media controls | Any player that reports to Windows. Shown in the bar and the panel. |
@@ -53,9 +53,13 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 
 The colours are in `themes/graphite.json`. The installer copies it next to the shell as `state.json`, which is read at startup; `--theme FILE` takes another one.
 
+## Start
+
+`install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma wallpaper") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
+
 ## Look
 
-Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. With a graphics card Windows blurs it and rounds it at its own fixed radius; without one Luma draws a plain rounded sheet. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
+Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. With a graphics card Windows blurs it and rounds it at its own fixed radius of 8; without one Luma draws a plain sheet with the same radius. Corners follow Windows 11: the theme's `radius` (8) for everything that floats, half of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
 
 ## Lighting
 
@@ -106,7 +110,7 @@ Home Assistant would belong behind the same protocol.
 - Theme and transparency changes need a restart of the shell.
 - Per-monitor workspaces are not possible with Windows virtual desktops, which span all monitors.
 - The lock screen has no supported way to be replaced.
-- A guard process brings the Windows taskbar back if the shell crashes, but does not restart the shell.
+- A guard process starts the shell again after a crash. After three restarts in a row, each within a minute, it brings the Windows taskbar back instead.
 - Exclusive-fullscreen games cannot be covered by the bar or Start.
 
 ## Commands
@@ -116,7 +120,7 @@ Home Assistant would belong behind the same protocol.
     wallpaper\build.cmd                      build the wallpaper program
     keys\build.cmd                           build the key helper
     install\keys.ps1                         install the key helper; -Remove
-    install\install.ps1                      install for the signed-in user, with autostart; -Wallpaper, -NoWallpaper, -Remove
+    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -Wallpaper, -NoWallpaper, -Remove
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s
     tests\live_admin_keys.ps1                elevated: the same in front of Task Manager, 20 s
     tests\live_menu.ps1                      right-click desktop and files, 15 s

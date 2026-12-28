@@ -44,7 +44,7 @@ menu\build.cmd
 powershell -ExecutionPolicy Bypass -File install\install.ps1
 ```
 
-Luma then starts with Windows. It needs no administrator rights.
+Luma then starts the moment you sign in and keeps the Windows taskbar hidden until you close or remove Luma. It needs no administrator rights.
 
 Windows hides keys from ordinary programs while a program run as administrator, such as Task Manager, is in front, so there the Windows key still opens the old Start for a moment. An optional small helper prevents that. It runs with administrator rights, only acts on the Windows key, Luma's shortcuts with it and Ctrl+Esc, and keeps nothing:
 
