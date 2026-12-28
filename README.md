@@ -46,6 +46,15 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 
 Luma then starts with Windows. It needs no administrator rights.
 
+Windows hides keys from ordinary programs while a program run as administrator, such as Task Manager, is in front, so there the Windows key still opens the old Start for a moment. An optional small helper prevents that. It runs with administrator rights, only acts on the Windows key, Luma's shortcuts with it and Ctrl+Esc, and keeps nothing:
+
+```powershell
+keys\build.cmd
+install\keys.ps1
+```
+
+`install\keys.ps1 -Remove` takes it away again.
+
 To remove it and get the Windows taskbar back:
 
 ```powershell

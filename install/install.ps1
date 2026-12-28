@@ -24,7 +24,9 @@ foreach($n in $parts.Keys){
 if($Remove){
  if(Test-Path $link){Remove-Item $link}
  if(Test-Path $to){Remove-Item $to -Recurse}
- 'Luma removed, the Windows taskbar is back.'; return
+ 'Luma removed, the Windows taskbar is back.'
+ if(Get-ScheduledTask 'Luma keys' -ErrorAction SilentlyContinue){'The key helper is still installed and does nothing without Luma. install\keys.ps1 -Remove takes it away.'}
+ return
 }
 $repo=Split-Path $PSScriptRoot
 New-Item -ItemType Directory -Force "$to\shell\plugins" | Out-Null
