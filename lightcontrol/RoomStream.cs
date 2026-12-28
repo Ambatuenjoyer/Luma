@@ -27,7 +27,7 @@ namespace GoveeDreamView
             public GoveeClient Client;       // or, for a light on USB:
             public UsbLight Usb;
             public double[] Place, Gain; public int Vivid = 100;
-            public string Ip, Area;
+            public string Id, Ip, Area;
             public bool Split, Flip, Bars;   // Bars: two upright bars, left and right of the screen, on one controller
             public LightLook Look;
             public int Sent = -1;            // brightness last sent
@@ -64,7 +64,7 @@ namespace GoveeDreamView
                 {
                     var usb = _usb?.Find(d.Id);
                     if (d.Usb && usb == null) return;
-                    _targets[d.Id] = t = new Target { Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, false, _port), Started = _clock.ElapsedMilliseconds };
+                    _targets[d.Id] = t = new Target { Id = d.Id, Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, false, _port), Started = _clock.ElapsedMilliseconds };
                 }
                 t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray(); t.Vivid = d.Vivid;
                 t.Area = d.Area; t.Split = d.Split; t.Bars = d.Split && d.Sku == "H6047"; t.Flip = d.Flip; t.Look = look;
@@ -164,7 +164,7 @@ namespace GoveeDreamView
             if (Same(want)) { }
             else if (t.Look.Effect.StartsWith(ScriptMark))
             {
-                var drawn = _scripts?.Get(t.Look.Effect.Substring(ScriptMark.Length));
+                var drawn = Drawn(t);
                 if (drawn == null) return;
                 Picture(t, cfg, drawn, 0, n, want, false, bars);
             }
@@ -187,6 +187,7 @@ namespace GoveeDreamView
         }
 
         public const string ScriptMark = "html:";
+        private IScreen Drawn(Target t) => _scripts?.Get(_scripts.For(t.Look.Effect.Substring(ScriptMark.Length), t.Id));
 
         // Lights on USB get every state from here, also a still colour and off.
         private void Keys(Target t, Config cfg, IScreen screen, double inset, long now)
@@ -194,7 +195,7 @@ namespace GoveeDreamView
             var u = t.Usb; int n = u.X.Length; var look = t.Look;
             var want = new double[n * 3];
             bool script = look.Effect.StartsWith(ScriptMark);
-            var from = !look.On ? null : script ? _scripts?.Get(look.Effect.Substring(ScriptMark.Length)) : look.Ambient ? screen : null;
+            var from = !look.On ? null : script ? Drawn(t) : look.Ambient ? screen : null;
             if (!look.On || Same(want)) { }
             else if (script || look.Ambient)
             {

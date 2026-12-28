@@ -24,7 +24,7 @@ struct Light { std::wstring id, name; bool on = false; unsigned color = 0xffffff
   bool usb = false, own = false; float match[4] = {1, 1, 1, .5f}; std::wstring busy, effect_name; }; // match: red, green, blue, colour strength (half = unchanged); busy: the other program that drives it
 struct Fx { std::wstring id, title, by; bool favorite = false; int missing = 0; };
 struct FxSetting { std::wstring key, label, type, text; double min = 0, max = 100, number = 0; unsigned color = 0; float hue = 0, sat = 1, val = 1; std::vector<std::wstring> values; };
-struct FxPage { std::wstring id, title, missing, error; std::vector<FxSetting> settings; };
+struct FxPage { std::wstring id, title, missing, error, light; bool own = false; std::vector<FxSetting> settings; };
 struct Scene { std::wstring id, name; };
 struct App {
   std::wstring id, path, name, launch;
@@ -525,7 +525,7 @@ class Painter {
     switch (m.page) {
       case Page::Lights: return m.lightsOnline && !m.lights.empty() ? 56 + light_rows(m) * 120.f + 102 : 196.f;
       case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
-      case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + 108;
+      case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + (m.fx.light.empty() ? 108 : 82); // light: its own settings, a line of text more and a row less
       case Page::Device: return m.in_scene ? 390.f : 506.f;
       case Page::Match: return 408.f;
       case Page::Scenes: return 56 + (m.scenes.empty() ? 56 : scene_rows(m) * 44.f) + 8 + 44 + 10;
@@ -881,6 +881,11 @@ class Painter {
   void settings(Model const& m) {
     header(m.fx.title);
     float y = 56;
+    if (!m.fx.light.empty()) {
+      std::wstring name; for (auto& l : m.lights) if (l.id == m.fx.light) name = l.name;
+      c.text(m.fx.own ? L"Only for " + name : L"Shared. A change here is only for " + name, {Pad, 48, FlyoutWidth - Pad, 70}, Align::Left, .6f, false, -1);
+      y += 24;
+    }
     if (!m.fx.missing.empty() || !m.fx.error.empty()) {
       c.text(m.fx.error.empty() ? L"Asks for things Luma does not have:" : L"This effect reported an error:", {Pad, y - 4, FlyoutWidth - Pad, y + 14}, Align::Left, .6f, false, -2);
       c.text(m.fx.error.empty() ? m.fx.missing : m.fx.error, {Pad, y + 13, FlyoutWidth - Pad, y + 32}, Align::Left, .9f, false, -2);
@@ -913,9 +918,11 @@ class Painter {
       }
     }
     track(FlyoutWidth - 5, top, y - 4, SettingRows, int(m.fx.settings.size()), m.scroll);
-    row(L"Show it while a game runs", L"Afterwards the lights go back", y + 6, m.gaming && m.game == m.fx.id, Act::EffectGame);
-    y += 50;
-    chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, L"Back to the effect's own settings", false, Act::EffectDefaults, 0);
+    if (m.fx.light.empty()) {
+      row(L"Show it while a game runs", L"Afterwards the lights go back", y + 6, m.gaming && m.game == m.fx.id, Act::EffectGame);
+      y += 50;
+    }
+    chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, m.fx.light.empty() ? L"Back to the effect's own settings" : L"Use the shared settings again", false, Act::EffectDefaults, 0);
   }
   void label(std::wstring const& name, std::wstring const& value, float y) {
     c.text(name, {Pad, y, FlyoutWidth - Pad, y + 20}, Align::Left, .6f, false, -1);

@@ -67,11 +67,13 @@ DreamView works for every light. The bars Light Control is set up for (`tuned`) 
 
 `ScriptHost.cs` runs effects written for SignalRGB (one HTML file with a canvas and `<meta property>` settings) in hidden WebView2 pages, using the Edge runtime that is part of Windows. Files come from `%LOCALAPPDATA%\GoveeDreamView\effects` and `Documents\WhirlwindFX\Effects`. A page gets no network, no files and no way into Light Control. It draws about 32 pictures a second, shrunk to 64x40, and `RoomStream.cs` lays the lights over that picture. At most four effects run at once. Lights go on with their effect after a restart. A page closes a few seconds after the last light leaves it, and one that hangs is closed on its own.
 
+With `light` the settings belong to that one light: they start as a copy of the shared ones, are kept as `file|light` and drawn in a page of their own. `effect.defaults` with `light` returns it to the shared settings. At most eight pages run at once.
+
 Available to an effect: its settings, live changes, screen colours (`engine.zone`), sound level (`engine.audio.level`) and events. Not available: the sound spectrum (`engine.audio.freq`, `density`, `width`), `engine.vision` and sensor values. `effect.info` names what a file asks for and does not get, and Luma shows it.
 
 Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the address SignalRGB add-ons use. Luma leaves that address alone while SignalRGB runs. Requests from web pages are refused.
 
-    {"op":"effects"}  {"op":"effect.info|defaults","id"}  {"op":"effect.set","id","values":{}}  {"op":"effect.favorite","id","on"}
+    {"op":"effects"}  {"op":"effect.info|defaults","id"[,"light"]}  {"op":"effect.set","id","values":{}[,"light"]}  {"op":"effect.favorite","id","on"}
     {"op":"effect.preset","id","name"}  {"op":"effect.import","path"}  {"op":"effect.all","id"}  {"op":"event","name","value"}
     {"op":"game","id":"effect","on":true}   LOOK "effect" also takes "html:<file>"
     {"op":"match","color":"#RRGGBB"} shows one color on all moving lights for a minute, to compare them. "set" takes "gain":[r,g,b] (0-1) and "vivid" (0-200).

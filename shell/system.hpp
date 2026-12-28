@@ -248,10 +248,12 @@ class Lights {
   }
   static Json text(std::wstring const& s) { return Json::CreateStringValue(s); }
   static Json number(double n) { return Json::CreateNumberValue(n); }
-  static std::wstring set_fx(std::wstring const& id, std::wstring const& key, winrt::Windows::Data::Json::IJsonValue const& value) {
-    winrt::Windows::Data::Json::JsonObject o;
+  static std::wstring set_fx(std::wstring const& id, std::wstring const& key, winrt::Windows::Data::Json::IJsonValue const& value, std::wstring const& light) {
+    winrt::Windows::Data::Json::JsonObject o, all;
     o.Insert(key, value);
-    return make(L"effect.set", id, L"values", o);
+    all.Insert(L"op", text(L"effect.set")); all.Insert(L"id", text(id)); all.Insert(L"values", o);
+    if (!light.empty()) all.Insert(L"light", text(light)); // only for this one
+    return std::wstring(all.Stringify());
   }
   static winrt::Windows::Data::Json::JsonArray numbers(float const* v, int n) {
     winrt::Windows::Data::Json::JsonArray a;
@@ -292,7 +294,7 @@ class Lights {
         return r;
       }
       if (all.HasKey(L"settings")) {
-        r.fx.id = all.GetNamedString(L"id"); r.fx.title = all.GetNamedString(L"title"); r.fx.error = all.GetNamedString(L"error", L"");
+        r.fx.id = all.GetNamedString(L"id"); r.fx.title = all.GetNamedString(L"title"); r.fx.light = all.GetNamedString(L"light", L""); r.fx.own = all.GetNamedBoolean(L"own", false); r.fx.error = all.GetNamedString(L"error", L"");
         for (auto v : all.GetNamedArray(L"missing")) r.fx.missing += (r.fx.missing.empty() ? L"" : L", ") + std::wstring(v.GetString());
         for (auto v : all.GetNamedArray(L"settings")) {
           auto o = v.GetObject(); auto now = o.GetNamedValue(L"value");

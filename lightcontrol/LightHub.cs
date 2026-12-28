@@ -272,21 +272,22 @@ namespace GoveeDreamView
         private Dictionary<string, object> Effects(string op, Dictionary<string, object> q)
         {
             if (_scripts == null) throw new InvalidOperationException("Effects are not available.");
-            var id = Str(q, "id");
+            string id = Str(q, "id"), light = Str(q, "light");
+            if (light != "") lock (_gate) Find(light);
             switch (op)
             {
                 case "effects": return new Dictionary<string, object> { ["effects"] = _scripts.List() };
                 case "event": _scripts.Event(Str(q, "sender"), Str(q, "event")); return new Dictionary<string, object>();
                 case "effect.import": id = _scripts.Import(Str(q, "path")); break;
                 case "effect.info": break;
-                case "effect.set": _scripts.Set(id, q.TryGetValue("values", out var v) && v is Dictionary<string, object> set ? set : throw new ArgumentException("values are needed.")); break;
-                case "effect.defaults": _scripts.Defaults(id); break;
+                case "effect.set": _scripts.Set(id, q.TryGetValue("values", out var v) && v is Dictionary<string, object> set ? set : throw new ArgumentException("values are needed."), light); break;
+                case "effect.defaults": _scripts.Defaults(id, light); break;
                 case "effect.favorite": _scripts.Favorite(id, Bool(q, "on")); break;
                 case "effect.preset": _scripts.Preset(id, Name(q, null), Str(q, "do")); break;
                 case "effect.frame": if (!_scripts.Has(id)) throw new ArgumentException("Unknown effect."); return new Dictionary<string, object> { ["w"] = ScriptHost.W, ["h"] = ScriptHost.H, ["rgb"] = _scripts.Snapshot(id) };
                 default: throw new ArgumentException("Unknown op.");
             }
-            return (Dictionary<string, object>)_scripts.Describe(id);
+            return (Dictionary<string, object>)_scripts.Describe(id, light);
         }
 
         private void Set(LightDevice d, Dictionary<string, object> q)

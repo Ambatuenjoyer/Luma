@@ -77,7 +77,7 @@ namespace GoveeDreamView
     internal sealed class ScriptHost : IDisposable
     {
         public const int W = 64, H = 40;
-        private const int MaxPages = 4, IdleMs = 5000, StallMs = 8000;
+        private const int MaxPages = 8, IdleMs = 5000, StallMs = 8000;
         private sealed class Saved
         {
             public Dictionary<string, Dictionary<string, object>> Values { get; set; } = new Dictionary<string, Dictionary<string, object>>();
@@ -105,7 +105,7 @@ namespace GoveeDreamView
 
         private sealed class Page
         {
-            public EffectFile File; public Picture Shot = new Picture(); public CoreWebView2Controller View;
+            public EffectFile File; public string Key; public Picture Shot = new Picture(); public CoreWebView2Controller View;
             public long Used, Asked; public bool Ready, Waiting, Closed; public int Frames;
             public readonly List<string> Missing = new List<string>(); public string Error;
         }
@@ -165,13 +165,19 @@ namespace GoveeDreamView
                 return _files.Values.OrderBy(f => f.Title, StringComparer.CurrentCultureIgnoreCase).Select(f => new Dictionary<string, object> { ["id"] = f.Id, ["title"] = f.Title, ["by"] = f.By, ["favorite"] = _saved.Favorites.Contains(f.Id), ["missing"] = Gaps(f).Count }).ToList();
             }
         }
-        public object Describe(string id)
+        // A light may have its own settings for an effect. They are kept, and drawn, under "file|light"; a file name cannot contain "|".
+        private static string Own(string id, string light) => id + "|" + light;
+        public string For(string id, string light) { lock (_gate) return _saved.Values.ContainsKey(Own(id, light)) ? Own(id, light) : id; }
+
+        public object Describe(string id, string light = "")
         {
             lock (_gate)
             {
-                var f = Known(id); var now = Values(f); _pages.TryGetValue(id, out var p);
+                var key = light == "" ? id : For(id, light);
+                var f = Known(id); var now = Values(f, key); _pages.TryGetValue(key, out var p);
                 return new Dictionary<string, object>
                 {
+                    ["light"] = light, ["own"] = key != id,
                     ["id"] = f.Id, ["title"] = f.Title, ["by"] = f.By, ["about"] = f.About, ["favorite"] = _saved.Favorites.Contains(id), ["running"] = p?.Shot.Rgb != null, ["frames"] = p?.Frames ?? 0, ["error"] = p?.Error ?? "", ["missing"] = Gaps(f),
                     ["presets"] = _saved.Presets.TryGetValue(id, out var sets) ? sets.Keys.ToList() : new List<string>(),
                     ["settings"] = f.Settings.Select(s => new Dictionary<string, object> { ["key"] = s.Key, ["label"] = s.Label, ["type"] = s.Type, ["min"] = s.Min, ["max"] = s.Max, ["values"] = s.Values, ["value"] = now[s.Key] }).ToList()
@@ -179,24 +185,31 @@ namespace GoveeDreamView
             }
         }
         private List<string> Gaps(EffectFile f) => _pages.TryGetValue(f.Id, out var p) ? f.Missing.Union(p.Missing).ToList() : f.Missing;
-        private Dictionary<string, object> Values(EffectFile f)
+        private Dictionary<string, object> Values(EffectFile f, string key = null)
         {
-            _saved.Values.TryGetValue(f.Id, out var set);
+            _saved.Values.TryGetValue(key ?? f.Id, out var set);
             return f.Settings.ToDictionary(s => s.Key, s => (set != null && set.TryGetValue(s.Key, out var v) ? s.Check(v) : null) ?? s.Check(s.Default) ?? (s.Type == "number" || s.Type == "hue" ? (object)s.Min : s.Type == "boolean" ? false : s.Type == "color" ? "#FFFFFF" : (object)(s.Values.FirstOrDefault() ?? "")));
         }
 
-        public void Set(string id, Dictionary<string, object> values)
+        public void Set(string id, Dictionary<string, object> values, string light = "")
         {
             lock (_gate)
             {
                 var f = Known(id); var good = new Dictionary<string, object>();
                 foreach (var v in values) good[v.Key] = f.Settings.FirstOrDefault(s => s.Key == v.Key)?.Check(v.Value) ?? throw new ArgumentException("Not a value for " + v.Key + ".");
+                if (light != "")
+                {
+                    var own = Own(id, light);
+                    if (!_saved.Values.ContainsKey(own)) Push(own, _saved.Values[own] = Values(f)); // starts as a copy of the shared ones
+                    id = own;
+                }
                 if (!_saved.Values.TryGetValue(id, out var set)) _saved.Values[id] = set = new Dictionary<string, object>();
                 foreach (var v in good) set[v.Key] = v.Value;
                 Push(id, good); Save();
             }
         }
-        public void Defaults(string id) { lock (_gate) { var f = Known(id); _saved.Values.Remove(id); Push(id, Values(f)); Save(); } }
+        // For one light: back to the settings it shares with the others.
+        public void Defaults(string id, string light = "") { lock (_gate) if (light != "") { Known(id); if (_saved.Values.Remove(Own(id, light))) Save(); } else { var f = Known(id); _saved.Values.Remove(id); Push(id, Values(f)); Save(); } }
         public void Favorite(string id, bool on) { lock (_gate) { Known(id); _saved.Favorites.Remove(id); if (on) _saved.Favorites.Add(id); Save(); } }
         public void Preset(string id, string name, string what)
         {
@@ -235,13 +248,15 @@ namespace GoveeDreamView
             lock (_gate)
             {
                 long now = _clock.ElapsedMilliseconds;
-                if (_pages.TryGetValue(id, out var p)) { p.Used = now; return p.Shot.Rgb == null ? null : p.Shot; }
-                if (_stop || _pages.Count >= MaxPages || _failed.TryGetValue(id, out var until) && now < until) return null;
+                // Until a light's own picture is there, it shows the shared one.
+                int cut = id.IndexOf('|'); IScreen shared = cut > 0 && _pages.TryGetValue(id.Substring(0, cut), out var s) && s.Shot.Rgb != null ? s.Shot : null;
+                if (_pages.TryGetValue(id, out var p)) { p.Used = now; return p.Shot.Rgb == null ? shared : p.Shot; }
+                if (_stop || _pages.Count >= MaxPages || _failed.TryGetValue(id, out var until) && now < until) return shared;
                 Scan();
-                if (!_files.TryGetValue(id, out var f)) return null;
-                _pages[id] = p = new Page { File = f, Used = now, Asked = now };
+                if (!_files.TryGetValue(cut > 0 ? id.Substring(0, cut) : id, out var f)) return null;
+                _pages[id] = p = new Page { File = f, Key = id, Used = now, Asked = now };
                 _ui.Post(_ => Start(p), null);
-                return null;
+                return shared;
             }
         }
         public string Snapshot(string id) { Get(id); lock (_gate) return _pages.TryGetValue(id, out var p) && p.Shot.Rgb != null ? Convert.ToBase64String(p.Shot.Rgb) : ""; }
@@ -304,7 +319,7 @@ namespace GoveeDreamView
                     else if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited && e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessUnresponsive) return;
                     // Closing a hung effect can take the browser down with it. That is not the fault of the others.
                     bool shared = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && p.Frames > 0;
-                    lock (_gate) { Close(p, "its process ended"); if (shared) _failed.Remove(p.File.Id); }
+                    lock (_gate) { Close(p, "its process ended"); if (shared) _failed.Remove(p.Key); }
                 };
                 web.WebMessageReceived += (s, e) => { string m = null; try { m = e.TryGetWebMessageAsString(); } catch (ArgumentException) { } if (m != null) Said(p, m); };
                 web.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
@@ -315,7 +330,7 @@ namespace GoveeDreamView
                     e.Response = _env.CreateWebResourceResponse(body, own ? 200 : 403, own ? "OK" : "Blocked",
                         "Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:");
                 };
-                string first; lock (_gate) first = new JavaScriptSerializer().Serialize(Values(p.File));
+                string first; lock (_gate) first = new JavaScriptSerializer().Serialize(Values(p.File, p.Key));
                 await web.AddScriptToExecuteOnDocumentCreatedAsync(Shim.Replace("/*VALUES*/", first).Replace("/*W*/", W.ToString()).Replace("/*H*/", H.ToString()));
                 web.Navigate("https://effect.invalid/");
             }
@@ -382,8 +397,8 @@ namespace GoveeDreamView
         private void Close(Page p, string error)
         {
             if (p.Closed) return;
-            p.Closed = true; _pages.Remove(p.File.Id);
-            if (error != null) { Log.Write("Effect " + p.File.Id + " closed: " + error); _failed[p.File.Id] = _clock.ElapsedMilliseconds + 15000; }
+            p.Closed = true; _pages.Remove(p.Key);
+            if (error != null) { Log.Write("Effect " + p.File.Id + " closed: " + error); _failed[p.Key] = _clock.ElapsedMilliseconds + 15000; }
             var v = p.View; p.View = null;
             if (v != null) _ui.Post(_ => { try { v.Close(); } catch (Exception) { } }, null);
         }

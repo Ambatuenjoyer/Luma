@@ -34,7 +34,7 @@ os.makedirs(os.path.join(tmp, 'effects')); open(os.path.join(tmp, 'effects', 'fl
 <meta property="dim" label="Dim" type="number" min="0" max="100" default="100"/><canvas id="exCanvas" width="320" height="200"></canvas><script>var c=document.getElementById('exCanvas').getContext('2d');
 (function f(){requestAnimationFrame(f);c.globalAlpha=1;c.fillStyle='#000';c.fillRect(0,0,320,200);c.globalAlpha=dim/100;c.fillStyle=tone;c.fillRect(0,0,320,200);})();</script>''')
 hub = start(); ask(op='list'); time.sleep(1); ask(op='list')
-shell = subprocess.Popen([luma, '--smoke', '40', '--lights', name, '--theme', root + r'\themes\graphite.json'])
+shell = subprocess.Popen([luma, '--smoke', '55', '--lights', name, '--theme', root + r'\themes\graphite.json'])
 try:
     time.sleep(2.5); u.PostMessageW(own('LumaHub'), 0x8000 + 21, 1, 0); time.sleep(1)
     check('panel opens on the lights page', panel() and height() == 56 + 120 + 102, height() if panel() else 'no window')
@@ -77,7 +77,10 @@ try:
     drag(87, 24, 100, 235); drag(137, 324, 200, 174); time.sleep(.6); check('sliders change the running effect', a.rgb[2] > 90 and a.rgb[0] < 30 and a.rgb[2] < 180, a.rgb)
     click(316, 182, .5); g = ask(op='list')['game']; check('shown while a game runs', g['on'] and g['effect'] == 'flat.html', g); click(170, 231, 1); check('back to its own settings', a.rgb == (255, 0, 0), a.rgb)
     click(26, 28); click(26, 28); check('back to the lights again', height() == 278, height())
-    click(60, 130); check('light shows the effect', height() == 506); click(170, 304, 1); check('match page: white on the lights', height() == 408 and near_(a.rgb, (255, 255, 255)) and near_(b.rgb, (255, 255, 255)), (height(), a.rgb, b.rgb))
+    click(60, 130); check('light shows the effect', height() == 506); click(90, 262, .8); check('its settings from the light', height() == 56 + 100 + 82, height())
+    drag(111, 24, 100, 235); time.sleep(2.5); check('changes only this light', a.rgb[2] > 200 and a.rgb[0] < 80 and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
+    click(170, 205, 1.5); check('shared settings again', a.rgb == (255, 0, 0), a.rgb); click(26, 28, .7)
+    click(170, 304, 1); check('match page: white on the lights', height() == 408 and near_(a.rgb, (255, 255, 255)) and near_(b.rgb, (255, 255, 255)), (height(), a.rgb, b.rgb))
     drag(209, 324, 250, 173); check('green turned down on this light only', near_(a.rgb, (255, 127, 255)) and near_(b.rgb, (255, 255, 255)), (a.rgb, b.rgb))
     click(170, 375, .7); check('start over', near_(a.rgb, (255, 255, 255)), a.rgb); click(26, 28, .7); check('back shows the effect', height() == 506 and a.rgb == (255, 0, 0), (height(), a.rgb)); click(215, 152, .8); check('Effects button on the light', height() == 192, height()); click(26, 28); click(65, 118); click(77, 348, .5); check('and leaves it for a color', a.rgb == (0xFF, 0x6B, 0x5E) and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
     click(26, 28); hub.kill(); hub.wait(); time.sleep(4); check('Light Control gone: says so', height() == 196, height())

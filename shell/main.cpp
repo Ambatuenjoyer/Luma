@@ -694,6 +694,7 @@ class Shell {
     redraw();
     ask(Lights::make(L"list"));
   }
+  std::wstring fx_ask(wchar_t const* op) { return model.fx.light.empty() ? Lights::make(op, model.fx.id) : Lights::make(op, model.fx.id, L"light", Lights::text(model.fx.light)); }
   void end_match() { if (model.page == Page::Match) { model.match.clear(); ask(Lights::make(L"match")); } }
   void close_flyout(char const* why = "action") {
     if (!flyout) return;
@@ -942,16 +943,19 @@ class Shell {
         else if (h.arg < 0 && here && set[model.device].effect.starts_with(L"html:")) id = set[model.device].effect.substr(5);
         if (id.empty()) break;
         bool back = h.arg < 0;
-        model.fx = {}; model.fx.id = id; go(Page::Effect, true); model.fx_back = back;
-        ask(Lights::make(L"effect.info", id));
+        model.fx = {}; model.fx.id = id;
+        if (back) model.fx.light = set[model.device].id;
+        else if (model.fx_light >= 0 && model.fx_light < int(model.lights.size())) model.fx.light = model.lights[model.fx_light].id;
+        go(Page::Effect, true); model.fx_back = back;
+        ask(fx_ask(L"effect.info"));
       } break;
       case Act::EffectSet: if (h.arg < int(model.fx.settings.size())) {
         auto& s = model.fx.settings[h.arg];
-        if (s.type == L"boolean") { s.number = !s.number; ask(Lights::set_fx(model.fx.id, s.key, Lights::flag(s.number != 0))); }
+        if (s.type == L"boolean") { s.number = !s.number; ask(Lights::set_fx(model.fx.id, s.key, Lights::flag(s.number != 0), model.fx.light)); }
         else if (!s.values.empty()) {
           auto i = std::find(s.values.begin(), s.values.end(), s.text);
           s.text = i == s.values.end() || i + 1 == s.values.end() ? s.values[0] : *(i + 1);
-          ask(Lights::set_fx(model.fx.id, s.key, Lights::text(s.text)));
+          ask(Lights::set_fx(model.fx.id, s.key, Lights::text(s.text), model.fx.light));
         }
         redraw();
       } break;
@@ -965,7 +969,7 @@ class Shell {
         model.gaming = !(model.gaming && model.game == model.fx.id); model.game = model.fx.id;
         ask(Lights::make(L"game", model.fx.id, L"on", Lights::flag(model.gaming))); redraw();
         break;
-      case Act::EffectDefaults: ask(Lights::make(L"effect.defaults", model.fx.id)); break;
+      case Act::EffectDefaults: ask(fx_ask(L"effect.defaults")); break;
       case Act::EffectAdd: std::thread([w = hub] {
         wchar_t file[MAX_PATH]{};
         OPENFILENAMEW o{sizeof o};
@@ -1029,7 +1033,7 @@ class Shell {
       Lights::Json value = nullptr;
       if (s.type == L"color") { s.hue = v; if (s.sat < .15f) s.sat = 1; if (s.val < .15f) s.val = 1; s.color = hsv(s.hue, s.sat, s.val); value = Lights::rgb(s.color); }
       else { double step = Painter::whole(s) ? 1 : .1; s.number = std::clamp(std::round((s.min + v * (s.max - s.min)) / step) * step, s.min, s.max); value = Lights::number(s.number); }
-      auto r = Lights::set_fx(model.fx.id, s.key, value);
+      auto r = Lights::set_fx(model.fx.id, s.key, value, model.fx.light);
       if (done) { live.clear(); KillTimer(hub, TimerLive); ask(r); }
       else { if (live.empty()) SetTimer(hub, TimerLive, 100, nullptr); live = r; }
       redraw();
@@ -1233,7 +1237,7 @@ class Shell {
         if (r->about) {
           auto& d = s.model;
           if (r->about == 1) { d.effects = std::move(r->effects); std::stable_partition(d.effects.begin(), d.effects.end(), [](auto& e) { return e.favorite; }); }
-          else if (s.drag < 0 && s.requests.empty() && d.page == Page::Effect && d.fx.id == r->fx.id) d.fx = std::move(r->fx);
+          else if (s.drag < 0 && s.requests.empty() && d.page == Page::Effect && d.fx.id == r->fx.id && d.fx.light == r->fx.light) d.fx = std::move(r->fx);
           else if (d.page == Page::Effects && s.requests.empty() && std::none_of(d.effects.begin(), d.effects.end(), [&](auto& e) { return e.id == r->fx.id; })) s.requests.push_back(Lights::make(L"effects")); // just added
           d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
           if (!s.requests.empty()) { auto next = s.requests.front(); s.requests.erase(s.requests.begin()); s.ask(next); }
@@ -1917,6 +1921,7 @@ void preview(std::wstring const& dir, Theme const& t) {
   for (auto [name, rgb] : {std::pair{L"First color", 0x2256DAu}, {L"Second color", 0xED4575u}}) { FxSetting s; s.label = name; s.type = L"color"; s.color = rgb; float l = 0; to_hsv(rgb, s.hue, s.sat, l); m.fx.settings.push_back(s); }
   { FxSetting s; s.label = L"Follow the sound"; s.type = L"boolean"; s.number = 1; m.fx.settings.push_back(s); s.label = L"Direction"; s.type = L"combobox"; s.text = L"To the left"; m.fx.settings.push_back(s); }
   m.page = Page::Effect; panel(L"flyout-effect");
+  m.fx.light = m.lights[3].id = L"four"; m.fx.own = true; panel(L"flyout-effect-one"); m.fx.light.clear();
   m.page = Page::Device; m.device = 3; panel(L"flyout-device-html");
   m.page = Page::Match; m.match = L"#FFFFFF"; m.lights[3].match[1] = .82f; panel(L"flyout-match"); m.page = Page::Device;
   m.page = Page::SceneEdit; m.editing = L"b"; m.open = m.lights; m.open[1].in = false; panel(L"flyout-scene-edit");
