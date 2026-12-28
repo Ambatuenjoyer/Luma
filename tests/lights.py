@@ -7,7 +7,7 @@ def check(what, ok):
     global n; print(('ok   ' if ok else 'FAIL ') + what); n += not ok
 try:
     ask(op='list'); time.sleep(1)
-    r = ask(op='list'); d = r['devices']
+    r = ask(op='list'); d = [x for x in r['devices'] if not x['usb']]
     check('both lights found with their real state', len(d) == 2 and all(x['online'] and not x['look']['on'] and x['look']['brightness'] == 40 for x in d) and d[0]['look']['color'] == '#010203')
     A, B = d[0]['id'], d[1]['id']
     ask(op='set', id=A, color='#FF8000'); time.sleep(.2)
@@ -33,7 +33,7 @@ try:
     ask(op='set', id=A, ambient=True); ask(op='set', id=B, ambient=True); time.sleep(1)
     check('segment light shows the left of the screen', a.stream and len(a.seg) == 10 and all(r > 150 and b_ < 60 for r, g, b_ in a.seg), )
     check('plain light shows the right of the screen', b.rgb[2] > 150 and b.rgb[0] < 60)
-    check('both report DreamView', all(x['look']['ambient'] for x in ask(op='list')['devices']))
+    check('both report DreamView', all(x['look']['ambient'] for x in ask(op='list')['devices'] if not x['usb']))
     r = ask(op='scene.save', name='Film'); film = r['scene']
     ask(op='set', id=A, color='#00FF00'); time.sleep(.4)
     check('a color ends DreamView', not a.stream and a.rgb == (0, 255, 0))

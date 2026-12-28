@@ -1,4 +1,5 @@
 # Run elevated. Replaces Light Control's program file with Luma's updated build and starts it again.
+# The two WebView2 files run HTML effects; an earlier version simply ignores them.
 #   -Undo puts the backed up version back. Settings, the OLED tool and SteelSeries files are not touched.
 param([switch]$Undo)
 $ErrorActionPreference='Stop'
@@ -21,7 +22,7 @@ try{
  Stop-App
  # The start with Windows stays quiet: --background keeps the control window closed.
  $a=(Get-ScheduledTask -TaskName $task).Actions[0]; $a.Arguments='--background'; Set-ScheduledTask -TaskName $task -Action $a | Out-Null
- Copy-Item "$repo\local\lightcontrol\Light Control.exe" $app -Force
+ foreach($f in 'Light Control.exe','Microsoft.Web.WebView2.Core.dll','WebView2Loader.dll'){Copy-Item "$repo\local\lightcontrol\$f" $app -Force}
  Start-ScheduledTask -TaskName $task
  if(Test-Pipe){Say 'Updated and connected'}
  else{Say 'The new version did not answer, putting the earlier one back';Stop-App;Copy-Item "$keep\Light Control.exe" $app -Force;Start-ScheduledTask -TaskName $task;Say 'Earlier version restored'}

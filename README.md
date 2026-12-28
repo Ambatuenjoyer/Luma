@@ -17,7 +17,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Start and search** | On the Windows key and Alt+Space: apps, recent files, power buttons |
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
-| **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen |
+| **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
 | **Wallpaper depth** | Optional: your wallpaper moves slightly with the pointer, near parts more than far ones |
 
 ### Calendar, notifications, downloads and tray

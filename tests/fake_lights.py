@@ -1,6 +1,6 @@
 """Two pretend Govee lights on loopback and a private Light Control hub for them. Used by the light tests."""
 import base64, json, os, socket, subprocess, tempfile, threading, time
-exe = os.path.join(os.path.dirname(__file__), '..', 'local', 'lightcontrol', 'Light Control.exe')
+exe = os.environ.get('LIGHTCONTROL') or os.path.join(os.path.dirname(__file__), '..', 'local', 'lightcontrol', 'Light Control.exe')
 name = 'LightControl.test%d' % os.getpid()
 CONTROL, REPLY = 14003, 14002
 

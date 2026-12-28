@@ -723,6 +723,7 @@ class Shell {
     if (!flyout) return;
     commit();
     if (p != Page::Device) model.in_scene = false;
+    if (p == Page::Effects) model.fx_back = false;
     model.page = p; model.confirm = Act::None; model.scroll = 0; naming_new = false;
     view.hover = view.focus = view.last = -1;
     size_flyout(); paint_flyout();
@@ -898,7 +899,7 @@ class Shell {
       case Act::Bluetooth: open(L"ms-settings:bluetooth"); break;
       case Act::Sound: open(L"ms-settings:sound"); break;
       case Act::Settings: open(L"ms-settings:"); break;
-      case Act::Back: go(model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
+      case Act::Back: go(model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
       case Act::LightOpen: if (light_ok) open_device(h.arg); break;
       case Act::LightToggle: if (light_ok) { auto& l = set[h.arg]; l.on = !l.on; if (!l.on) l.follow = false; light(h.arg, L"on", Lights::flag(l.on)); redraw(); } break;
@@ -919,6 +920,50 @@ class Shell {
         if (l.follow) light(model.device, L"ambient", Lights::flag(true)); else light(model.device, L"effect", Lights::text(l.effect));
         redraw();
       } break;
+      case Act::EffectsAll: model.fx_light = -1; go(Page::Effects, true); ask(Lights::make(L"effects")); break;
+      case Act::EffectsOne: if (here) { model.fx_light = model.device; go(Page::Effects, true); ask(Lights::make(L"effects")); } break;
+      case Act::EffectPick: if (h.arg < int(model.effects.size())) {
+        auto& e = model.effects[h.arg];
+        auto show = [&](Light& l) { l.on = true; l.own = true; l.follow = false; l.effect = L"html:" + e.id; l.effect_name = e.title; };
+        if (model.fx_light >= 0) { if (model.fx_light < int(model.lights.size())) { show(model.lights[model.fx_light]); ask(Lights::make(L"set", model.lights[model.fx_light].id, L"effect", Lights::text(L"html:" + e.id))); } }
+        else { for (auto& l : model.lights) if (l.online && (l.on || (l.usb && !l.own))) show(l); ask(Lights::make(L"effect.all", e.id)); }
+        redraw();
+      } break;
+      case Act::EffectStar: if (h.arg < int(model.effects.size())) {
+        auto& e = model.effects[h.arg]; e.favorite = !e.favorite;
+        ask(Lights::make(L"effect.favorite", e.id, L"on", Lights::flag(e.favorite))); redraw();
+      } break;
+      case Act::EffectOpen: {
+        std::wstring id;
+        if (h.arg >= 0 && h.arg < int(model.effects.size())) id = model.effects[h.arg].id;
+        else if (h.arg < 0 && here && set[model.device].effect.starts_with(L"html:")) id = set[model.device].effect.substr(5);
+        if (id.empty()) break;
+        bool back = h.arg < 0;
+        model.fx = {}; model.fx.id = id; go(Page::Effect, true); model.fx_back = back;
+        ask(Lights::make(L"effect.info", id));
+      } break;
+      case Act::EffectSet: if (h.arg < int(model.fx.settings.size())) {
+        auto& s = model.fx.settings[h.arg];
+        if (s.type == L"boolean") { s.number = !s.number; ask(Lights::set_fx(model.fx.id, s.key, Lights::flag(s.number != 0))); }
+        else if (!s.values.empty()) {
+          auto i = std::find(s.values.begin(), s.values.end(), s.text);
+          s.text = i == s.values.end() || i + 1 == s.values.end() ? s.values[0] : *(i + 1);
+          ask(Lights::set_fx(model.fx.id, s.key, Lights::text(s.text)));
+        }
+        redraw();
+      } break;
+      case Act::EffectGame:
+        model.gaming = !(model.gaming && model.game == model.fx.id); model.game = model.fx.id;
+        ask(Lights::make(L"game", model.fx.id, L"on", Lights::flag(model.gaming))); redraw();
+        break;
+      case Act::EffectDefaults: ask(Lights::make(L"effect.defaults", model.fx.id)); break;
+      case Act::EffectAdd: std::thread([w = hub] {
+        wchar_t file[MAX_PATH]{};
+        OPENFILENAMEW o{sizeof o};
+        o.lpstrFilter = L"HTML effects\0*.html;*.htm\0"; o.lpstrFile = file; o.nMaxFile = MAX_PATH; o.lpstrTitle = L"Add an HTML effect"; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+        if (GetOpenFileNameW(&o)) Lights::send(w, Lights::make(L"effect.import", L"", L"path", Lights::text(file)));
+      }).detach(); break;
+      case Act::LightRelease: if (here) { auto& l = set[model.device]; l.own = l.on = l.follow = false; l.effect.clear(); l.effect_name.clear(); ask(Lights::make(L"release", l.id)); redraw(); } break;
       case Act::LightPalette: if (here) {
         auto& p = set[model.device].palette;
         if (auto i = std::find(p.begin(), p.end(), Paints[h.arg]); i != p.end()) p.erase(i); else if (p.size() < 8) p.push_back(Paints[h.arg]);
@@ -959,6 +1004,18 @@ class Shell {
   void slide_to(Hit const& h, float x, bool done) {
     float v = std::clamp((x - h.rect.left) / (h.rect.right - h.rect.left), 0.f, 1.f);
     if (h.act == Act::Volume) { model.volume = v; model.muted = false; audio->set(v); }
+    if (h.act == Act::EffectSlide) {
+      if (h.arg >= int(model.fx.settings.size())) return;
+      auto& s = model.fx.settings[h.arg];
+      Lights::Json value = nullptr;
+      if (s.type == L"color") { s.hue = v; if (s.sat < .15f) s.sat = 1; if (s.val < .15f) s.val = 1; s.color = hsv(s.hue, s.sat, s.val); value = Lights::rgb(s.color); }
+      else { double step = Painter::whole(s) ? 1 : .1; s.number = std::clamp(std::round((s.min + v * (s.max - s.min)) / step) * step, s.min, s.max); value = Lights::number(s.number); }
+      auto r = Lights::set_fx(model.fx.id, s.key, value);
+      if (done) { live.clear(); KillTimer(hub, TimerLive); ask(r); }
+      else { if (live.empty()) SetTimer(hub, TimerLive, 100, nullptr); live = r; }
+      redraw();
+      return;
+    }
     if (h.act != Act::Volume && Painter::has_device(model)) {
       auto& l = model.set()[model.device];
       wchar_t const* field = L"color";
@@ -979,9 +1036,11 @@ class Shell {
   void animate(View& v, HWND w) {
     if (v.step(now_ms(), float(model.current), theme.motion > 0 && animations())) InvalidateRect(w, nullptr, FALSE);
   }
-  static bool slider(Hit const& h) { return h.act == Act::Volume || h.act == Act::LightBrightness || h.act == Act::LightSpeed || h.act == Act::LightHue || h.act == Act::LightSat || h.act == Act::LightKelvin; }
-  float value(Act a) const {
+  static bool slider(Hit const& h) { return h.act == Act::Volume || h.act == Act::EffectSlide || h.act == Act::LightBrightness || h.act == Act::LightSpeed || h.act == Act::LightHue || h.act == Act::LightSat || h.act == Act::LightKelvin; }
+  float value(Hit const& h) const {
+    auto a = h.act;
     if (a == Act::Volume) return model.volume;
+    if (a == Act::EffectSlide) return h.arg < int(model.fx.settings.size()) ? Painter::fraction(model.fx.settings[h.arg]) : 0;
     if (!Painter::has_device(model)) return 0;
     auto& l = model.set()[model.device];
     return a == Act::LightBrightness ? l.brightness / 100.f : a == Act::LightSpeed ? l.speed / 100.f : a == Act::LightHue ? model.hue : a == Act::LightSat ? model.sat : float(l.kelvin - KelvinLow) / (KelvinHigh - KelvinLow);
@@ -1064,7 +1123,7 @@ class Shell {
         } else if (f >= 0 && f < n && (wp == VK_RETURN || wp == VK_SPACE)) { s.act(s.view.hits[f]); return 0; }
         else if (f >= 0 && f < n && slider(s.view.hits[f]) && (wp == VK_LEFT || wp == VK_RIGHT)) {
           auto h = s.view.hits[f];
-          float now = std::clamp(s.value(h.act) + (wp == VK_LEFT ? -.05f : .05f), 0.f, 1.f);
+          float now = std::clamp(s.value(h) + (wp == VK_LEFT ? -.05f : .05f), 0.f, 1.f);
           s.slide_to(h, h.rect.left + now * (h.rect.right - h.rect.left), true);
         }
         InvalidateRect(w, nullptr, FALSE);
@@ -1151,6 +1210,17 @@ class Shell {
         std::unique_ptr<Lights::Reply> r(reinterpret_cast<Lights::Reply*>(lp));
         s.asking = false;
         if (!r->online) { s.requests.clear(); s.naming_new = false; }
+        if (r->about) {
+          auto& d = s.model;
+          if (r->about == 1) { d.effects = std::move(r->effects); std::stable_partition(d.effects.begin(), d.effects.end(), [](auto& e) { return e.favorite; }); }
+          else if (s.drag < 0 && s.requests.empty() && d.page == Page::Effect && d.fx.id == r->fx.id) d.fx = std::move(r->fx);
+          else if (d.page == Page::Effects && s.requests.empty() && std::none_of(d.effects.begin(), d.effects.end(), [&](auto& e) { return e.id == r->fx.id; })) s.requests.push_back(Lights::make(L"effects")); // just added
+          d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
+          if (!s.requests.empty()) { auto next = s.requests.front(); s.requests.erase(s.requests.begin()); s.ask(next); }
+          if (s.flyout) s.size_flyout();
+          s.redraw();
+          return 0;
+        }
         // An answer is stale while newer requests or a drag are on their way.
         if (!s.requests.empty()) { auto next = s.requests.front(); s.requests.erase(s.requests.begin()); s.ask(next); return 0; }
         if (r->refused) { s.naming_new = false; s.ask(Lights::make(L"list")); return 0; }
@@ -1158,7 +1228,7 @@ class Shell {
         bool named = s.naming_new && r->online;
         s.naming_new = false;
         auto& d = s.model;
-        d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty;
+        d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty; d.gaming = r->gaming; d.game = r->game;
         d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
         if (d.page == Page::Device && !Painter::has_device(d)) { d.page = Page::Lights; d.in_scene = false; }
         if (d.page == Page::SceneEdit && std::none_of(d.scenes.begin(), d.scenes.end(), [&](auto& c) { return c.id == d.editing; })) d.page = Page::Scenes;
@@ -1817,6 +1887,16 @@ void preview(std::wstring const& dir, Theme const& t) {
   m.device = 4; panel(L"flyout-device-dream");
   m.device = 2; m.typing = true; m.field = L"Desk"; panel(L"flyout-device-effect");
   m.typing = false; m.page = Page::Scenes; panel(L"flyout-scenes");
+  m.gaming = true; m.game = L"c";
+  m.effects = {{L"a", L"Aurora", L"Sample", true}, {L"b", L"Deep sea", L"Sample"}, {L"c", L"Embers", L"Sample"}, {L"d", L"Sensor clock", L"", false, 1}};
+  m.lights[3].effect = L"html:a"; m.lights[3].effect_name = L"Aurora"; m.lights[3].follow = false;
+  m.page = Page::Effects; panel(L"flyout-effects");
+  m.fx = {L"a", L"Aurora", L"", L"", {}};
+  for (auto [name, now] : {std::pair{L"Brightness", 90.}, {L"Speed", 38.}}) { FxSetting s; s.label = name; s.type = L"number"; s.number = now; m.fx.settings.push_back(s); }
+  for (auto [name, rgb] : {std::pair{L"First color", 0x2256DAu}, {L"Second color", 0xED4575u}}) { FxSetting s; s.label = name; s.type = L"color"; s.color = rgb; float l = 0; to_hsv(rgb, s.hue, s.sat, l); m.fx.settings.push_back(s); }
+  { FxSetting s; s.label = L"Follow the sound"; s.type = L"boolean"; s.number = 1; m.fx.settings.push_back(s); s.label = L"Direction"; s.type = L"combobox"; s.text = L"To the left"; m.fx.settings.push_back(s); }
+  m.page = Page::Effect; panel(L"flyout-effect");
+  m.page = Page::Device; m.device = 3; panel(L"flyout-device-html");
   m.page = Page::SceneEdit; m.editing = L"b"; m.open = m.lights; m.open[1].in = false; panel(L"flyout-scene-edit");
   m.page = Page::Overview; m.confirm = Act::Restart; panel(L"flyout-power");
   m.year = 2026; m.month = 12; m.today = 20261227; m.day = 20261227; m.month_name = L"December 2026"; m.day_name = L"Today"; m.long_date = L"Sunday, 27 December";

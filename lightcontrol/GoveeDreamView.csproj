@@ -4,6 +4,8 @@
     <OutputType>WinExe</OutputType>
     <!-- net48 ships with every Win10/11 -> exe contains only our IL (~40 KB), no runtime to install. -->
     <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <WebView2LoaderPreference>Static</WebView2LoaderPreference>
     <UseWindowsForms>true</UseWindowsForms>
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
@@ -20,6 +22,8 @@
     <!-- Build-only: lets the .NET 5 SDK target net48 without a separate targeting pack. Not shipped. -->
     <PackageReference Include="SharpDX.Direct3D11" Version="4.2.0" />
     <PackageReference Include="SharpDX.DXGI" Version="4.2.0" />
+    <!-- Runs HTML effects. The Edge runtime it needs is part of Windows 11. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 

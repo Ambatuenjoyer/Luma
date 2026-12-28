@@ -220,7 +220,7 @@ inline int bluetooth_on() {
 // request at a time over a local pipe and gets the whole state back. See lightcontrol/LightHub.cs.
 class Lights {
  public:
-  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes; std::wstring scene; };
+  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes; std::wstring scene; int about = 0; bool gaming = false; std::wstring game; std::vector<Fx> effects; FxPage fx; }; // about: 0 the lights, 1 the effects, 2 one effect
   static inline std::wstring pipe = L"\\\\.\\pipe\\LightControl.v1";
   using Json = winrt::Windows::Data::Json::JsonValue;
   static void send(HWND w, std::wstring request) {
@@ -248,6 +248,11 @@ class Lights {
   }
   static Json text(std::wstring const& s) { return Json::CreateStringValue(s); }
   static Json number(double n) { return Json::CreateNumberValue(n); }
+  static std::wstring set_fx(std::wstring const& id, std::wstring const& key, winrt::Windows::Data::Json::IJsonValue const& value) {
+    winrt::Windows::Data::Json::JsonObject o;
+    o.Insert(key, value);
+    return make(L"effect.set", id, L"values", o);
+  }
   static Json flag(bool b) { return Json::CreateBooleanValue(b); }
   static Json rgb(unsigned c) { wchar_t hex[8]; swprintf_s(hex, L"#%06X", c & 0xffffff); return text(hex); }
  private:
@@ -257,7 +262,7 @@ class Lights {
     l.brightness = std::clamp(int(o.GetNamedNumber(L"brightness")), 0, 100);
     l.kelvin = int(o.GetNamedNumber(L"kelvin", 0));
     if (l.kelvin) l.kelvin = std::clamp(l.kelvin, KelvinLow, KelvinHigh);
-    l.follow = o.GetNamedBoolean(L"ambient", false); l.effect = o.GetNamedString(L"effect", L"");
+    l.follow = o.GetNamedBoolean(L"ambient", false); l.effect = o.GetNamedString(L"effect", L""); l.effect_name = o.GetNamedString(L"effectName", L"");
     l.speed = std::clamp(int(o.GetNamedNumber(L"speed", 40)), 1, 100);
     l.palette.clear();
     for (auto v : o.GetNamedArray(L"palette", {})) l.palette.push_back(hex(v.GetString()));
@@ -272,7 +277,33 @@ class Lights {
     out.resize(n);
     try {
       auto all = JsonObject::Parse(winrt::to_hstring(out));
-      if (all.HasKey(L"error")) { r.online = r.refused = true; return r; }
+      if (all.HasKey(L"error") && !all.HasKey(L"settings")) { r.online = r.refused = true; return r; }
+      if (all.HasKey(L"effects")) {
+        for (auto v : all.GetNamedArray(L"effects")) {
+          auto o = v.GetObject();
+          r.effects.push_back({std::wstring(o.GetNamedString(L"id")), std::wstring(o.GetNamedString(L"title")), std::wstring(o.GetNamedString(L"by", L"")), o.GetNamedBoolean(L"favorite", false), int(o.GetNamedNumber(L"missing", 0))});
+        }
+        r.online = true; r.about = 1;
+        return r;
+      }
+      if (all.HasKey(L"settings")) {
+        r.fx.id = all.GetNamedString(L"id"); r.fx.title = all.GetNamedString(L"title"); r.fx.error = all.GetNamedString(L"error", L"");
+        for (auto v : all.GetNamedArray(L"missing")) r.fx.missing += (r.fx.missing.empty() ? L"" : L", ") + std::wstring(v.GetString());
+        for (auto v : all.GetNamedArray(L"settings")) {
+          auto o = v.GetObject(); auto now = o.GetNamedValue(L"value");
+          FxSetting s;
+          s.key = o.GetNamedString(L"key"); s.label = o.GetNamedString(L"label"); s.type = o.GetNamedString(L"type");
+          s.min = o.GetNamedNumber(L"min", 0); s.max = o.GetNamedNumber(L"max", 100);
+          for (auto c : o.GetNamedArray(L"values", {})) s.values.push_back(std::wstring(c.GetString()));
+          if (now.ValueType() == JsonValueType::Number) s.number = now.GetNumber();
+          else if (now.ValueType() == JsonValueType::Boolean) s.number = now.GetBoolean();
+          else if (now.ValueType() == JsonValueType::String) s.text = now.GetString();
+          if (s.type == L"color") { s.color = hex(winrt::hstring(s.text)); float v_ = 0; to_hsv(s.color, s.hue, s.sat, v_); s.val = v_; }
+          r.fx.settings.push_back(s);
+        }
+        r.online = true; r.about = 2;
+        return r;
+      }
       for (auto v : all.GetNamedArray(L"devices")) {
         auto o = v.GetObject();
         Light l;
@@ -280,6 +311,7 @@ class Lights {
         l.online = o.GetNamedBoolean(L"online", true); l.icon = o.GetNamedString(L"icon", L"bulb");
         l.area = o.GetNamedString(L"area", L"all"); l.split = o.GetNamedBoolean(L"split", false); l.flip = o.GetNamedBoolean(L"flip", false);
         l.tuned = o.GetNamedBoolean(L"tuned", false);
+        l.usb = o.GetNamedBoolean(L"usb", false); l.own = o.GetNamedBoolean(L"own", false); l.busy = o.GetNamedString(L"busy", L"");
         look(l, o.GetNamedObject(L"look"));
         r.lights.push_back(l);
       }
@@ -291,6 +323,7 @@ class Lights {
         r.open.push_back(l);
       }
       r.scene = all.GetNamedString(L"scene", L""); r.dirty = all.GetNamedBoolean(L"dirty", false);
+      if (all.HasKey(L"game")) { auto g = all.GetNamedObject(L"game"); r.gaming = g.GetNamedBoolean(L"on", false); r.game = g.GetNamedString(L"effect", L""); }
       r.online = true;
     } catch (...) { r = {}; }
     return r;

@@ -63,6 +63,26 @@ Light Control uses Govee's local LAN API (UDP, no account, no cloud). Each light
 
 DreamView works for every light. The bars Light Control is set up for (`tuned`) keep their own calibrated stream in `Program.cs`. All others go through `RoomStream.cs`: with `split`, ten colours along the light by the undocumented DreamView packets; without it, one colour about eight times a second by the documented command. `split` is on by default only for models named in the original source; for others it has to be tried. Both streams share one screen capture. State is in `%LOCALAPPDATA%\GoveeDreamView\lights.json`. Tested against simulated lights only.
 
+### HTML effects
+
+`ScriptHost.cs` runs effects written for SignalRGB (one HTML file with a canvas and `<meta property>` settings) in hidden WebView2 pages, using the Edge runtime that is part of Windows. Files come from `%LOCALAPPDATA%\GoveeDreamView\effects` and `Documents\WhirlwindFX\Effects`. A page gets no network, no files and no way into Light Control. It draws about 32 pictures a second, shrunk to 64x40, and `RoomStream.cs` lays the lights over that picture. At most four effects run at once. A page closes a few seconds after the last light leaves it, and one that hangs is closed on its own.
+
+Available to an effect: its settings, live changes, screen colours (`engine.zone`), sound level (`engine.audio.level`) and events. Not available: the sound spectrum (`engine.audio.freq`, `density`, `width`), `engine.vision` and sensor values. `effect.info` names what a file asks for and does not get, and Luma shows it.
+
+Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the address SignalRGB add-ons use. Luma leaves that address alone while SignalRGB runs. Requests from web pages are refused.
+
+    {"op":"effects"}  {"op":"effect.info|defaults","id"}  {"op":"effect.set","id","values":{}}  {"op":"effect.favorite","id","on"}
+    {"op":"effect.preset","id","name"}  {"op":"effect.import","path"}  {"op":"effect.all","id"}  {"op":"event","name","value"}
+    {"op":"game","id":"effect","on":true}   LOOK "effect" also takes "html:<file>"
+
+### Games
+
+`GameWatch.cs` looks every two seconds at the path of the program in front. One started from a Steam, GOG, Epic, Xbox, EA, Ubisoft or Riot library folder counts as a game until it closes. The lights that are on then show the chosen effect (`Adaptive-Gaming.html` at first) and go back afterwards. It reads the path only, never the game's memory. Games installed elsewhere are not recognised.
+
+### Lights on USB
+
+`UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. **Not yet tried on the real devices**; only the shared path is tested, with a pretend one.
+
 Home Assistant would belong behind the same protocol.
 
 ## Parked: replacing Windhawk

@@ -35,6 +35,10 @@ namespace GoveeDreamView
         public bool Split { get; set; }           // takes DreamView packets: one colour per segment
         public bool Flip { get; set; }            // mounted the other way round
         public LightLook Look { get; set; } = new LightLook();
+        public bool Own { get; set; }             // USB only: Luma lights it. Off until the person sets something.
+        public List<double> Place { get; set; }   // x, y, width, height on the room picture; null = by Area
+        public List<double> Gain { get; set; }    // red, green, blue, 0-1, to match the other lights
+        [ScriptIgnore] public bool Usb => Id.StartsWith("usb:");
         [ScriptIgnore] public DateTime Seen;     // last answer from the device
         [ScriptIgnore] public DateTime Touched;  // last command: a status sent before it must not undo it
     }
@@ -67,6 +71,9 @@ namespace GoveeDreamView
             public List<LightDevice> Devices { get; set; } = new List<LightDevice>();
             public List<RoomScene> Scenes { get; set; } = new List<RoomScene>();
             public string Scene { get; set; } = "";
+            public bool Gaming { get; set; } = true;                   // show GameEffect while a game runs
+            public string GameEffect { get; set; } = "Adaptive-Gaming.html";
+            public Dictionary<string, LightLook> Before { get; set; }  // what to go back to; null = no game
         }
 
         internal static readonly object ReplyPortGate = new object(); // one reader of UDP 4002 at a time in this process
@@ -80,19 +87,34 @@ namespace GoveeDreamView
         private readonly Socket _send = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         private readonly Store _store;
         private readonly RoomStream _stream;
+        private readonly UsbLights _usb;
+        private readonly ScriptHost _scripts;
+        private readonly Timer _later;
         private string _open = ""; // scene whose lights are part of the answers, while it is being edited
         private bool _dirty;
         private int _refreshing;
         private DateTime _lastRefresh = DateTime.MinValue, _lastScan = DateTime.MinValue;
 
-        public LightHub(string file, IAmbient ambient, int controlPort = 4003, int replyPort = 4002, string[] fixedIps = null, RoomStream stream = null)
+        public LightHub(string file, IAmbient ambient, int controlPort = 4003, int replyPort = 4002, string[] fixedIps = null, RoomStream stream = null, UsbLights usb = null, ScriptHost scripts = null)
         {
+            _usb = usb; _scripts = scripts;
+            _later = new Timer(_ => { lock (_gate) Save(); });
             _file = file; _ambient = ambient; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
             _store = Load(file);
             // Nothing streams yet, so do not claim that a light still moves.
-            foreach (var d in _store.Devices) { d.Look.Ambient = false; d.Look.Effect = ""; }
+            foreach (var d in _store.Devices.Where(d => !d.Usb)) { d.Look.Ambient = false; d.Look.Effect = ""; }
             foreach (var ip in fixedIps ?? new string[0])
                 if (_store.Devices.All(d => d.Ip != ip)) _store.Devices.Add(New("ip:" + ip, ip, ""));
+            _store.Devices.RemoveAll(d => d.Usb && usb?.Find(d.Id) == null);
+            foreach (var u in usb?.All ?? new UsbLight[0])
+            {
+                var d = _store.Devices.FirstOrDefault(x => x.Id == u.Id);
+                if (d == null) _store.Devices.Add(d = new LightDevice { Id = u.Id, Ip = "", Sku = u.Name, Name = u.Name, Icon = u.Icon });
+                d.Look.Effect = d.Look.Effect ?? "";
+                if (_store.Before != null && _store.Before.TryGetValue(d.Id, out var was)) d.Look = was; // closed during a game
+                if (d.Own) _stream?.Set(d, d.Look); // these keep nothing themselves, so they go on where they were
+            }
+            _store.Before = null;
         }
 
         private static Store Load(string file)
@@ -131,6 +153,7 @@ namespace GoveeDreamView
         public Dictionary<string, object> Handle(Dictionary<string, object> q)
         {
             var op = Str(q, "op");
+            if (op.StartsWith("effect") && op != "effect.all" || op == "event") return Effects(op, q);
             lock (_gate)
             {
                 switch (op)
@@ -139,7 +162,23 @@ namespace GoveeDreamView
                     case "scan": _lastScan = _lastRefresh = DateTime.MinValue; break;
                     case "set": Set(Find(Str(q, "id")), q); break;
                     case "all":
-                        foreach (var d in _store.Devices.Where(Online)) Apply(d, With(d.Look, l => l.On = Bool(q, "on")));
+                        foreach (var d in _store.Devices.Where(d => Online(d) && (!d.Usb || d.Own))) Apply(d, With(d.Look, l => l.On = Bool(q, "on")));
+                        _dirty = true;
+                        break;
+                    case "release": // the device goes back to its own lighting
+                        var gone = Find(Str(q, "id"));
+                        if (!gone.Usb) throw new ArgumentException("Only for lights on USB.");
+                        gone.Own = false; gone.Look = new LightLook(); _stream?.Remove(gone.Id); Save();
+                        break;
+                    case "game":
+                        if (q.ContainsKey("id")) { if (_scripts == null || !_scripts.Has(Str(q, "id"))) throw new ArgumentException("Unknown effect."); if (_store.Before == null) _store.GameEffect = Str(q, "id"); else throw new ArgumentException("Not while a game runs."); }
+                        if (q.ContainsKey("on")) _store.Gaming = Bool(q, "on");
+                        Save();
+                        break;
+                    case "effect.all": // every light that is on, and those on USB that nobody has set yet
+                        var fx = RoomStream.ScriptMark + Str(q, "id");
+                        if (_scripts == null || !_scripts.Has(Str(q, "id"))) throw new ArgumentException("Unknown effect.");
+                        foreach (var d in _store.Devices.Where(d => Online(d) && (d.Look.On || d.Usb && !d.Own))) Apply(d, With(d.Look, l => { l.On = true; l.Ambient = false; l.Effect = fx; }));
                         _dirty = true;
                         break;
                     case "scene.apply":
@@ -170,6 +209,52 @@ namespace GoveeDreamView
             }
         }
 
+        // Called when a game starts (its name) and when it has closed (null).
+        public void Game(string name)
+        {
+            lock (_gate)
+            {
+                if (name != null)
+                {
+                    if (!_store.Gaming || _store.Before != null || _scripts == null || !_scripts.Has(_store.GameEffect)) return;
+                    Log.Write("Game: " + name + ", lights show " + _store.GameEffect);
+                    var on = _store.Devices.Where(d => Online(d) && (!d.Usb || d.Own) && Live(d).On).ToList();
+                    _store.Before = on.ToDictionary(d => d.Id, d => Live(d));
+                    foreach (var d in on) Apply(d, With(d.Look, l => { l.Ambient = false; l.Effect = RoomStream.ScriptMark + _store.GameEffect; }));
+                }
+                else if (_store.Before != null)
+                {
+                    Log.Write("Game closed, lights go back");
+                    // A light the person changed during the game keeps that.
+                    foreach (var d in _store.Devices)
+                        if (_store.Before.TryGetValue(d.Id, out var was) && d.Look.On && d.Look.Effect == RoomStream.ScriptMark + _store.GameEffect) Apply(d, was);
+                    _store.Before = null;
+                }
+                else return;
+                Save();
+            }
+        }
+
+        private Dictionary<string, object> Effects(string op, Dictionary<string, object> q)
+        {
+            if (_scripts == null) throw new InvalidOperationException("Effects are not available.");
+            var id = Str(q, "id");
+            switch (op)
+            {
+                case "effects": return new Dictionary<string, object> { ["effects"] = _scripts.List() };
+                case "event": _scripts.Event(Str(q, "sender"), Str(q, "event")); return new Dictionary<string, object>();
+                case "effect.import": id = _scripts.Import(Str(q, "path")); break;
+                case "effect.info": break;
+                case "effect.set": _scripts.Set(id, q.TryGetValue("values", out var v) && v is Dictionary<string, object> set ? set : throw new ArgumentException("values are needed.")); break;
+                case "effect.defaults": _scripts.Defaults(id); break;
+                case "effect.favorite": _scripts.Favorite(id, Bool(q, "on")); break;
+                case "effect.preset": _scripts.Preset(id, Name(q, null), Str(q, "do")); break;
+                case "effect.frame": if (!_scripts.Has(id)) throw new ArgumentException("Unknown effect."); return new Dictionary<string, object> { ["w"] = ScriptHost.W, ["h"] = ScriptHost.H, ["rgb"] = _scripts.Snapshot(id) };
+                default: throw new ArgumentException("Unknown op.");
+            }
+            return (Dictionary<string, object>)_scripts.Describe(id);
+        }
+
         private void Set(LightDevice d, Dictionary<string, object> q)
         {
             bool meta = false;
@@ -178,6 +263,8 @@ namespace GoveeDreamView
             if (q.ContainsKey("area")) { var a = Str(q, "area"); if (!RoomStream.Areas.Contains(a)) throw new ArgumentException("Unknown area."); d.Area = a; meta = true; }
             if (q.ContainsKey("split")) { d.Split = Bool(q, "split"); meta = true; }
             if (q.ContainsKey("flip")) { d.Flip = Bool(q, "flip"); meta = true; }
+            if (q.ContainsKey("place")) { d.Place = Numbers(q, "place", 4); if (d.Place != null && (d.Place[2] < .01 || d.Place[3] < .01 || d.Place[0] + d.Place[2] > 1.001 || d.Place[1] + d.Place[3] > 1.001)) { d.Place = null; throw new ArgumentException("place must lie inside the picture."); } meta = true; }
+            if (q.ContainsKey("gain")) { d.Gain = Numbers(q, "gain", 3); meta = true; }
             if (meta && _stream != null && _stream.Has(d.Id)) _stream.Set(d, d.Look);
             var look = d.Look.Copy();
             if (Edit(look, q)) { Apply(d, look); _dirty = true; }
@@ -195,7 +282,7 @@ namespace GoveeDreamView
             Save();
         }
 
-        private static bool Edit(LightLook look, Dictionary<string, object> q)
+        private bool Edit(LightLook look, Dictionary<string, object> q)
         {
             bool change = false;
             if (q.ContainsKey("on")) { look.On = Bool(q, "on"); change = true; }
@@ -206,7 +293,7 @@ namespace GoveeDreamView
             if (q.ContainsKey("effect"))
             {
                 var e = Str(q, "effect");
-                if (e != "" && !RoomStream.Effects.Contains(e)) throw new ArgumentException("Unknown effect.");
+                if (e != "" && !RoomStream.Effects.Contains(e) && !(e.StartsWith(RoomStream.ScriptMark) && _scripts != null && _scripts.Has(e.Substring(RoomStream.ScriptMark.Length)))) throw new ArgumentException("Unknown effect.");
                 look.Effect = e; look.Ambient = false; if (e != "") look.On = true; change = true;
             }
             if (q.TryGetValue("palette", out var raw))
@@ -223,6 +310,15 @@ namespace GoveeDreamView
         private void Apply(LightDevice d, LightLook want)
         {
             var now = d.Look;
+            if (d.Usb)
+            {
+                if (!want.On) want.Ambient = false;
+                want.Effect = want.Effect ?? "";
+                d.Look = want; d.Own = true; d.Touched = DateTime.UtcNow;
+                _stream?.Set(d, want);
+                _later.Change(2000, Timeout.Infinite); // not on every step of a slider
+                return;
+            }
             bool streaming = _ambient != null && _ambient.ActiveIp == d.Ip;
             if (!want.On) want.Ambient = false;
             if (want.Ambient) want.Effect = "";
@@ -257,7 +353,7 @@ namespace GoveeDreamView
         private void Snapshot(RoomScene s)
         {
             // A light that is unplugged right now keeps what the scene already knew about it.
-            foreach (var d in _store.Devices.Where(Online)) s.Lights[d.Id] = Live(d);
+            foreach (var d in _store.Devices.Where(d => Online(d) && (!d.Usb || d.Own))) s.Lights[d.Id] = Live(d);
         }
         private LightLook Live(LightDevice d) => With(d.Look, l => { l.Ambient = Following(d); l.On |= l.Ambient; });
         private bool Moving(LightDevice d) => _stream != null && _stream.Has(d.Id);
@@ -273,24 +369,26 @@ namespace GoveeDreamView
             ["devices"] = _store.Devices.Select(d => new Dictionary<string, object>
             {
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
-                ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["tuned"] = _ambient != null && _ambient.Supports(d.Ip, d.Sku),
+                ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
+                ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["tuned"] = _ambient != null && _ambient.Supports(d.Ip, d.Sku),
                 ["look"] = Show(d.Look, Following(d))
             }).ToList(),
             ["open"] = _store.Scenes.Where(s => s.Id == _open).SelectMany(s => s.Lights).ToDictionary(l => l.Key, l => (object)Show(l.Value, l.Value.Ambient)),
             ["scenes"] = _store.Scenes.Select(s => new Dictionary<string, object> { ["id"] = s.Id, ["name"] = s.Name }).ToList(),
-            ["scene"] = _store.Scene, ["dirty"] = _dirty
+            ["scene"] = _store.Scene, ["dirty"] = _dirty,
+            ["game"] = new Dictionary<string, object> { ["on"] = _store.Gaming, ["effect"] = _store.GameEffect, ["now"] = _store.Before != null }
         };
 
-        private static Dictionary<string, object> Show(LightLook l, bool ambient) => new Dictionary<string, object>
+        private Dictionary<string, object> Show(LightLook l, bool ambient) => new Dictionary<string, object>
         {
             ["on"] = l.On, ["color"] = l.Color, ["kelvin"] = l.Kelvin, ["brightness"] = l.Brightness, ["ambient"] = ambient,
-            ["effect"] = l.Effect ?? "", ["palette"] = l.Palette ?? new List<string>(), ["speed"] = l.Speed
+            ["effect"] = l.Effect ?? "", ["effectName"] = (l.Effect ?? "").StartsWith(RoomStream.ScriptMark) ? _scripts?.Title(l.Effect.Substring(RoomStream.ScriptMark.Length)) ?? "" : "", ["palette"] = l.Palette ?? new List<string>(), ["speed"] = l.Speed
         };
 
         // ---- talking to the lights --------------------------------------------------------
 
         // A strip that is streaming answers nothing else, but it is clearly there.
-        private bool Online(LightDevice d) => DateTime.UtcNow - d.Seen < TimeSpan.FromSeconds(30) || (_ambient != null && _ambient.ActiveIp == d.Ip);
+        private bool Online(LightDevice d) => d.Usb ? _usb?.Find(d.Id)?.Present == true : DateTime.UtcNow - d.Seen < TimeSpan.FromSeconds(30) || (_ambient != null && _ambient.ActiveIp == d.Ip);
 
         // The tray menu can start the stream too, and starting takes a few seconds.
         private bool Following(LightDevice d) => (Moving(d) && d.Look.Ambient) || _ambient != null && (_ambient.ActiveIp == d.Ip || (d.Look.Ambient && d.Touched.AddSeconds(10) > DateTime.UtcNow));
@@ -342,7 +440,7 @@ namespace GoveeDreamView
                 // Never wait long for _gate here: its holder may be waiting for the UI thread, which in turn
                 // may be waiting for this port.
                 if (!Monitor.TryEnter(_gate, 200)) return;
-                try { ips = _store.Devices.Select(d => d.Ip).ToList(); } finally { Monitor.Exit(_gate); }
+                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); } finally { Monitor.Exit(_gate); }
                 foreach (var ip in ips) Ask(sock, ip);
                 var buf = new byte[8192];
                 var end = DateTime.UtcNow.AddMilliseconds(scan ? 1500 : 700);
@@ -417,6 +515,13 @@ namespace GoveeDreamView
         private static string Str(Dictionary<string, object> q, string k) => q.TryGetValue(k, out var v) ? v as string ?? "" : "";
         private static bool Bool(Dictionary<string, object> q, string k) => q.TryGetValue(k, out var v) && v is bool b ? b : throw new ArgumentException(k + " must be true or false.");
         private static int Range(Dictionary<string, object> q, string k, int lo, int hi) => Math.Max(lo, Math.Min(hi, Convert.ToInt32(q[k])));
+        // null in the request means: back to the default.
+        private static List<double> Numbers(Dictionary<string, object> q, string k, int n)
+        {
+            if (q[k] == null) return null;
+            var l = q[k] is string ? null : (q[k] as System.Collections.IEnumerable)?.Cast<object>().Select(Convert.ToDouble).ToList();
+            return l != null && l.Count == n && l.All(v => v >= 0 && v <= 1) ? l : throw new ArgumentException(k + " takes " + n + " numbers from 0 to 1.");
+        }
         private static string Hex(string s) => s.Length == 7 && s[0] == '#' && s.Skip(1).All(Uri.IsHexDigit) ? s.ToUpperInvariant() : throw new ArgumentException("color must be #RRGGBB.");
         private static string Name(Dictionary<string, object> q, string fallback)
         {
@@ -424,6 +529,6 @@ namespace GoveeDreamView
             if (s.Length == 0) return fallback ?? throw new ArgumentException("A name is needed.");
             return s.Length > 32 ? s.Substring(0, 32) : s;
         }
-        public void Dispose() => _send.Dispose();
+        public void Dispose() { _later.Dispose(); lock (_gate) if (_store.Devices.Any(d => d.Own)) Save(); _send.Dispose(); }
     }
 }

@@ -24,7 +24,9 @@ namespace GoveeDreamView
 
         private sealed class Target
         {
-            public GoveeClient Client;
+            public GoveeClient Client;       // or, for a light on USB:
+            public UsbLight Usb;
+            public double[] Place, Gain;
             public string Ip, Area;
             public bool Split, Flip;
             public LightLook Look;
@@ -43,10 +45,12 @@ namespace GoveeDreamView
         private readonly Func<Config, IScreen> _open;
         private readonly int _port;
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly UsbLights _usb;
+        private readonly ScriptHost _scripts;
         private Thread _worker;
         private bool _stop;
 
-        public RoomStream(Func<Config> cfg, Func<Config, IScreen> open, int port = 4003) { _cfg = cfg; _open = open; _port = port; }
+        public RoomStream(Func<Config> cfg, Func<Config, IScreen> open, int port = 4003, UsbLights usb = null, ScriptHost scripts = null) { _cfg = cfg; _open = open; _port = port; _usb = usb; _scripts = scripts; }
 
         public bool Has(string id) { lock (_gate) return _targets.ContainsKey(id); }
 
@@ -55,7 +59,13 @@ namespace GoveeDreamView
             lock (_gate)
             {
                 if (_targets.TryGetValue(d.Id, out var t) && (t.Ip != d.Ip || t.Split != d.Split)) { Leave(t); _targets.Remove(d.Id); t = null; }
-                if (t == null) _targets[d.Id] = t = new Target { Ip = d.Ip, Client = new GoveeClient(d.Ip, false, _port), Started = _clock.ElapsedMilliseconds };
+                if (t == null)
+                {
+                    var usb = _usb?.Find(d.Id);
+                    if (d.Usb && usb == null) return;
+                    _targets[d.Id] = t = new Target { Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, false, _port), Started = _clock.ElapsedMilliseconds };
+                }
+                t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray();
                 t.Area = d.Area; t.Split = d.Split; t.Flip = d.Flip; t.Look = look;
                 if (_worker == null) { _worker = new Thread(Run) { IsBackground = true, Name = "room-stream" }; _worker.Start(); }
             }
@@ -66,7 +76,7 @@ namespace GoveeDreamView
             lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); Leave(t); }
         }
 
-        private static void Leave(Target t) { if (t.Split) t.Client.Deactivate(); t.Client.Dispose(); }
+        private static void Leave(Target t) { if (t.Usb != null) { t.Usb.Release(); return; } if (t.Split) t.Client.Deactivate(); t.Client.Dispose(); }
 
         private void Run()
         {
@@ -80,11 +90,12 @@ namespace GoveeDreamView
                 {
                     long start = _clock.ElapsedMilliseconds;
                     var cfg = _cfg();
-                    bool follow;
+                    bool follow, moving;
                     lock (_gate)
                     {
                         if (_stop || _targets.Count == 0) { _worker = null; return; }
-                        follow = _targets.Values.Any(t => t.Look.Ambient);
+                        follow = _targets.Values.Any(t => t.Look.On && t.Look.Ambient);
+                        moving = follow || _targets.Values.Any(t => t.Usb == null || t.Look.On && !string.IsNullOrEmpty(t.Look.Effect));
                     }
                     if (screen != null && (!follow || used != cfg)) { screen.Dispose(); screen = null; }
                     double inset = 0;
@@ -110,7 +121,7 @@ namespace GoveeDreamView
                         foreach (var t in _targets.Values)
                             try { Frame(t, cfg, screen, inset, start); }
                             catch (Exception ex) { if (start - t.Started < 5000) Log.Write("Light stream: " + ex.Message); }
-                    int wait = Math.Max(1000 / Math.Max(1, Math.Min(cfg.Fps, 40)) - (int)(_clock.ElapsedMilliseconds - start), 1);
+                    int wait = !moving ? 100 : Math.Max(1000 / Math.Max(1, Math.Min(cfg.Fps, 40)) - (int)(_clock.ElapsedMilliseconds - start), 1);
                     Thread.Sleep(wait);
                 }
             }
@@ -119,6 +130,7 @@ namespace GoveeDreamView
 
         private void Frame(Target t, Config cfg, IScreen screen, double inset, long now)
         {
+            if (t.Usb != null) { Keys(t, cfg, screen, inset, now); return; }
             long age = now - t.Started;
             // Commands sent while a light is still switching on get lost, so say it again shortly after.
             if (t.Armed < 3 && age >= t.Armed * 1500)
@@ -133,9 +145,16 @@ namespace GoveeDreamView
 
             int n = t.Split ? Segments : 1;
             var want = new double[n * 3];
-            if (!t.Look.Ambient) Effect(t, n, now / 1000.0, want);
+            if (t.Look.Effect.StartsWith(ScriptMark))
+            {
+                var drawn = _scripts?.Get(t.Look.Effect.Substring(ScriptMark.Length));
+                if (drawn == null) return;
+                Picture(t, cfg, drawn, 0, n, want, false);
+            }
+            else if (!t.Look.Ambient) Effect(t, Enumerable.Range(0, n).Select(i => (double)(t.Flip ? n - 1 - i : i) / n).ToArray(), now / 1000.0, want);
             else if (screen == null) return;
-            else Picture(t, cfg, screen, inset, n, want);
+            else Picture(t, cfg, screen, inset, n, want, true);
+            Tune(t, want);
 
             if (t.Now == null || t.Now.Length != want.Length) t.Now = want;
             else
@@ -150,7 +169,52 @@ namespace GoveeDreamView
             t.Last = rgb; t.LastPlain = now;
         }
 
-        private static void Picture(Target t, Config cfg, IScreen screen, double inset, int n, double[] outRgb)
+        public const string ScriptMark = "html:";
+
+        // Lights on USB get every state from here, also a still colour and off.
+        private void Keys(Target t, Config cfg, IScreen screen, double inset, long now)
+        {
+            var u = t.Usb; int n = u.X.Length; var look = t.Look;
+            var want = new double[n * 3];
+            bool script = look.Effect.StartsWith(ScriptMark);
+            var from = !look.On ? null : script ? _scripts?.Get(look.Effect.Substring(ScriptMark.Length)) : look.Ambient ? screen : null;
+            if (!look.On) { }
+            else if (script || look.Ambient)
+            {
+                if (from == null) return;
+                var one = new byte[3]; var p = t.Place; double wide = 1 - 2 * inset;
+                if (script) { inset = 0; wide = 1; }
+                for (int i = 0; i < n; i++)
+                {
+                    double x = p[0] + (t.Flip ? 1 - u.X[i] : u.X[i]) * p[2], y = p[1] + u.Y[i] * p[3];
+                    from.AverageRegion(inset + Math.Max(0, x - .01) * wide, Math.Max(0, y - .015), inset + Math.Min(1, x + .01) * wide, Math.Min(1, y + .015), one, 0);
+                    want[i * 3] = one[0]; want[i * 3 + 1] = one[1]; want[i * 3 + 2] = one[2];
+                }
+            }
+            else if (look.Effect != "") Effect(t, t.Flip ? u.X.Select(x => 1 - x).ToArray() : u.X, now / 1000.0, want);
+            else
+            {
+                var c = look.Kelvin > 0 ? White(look.Kelvin) : Rgb(look.Color);
+                for (int i = 0; i < n; i++) { want[i * 3] = c >> 16; want[i * 3 + 1] = c >> 8 & 255; want[i * 3 + 2] = c & 255; }
+            }
+            for (int i = 0; i < want.Length; i++) want[i] *= look.Brightness / 100.0;
+            Tune(t, want);
+            if (look.Ambient && look.On && t.Now != null) for (int i = 0; i < want.Length; i++) want[i] = t.Now[i] * cfg.Smoothing + want[i] * (1 - cfg.Smoothing);
+            t.Now = want;
+            var rgb = want.Select(v => (byte)Math.Max(0, Math.Min(255, v))).ToArray();
+            if (t.Last != null && rgb.SequenceEqual(t.Last)) return;
+            t.Last = rgb; u.Send(rgb);
+        }
+        // How much of its red, green and blue this light should show, to match the others.
+        private static void Tune(Target t, double[] rgb) { if (t.Gain != null) for (int i = 0; i < rgb.Length; i++) rgb[i] *= t.Gain[i % 3]; }
+        private static int White(int kelvin)
+        {
+            double k = kelvin / 100.0, r = k <= 66 ? 255 : 329.7 * Math.Pow(k - 60, -.1332), g = k <= 66 ? 99.47 * Math.Log(k) - 161.1 : 288.1 * Math.Pow(k - 60, -.0755), b = k >= 66 ? 255 : k <= 19 ? 0 : 138.5 * Math.Log(k - 10) - 305;
+            int F(double v) => (int)Math.Max(0, Math.Min(255, v));
+            return F(r) << 16 | F(g) << 8 | F(b);
+        }
+
+        private static void Picture(Target t, Config cfg, IScreen screen, double inset, int n, double[] outRgb, bool tune)
         {
             var one = new byte[3];
             double wide = 1 - 2 * inset, depth = cfg.SamplingDepth;
@@ -161,14 +225,21 @@ namespace GoveeDreamView
                 if (t.Area == "left" || t.Area == "right") { y0 = a; y1 = b; x0 = t.Area == "left" ? 0 : 1 - depth; x1 = x0 + depth; }
                 else if (t.Area == "top") y1 = depth;
                 else if (t.Area == "bottom") y0 = 1 - depth;
-                screen.AverageRegion(inset + x0 * wide, y0, inset + x1 * wide, y1, one, 0, cfg.Dominance, true);
+                if (t.Place != null)
+                {
+                    var p = t.Place; bool lying = p[2] >= p[3];
+                    x0 = p[0] + (lying ? a * p[2] : 0); x1 = lying ? x0 + p[2] / n : p[0] + p[2]; y0 = p[1] + (lying ? 0 : a * p[3]); y1 = lying ? p[1] + p[3] : y0 + p[3] / n;
+                }
+                screen.AverageRegion(inset + x0 * wide, y0, inset + x1 * wide, y1, one, 0, tune ? cfg.Dominance : 0, true);
+                if (!tune) { outRgb[i * 3] = one[0]; outRgb[i * 3 + 1] = one[1]; outRgb[i * 3 + 2] = one[2]; continue; }
                 ColorFidelity.Transform(one[0], one[1], one[2], cfg.BlackThreshold, out var r, out var g, out var bl, cfg.GreenChroma, cfg.BlueChroma);
                 outRgb[i * 3] = r; outRgb[i * 3 + 1] = g; outRgb[i * 3 + 2] = bl;
             }
         }
 
-        private static void Effect(Target t, int n, double time, double[] outRgb)
+        private static void Effect(Target t, double[] spots, double time, double[] outRgb)
         {
+            int n = spots.Length;
             var p = t.Look.Palette;
             if (p == null || p.Count == 0) p = t.Look.Effect == "candle" ? new List<string> { "#FF8A2B" } : new List<string> { "#FF3B30", "#FFB000", "#34C759", "#25B7EF", "#AA89EF" };
             double pace = 0.03 + t.Look.Speed / 100.0 * 0.6; // colours per second
@@ -178,7 +249,7 @@ namespace GoveeDreamView
                 double level = 1, where = at;
                 switch (t.Look.Effect)
                 {
-                    case "wave": where = at + (double)(t.Flip ? n - 1 - i : i) / n * Math.Max(1, p.Count - 1); break;
+                    case "wave": where = at + spots[i] * Math.Max(1, p.Count - 1); break;
                     case "breathe": where = Math.Floor(at); level = .08 + .92 * Math.Pow(Math.Sin(Math.PI * (at - where)), 2); break;
                     case "candle":
                         if (i == 0)

@@ -13,14 +13,18 @@ enum class Act {
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
-  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, MediaBack, MediaSkip,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, LightRelease, MediaBack, MediaSkip,
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
 struct Light { std::wstring id, name; bool on = false; unsigned color = 0xffffff; int brightness = 100;
   int kelvin = 0; bool online = true, follow = false, tuned = false; std::wstring icon = L"bulb";
   std::wstring effect, area = L"all"; std::vector<unsigned> palette; int speed = 40;
-  bool split = false, flip = false, in = true; }; // in: part of the scene that is being edited
+  bool split = false, flip = false, in = true;  // in: part of the scene that is being edited
+  bool usb = false, own = false; std::wstring busy, effect_name; }; // busy: the other program that drives it
+struct Fx { std::wstring id, title, by; bool favorite = false; int missing = 0; };
+struct FxSetting { std::wstring key, label, type, text; double min = 0, max = 100, number = 0; unsigned color = 0; float hue = 0, sat = 1, val = 1; std::vector<std::wstring> values; };
+struct FxPage { std::wstring id, title, missing, error; std::vector<FxSetting> settings; };
 struct Scene { std::wstring id, name; };
 struct App {
   std::wstring id, path, name, launch;
@@ -43,7 +47,7 @@ struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph =
 struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false; };
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
 enum class Net { None, Wired, Wifi };
-enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray };
+enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect };
 struct Model {
   std::wstring title, time, date, network = L"Offline";
   Net net = Net::None;
@@ -56,6 +60,11 @@ struct Model {
   bool playing = false;
   bool lightsOnline = false;
   std::vector<Light> lights;
+  std::vector<Fx> effects;
+  FxPage fx;
+  bool gaming = false; std::wstring game; // the effect that is shown while a game runs
+  bool fx_back = false; // the settings were opened from the light, not from the list
+  int fx_light = -1; // which light an effect is being chosen for, -1 = all
   std::vector<App> apps;
   Page page = Page::Overview;
   int device = 0, scroll = 0;
@@ -111,7 +120,7 @@ constexpr float BarHeight = 36, FlyoutWidth = 348, DockHeight = 58, DockGap = 8;
 constexpr float MaxContent = 2560;
 constexpr struct { wchar_t const *id, *glyph; } LightIcons[] = {{L"bulb", icon::Bulb}, {L"ceiling", icon::Light}, {L"desk", icon::Desk},
   {L"bars", icon::Bars}, {L"strip", icon::Strip}, {L"monitor", icon::Monitor}};
-constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10;
+constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10, FxRows = 7, SettingRows = 7;
 constexpr struct { wchar_t const *id, *name; } LightModes[] = {{L"", L"Color"}, {L"screen", L"DreamView"}, {L"breathe", L"Breathe"},
   {L"cycle", L"Cycle"}, {L"wave", L"Wave"}, {L"candle", L"Candle"}};
 constexpr struct { wchar_t const *id, *name; } Areas[] = {{L"all", L"All"}, {L"left", L"Left"}, {L"right", L"Right"}, {L"top", L"Top"}, {L"bottom", L"Bottom"}};
@@ -123,8 +132,11 @@ inline unsigned white(int k) { float t = float(k - KelvinLow) / (KelvinHigh - Ke
 inline unsigned shown(Light const& l) { return l.kelvin ? white(l.kelvin) : l.color; }
 inline std::wstring mode(Light const& l) {
   if (!l.online) return L"Not reachable";
+  if (!l.busy.empty()) return L"Used by " + l.busy;
+  if (l.usb && !l.own) return L"Its own lighting";
   if (!l.on) return L"Off";
   if (l.follow) return L"DreamView";
+  if (!l.effect_name.empty()) return l.effect_name;
   for (auto& e : LightModes) if (!l.effect.empty() && l.effect == e.id) return e.name;
   if (l.kelvin) return l.kelvin < 3500 ? L"Warm white" : l.kelvin < 5500 ? L"White" : L"Cool white";
   float h = 0, s, v;
@@ -484,6 +496,8 @@ class Painter {
   static int scene_rows(Model const& m) { return (std::min)(SceneRows, int(m.scenes.size())); }
   static int max_scroll(Model const& m) {
     return m.page == Page::Lights ? (std::max)(0, int(m.lights.size() + 1) / 2 - LightRows)
+      : m.page == Page::Effects ? (std::max)(0, int(m.effects.size()) - FxRows)
+      : m.page == Page::Effect ? (std::max)(0, int(m.fx.settings.size()) - SettingRows)
       : m.page == Page::Scenes ? (std::max)(0, int(m.scenes.size()) - SceneRows)
       : m.page == Page::SceneEdit ? (std::max)(0, int(m.open.size()) - EditRows) : m.page == Page::Notes ? (std::max)(0, int(m.notes.size()) - NoteRows)
       : m.page == Page::Downloads ? (std::max)(0, int(m.downloads.size()) - DownloadRows)
@@ -507,7 +521,9 @@ class Painter {
   }
   static float flyout_height(Model const& m) {
     switch (m.page) {
-      case Page::Lights: return m.lightsOnline && !m.lights.empty() ? 56 + light_rows(m) * 120.f + 58 : 196.f;
+      case Page::Lights: return m.lightsOnline && !m.lights.empty() ? 56 + light_rows(m) * 120.f + 102 : 196.f;
+      case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
+      case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + 108;
       case Page::Device: return m.in_scene ? 390.f : 506.f;
       case Page::Scenes: return 56 + (m.scenes.empty() ? 56 : scene_rows(m) * 44.f) + 8 + 44 + 10;
       case Page::SceneEdit: return 126 + (std::min)(EditRows, int(m.open.size())) * 46.f + 3 * 46 + 12;
@@ -537,6 +553,8 @@ class Painter {
     switch (m.page) {
       case Page::Device: return device(m);
       case Page::Scenes: return scenes(m);
+      case Page::Effects: return effects(m);
+      case Page::Effect: return settings(m);
       case Page::SceneEdit: return scene_edit(m);
       case Page::Notes: return notes(m);
       case Page::Downloads: return downloads(m);
@@ -813,6 +831,87 @@ class Painter {
     auto now = scene_name(m);
     c.text(now.empty() ? L"None" : now, {170, y + 7, FlyoutWidth - Pad - 18, y + 51}, Align::Right, .6f, false, -1);
     c.glyph(icon::Next, {FlyoutWidth - Pad - 14, y + 7, FlyoutWidth - Pad, y + 51}, c.theme.text, .5f, 9);
+    y += 44;
+    control({Pad - 6, y + 7, FlyoutWidth - Pad + 6, y + 51}, Act::EffectsAll);
+    c.glyph(L"\1\xF6D7", {Pad, y + 7, Pad + 26, y + 51}, c.theme.text, .9f, 16); // sparkles
+    c.text(L"Effects", {Pad + 36, y + 7, 180, y + 51}, Align::Left, 1, true);
+    std::wstring runs;
+    for (auto& l : m.lights) if (l.on && l.online && !l.effect_name.empty()) runs = l.effect_name;
+    c.text(runs.empty() ? L"None" : runs, {120, y + 7, FlyoutWidth - Pad - 18, y + 51}, Align::Right, .6f, false, -1);
+    c.glyph(icon::Next, {FlyoutWidth - Pad - 14, y + 7, FlyoutWidth - Pad, y + 51}, c.theme.text, .5f, 9);
+  }
+  // HTML effects: a click shows one on the lights, the star keeps it on top, the sliders open its settings.
+  void effects(Model const& m) {
+    header(L"Effects");
+    bool one = m.fx_light >= 0 && m.fx_light < int(m.lights.size());
+    c.text(one ? L"For " + m.lights[m.fx_light].name : L"For every light that is on", {Pad, 48, FlyoutWidth - Pad, 70}, Align::Left, .6f, false, -1);
+    float y = 82;
+    if (m.effects.empty()) {
+      c.text(L"No effects yet. Add an HTML effect,", {Pad, y, FlyoutWidth - Pad, y + 22}, Align::Center, .6f, false, -1);
+      c.text(L"for example one made for SignalRGB.", {Pad, y + 20, FlyoutWidth - Pad, y + 42}, Align::Center, .6f, false, -1);
+      y += 60;
+    }
+    for (int i = m.scroll; i < (std::min)(int(m.effects.size()), m.scroll + FxRows); i++, y += 48) {
+      auto& e = m.effects[i];
+      auto runs = [&](Light const& l) { return l.on && l.effect == L"html:" + e.id; };
+      bool now = one ? runs(m.lights[m.fx_light]) : std::any_of(m.lights.begin(), m.lights.end(), runs);
+      control({Pad - 4, y, FlyoutWidth - Pad - 72, y + 44}, Act::EffectPick, i, now ? .1f : 0);
+      c.glyph(now ? icon::Check : icon::Play, {Pad + 4, y, Pad + 28, y + 44}, now ? c.theme.accent : c.theme.text, now ? 1 : .6f, 13);
+      auto note = e.missing ? std::wstring(L"Needs something Luma lacks") : m.gaming && m.game == e.id ? std::wstring(L"Shown while a game runs") : e.by.empty() ? L"" : L"By " + e.by;
+      c.text(e.title, {Pad + 38, note.empty() ? y : y + 4, FlyoutWidth - Pad - 78, note.empty() ? y + 44 : y + 25}, Align::Left, 1, now, note.empty() ? 0.f : -.5f);
+      if (!note.empty()) c.text(note, {Pad + 38, y + 23, FlyoutWidth - Pad - 78, y + 41}, Align::Left, .55f, false, -2);
+      control({FlyoutWidth - Pad - 68, y + 5, FlyoutWidth - Pad - 34, y + 39}, Act::EffectStar, i);
+      c.glyph(e.favorite ? L"\1\xF6A6" : L"\1\xEB2E", {FlyoutWidth - Pad - 68, y + 5, FlyoutWidth - Pad - 34, y + 39}, c.theme.text, e.favorite ? 1 : .5f, 15);
+      control({FlyoutWidth - Pad - 30, y + 5, FlyoutWidth - Pad + 4, y + 39}, Act::EffectOpen, i);
+      c.glyph(L"\1\xEA03", {FlyoutWidth - Pad - 30, y + 5, FlyoutWidth - Pad + 4, y + 39}, c.theme.text, .7f, 15);
+    }
+    track(FlyoutWidth - 5, 82, y - 4, FxRows, int(m.effects.size()), m.scroll);
+    control({Pad - 4, y + 8, FlyoutWidth - Pad + 4, y + 52}, Act::EffectAdd, 0, .07f);
+    c.glyph(icon::Add, {Pad + 4, y + 8, Pad + 28, y + 52}, c.theme.accent, 1, 14);
+    c.text(L"Add an HTML effect", {Pad + 40, y + 8, FlyoutWidth - Pad, y + 52}, Align::Left, 1, true, -1);
+  }
+ public:
+  static float fraction(FxSetting const& s) { return s.type == L"color" ? s.hue : s.max > s.min ? float((s.number - s.min) / (s.max - s.min)) : 0; }
+  static bool whole(FxSetting const& s) { return s.max - s.min >= 5; } // Short ranges get steps of a tenth.
+ private:
+  void settings(Model const& m) {
+    header(m.fx.title);
+    float y = 56;
+    if (!m.fx.missing.empty() || !m.fx.error.empty()) {
+      c.text(m.fx.error.empty() ? L"Asks for things Luma does not have:" : L"This effect reported an error:", {Pad, y - 4, FlyoutWidth - Pad, y + 14}, Align::Left, .6f, false, -2);
+      c.text(m.fx.error.empty() ? m.fx.missing : m.fx.error, {Pad, y + 13, FlyoutWidth - Pad, y + 32}, Align::Left, .9f, false, -2);
+      y += 40;
+    }
+    float top = y, left = Pad + 8, right = FlyoutWidth - Pad - 8;
+    std::vector<unsigned> wheel;
+    for (int i = 0; i <= 12; i++) wheel.push_back(hsv(i / 12.f, 1, 1));
+    for (int i = m.scroll; i < (std::min)(int(m.fx.settings.size()), m.scroll + SettingRows); i++, y += 50) {
+      auto& s = m.fx.settings[i];
+      if (s.type == L"boolean") {
+        c.text(s.label, {Pad, y, FlyoutWidth - 70, y + 46}, Align::Left, .85f, false, -1);
+        toggle(FlyoutWidth - Pad, y + 23, s.number != 0, Act::EffectSet, i);
+      } else if (s.type == L"combobox") {
+        c.text(s.label, {Pad, y, 190, y + 46}, Align::Left, .85f, false, -1);
+        chip({190, y + 8, FlyoutWidth - Pad, y + 38}, s.text, false, Act::EffectSet, i);
+      } else if (s.type == L"number" || s.type == L"hue") {
+        wchar_t n[32]; swprintf_s(n, whole(s) ? L"%.0f" : L"%.1f", s.number);
+        label(s.label, n, y);
+        slider({left, y + 18, right, y + 44}, fraction(s), Act::EffectSlide, true);
+        v.hits.back().arg = i;
+      } else if (s.type == L"color") {
+        label(s.label, L"", y);
+        c.dot(FlyoutWidth - Pad - 7, y + 10, 6, s.color);
+        picker({left, y + 18, right, y + 44}, s.hue, Act::EffectSlide, wheel, s.color, true);
+        v.hits.back().arg = i;
+      } else {
+        c.text(s.label, {Pad, y, 170, y + 46}, Align::Left, .85f, false, -1);
+        c.text(s.text, {170, y, FlyoutWidth - Pad, y + 46}, Align::Right, .6f, false, -1);
+      }
+    }
+    track(FlyoutWidth - 5, top, y - 4, SettingRows, int(m.fx.settings.size()), m.scroll);
+    row(L"Show it while a game runs", L"Afterwards the lights go back", y + 6, m.gaming && m.game == m.fx.id, Act::EffectGame);
+    y += 50;
+    chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, L"Back to the effect's own settings", false, Act::EffectDefaults, 0);
   }
   void label(std::wstring const& name, std::wstring const& value, float y) {
     c.text(name, {Pad, y, FlyoutWidth - Pad, y + 20}, Align::Left, .6f, false, -1);
@@ -839,6 +938,10 @@ class Painter {
     auto& l = m.set()[m.device];
     header(l.name);
     toggle(FlyoutWidth - Pad, 28, l.on, Act::LightToggle, m.device);
+    if (!m.in_scene) {
+      control({FlyoutWidth - Pad - 78, 12, FlyoutWidth - Pad - 46, 44}, Act::EffectsOne);
+      c.glyph(L"\1\xF6D7", {FlyoutWidth - Pad - 78, 12, FlyoutWidth - Pad - 46, 44}, l.effect_name.empty() ? c.theme.text : c.theme.accent, l.effect_name.empty() ? .7f : 1, 16);
+    }
     float left = Pad + 8, right = FlyoutWidth - Pad - 8;
     label(L"Brightness", std::to_wstring(l.brightness) + L"%", 52);
     slider({left, 70, right, 98}, l.brightness / 100.f, Act::LightBrightness, true);
@@ -849,11 +952,16 @@ class Painter {
       chip({x, y, x + w, y + 28}, LightModes[i].name, now, Act::LightMode, i);
     }
     if (l.follow) dream(l);
+    else if (!l.effect_name.empty()) scripted(m, l);
     else if (!l.effect.empty()) effect(l);
     else color(m, l);
     if (m.in_scene) return;
     float y = 382;
     label(L"Name and icon", L"", y);
+    if (l.usb && l.own) {
+      control({FlyoutWidth - Pad - 130, y - 2, FlyoutWidth - Pad + 4, y + 21}, Act::LightRelease, 0, 0, 8);
+      c.text(L"Its own lighting", {FlyoutWidth - Pad - 126, y, FlyoutWidth - Pad, y + 20}, Align::Right, .9f, false, -1);
+    }
     entry(m, l.name, y + 22);
     float cell = Wide / std::size(LightIcons);
     for (int i = 0; i < int(std::size(LightIcons)); i++) {
@@ -881,7 +989,20 @@ class Painter {
     c.dot(x, y, 11 + 2 * glow(), rgb);
     if (now || v.focus == int(v.hits.size()) - 1) c.outline({x - 16, y - 16, x + 16, y + 16}, 16, c.theme.text, .9f, 2);
   }
+  void scripted(Model const& m, Light const& l) {
+    label(L"Effect", L"", 180);
+    c.text(l.effect_name, {Pad, 204, FlyoutWidth - Pad, 230}, Align::Left, 1, true, 1);
+    if (m.in_scene) return;
+    float w = (Wide - 8) / 2;
+    chip({Pad, 246, Pad + w, 278}, L"Its settings", false, Act::EffectOpen, -1);
+    chip({Pad + w + 8, 246, FlyoutWidth - Pad, 278}, L"Another effect", false, Act::EffectsOne, 0);
+  }
   void dream(Light const& l) {
+    if (l.usb) {
+      c.text(L"Follows the part of the screen it sits below.", {Pad, 196, FlyoutWidth - Pad, 216}, Align::Center, .7f, false, -1);
+      row(L"Mounted the other way round", L"Swaps left and right", 236, l.flip, Act::LightFlip);
+      return;
+    }
     if (l.tuned) {
       c.text(L"These bars use the screen areas and color", {Pad, 206, FlyoutWidth - Pad, 226}, Align::Center, .7f, false, -1);
       c.text(L"tuning you set in Light Control.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);

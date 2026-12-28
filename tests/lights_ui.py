@@ -6,7 +6,13 @@ u = ctypes.WinDLL('user32'); u.FindWindowW.restype = u.FindWindowExW.restype = c
 u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
 u.GetDpiForWindow.argtypes = [ctypes.c_void_p]; u.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..')); luma = root + r'\local\shell\luma-shell.exe'
-def panel(): return u.FindWindowW('LumaFlyout', None)
+u.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]; u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+def own(cls): # Only windows of the copy under test: the Luma in daily use has the same ones.
+    w, pid = None, ctypes.c_ulong()
+    while w := u.FindWindowExW(None, w, cls, None):
+        u.GetWindowThreadProcessId(w, ctypes.byref(pid))
+        if pid.value == shell.pid: return w
+def panel(): return own('LumaFlyout') or sys.exit('FAIL the panel under test is closed')
 def xy(x, y):
     s = u.GetDpiForWindow(panel()) / 96; return int((y + 10) * s) << 16 | int((x + 10) * s) # 10 = glass around the cards
 def click(x, y, wait=.35):
@@ -23,11 +29,14 @@ def height():
 n = 0
 def check(what, ok, got=''):
     global n; print(('ok   ' if ok else 'FAIL ') + what, '' if ok else got); n += not ok
+os.makedirs(os.path.join(tmp, 'effects')); open(os.path.join(tmp, 'effects', 'flat.html'), 'w').write('''<title>Flat</title><meta property="tone" label="Tone" type="color" default="#ff0000"/>
+<meta property="dim" label="Dim" type="number" min="0" max="100" default="100"/><canvas id="exCanvas" width="320" height="200"></canvas><script>var c=document.getElementById('exCanvas').getContext('2d');
+(function f(){requestAnimationFrame(f);c.globalAlpha=1;c.fillStyle='#000';c.fillRect(0,0,320,200);c.globalAlpha=dim/100;c.fillStyle=tone;c.fillRect(0,0,320,200);})();</script>''')
 hub = start(); ask(op='list'); time.sleep(1); ask(op='list')
 shell = subprocess.Popen([luma, '--smoke', '40', '--lights', name, '--theme', root + r'\themes\graphite.json'])
 try:
-    time.sleep(2.5); u.PostMessageW(u.FindWindowW('LumaHub', None), 0x8000 + 21, 1, 0); time.sleep(1)
-    check('panel opens on the lights page', panel() and height() == 56 + 120 + 58, height() if panel() else 'no window')
+    time.sleep(2.5); u.PostMessageW(own('LumaHub'), 0x8000 + 21, 1, 0); time.sleep(1)
+    check('panel opens on the lights page', panel() and height() == 56 + 120 + 102, height() if panel() else 'no window')
     click(145, 80); check('card power button', a.on == 1 and b.on == 0)
     click(320, 28); check('all lights off', a.on == b.on == 0)
     click(320, 28); check('all lights on', a.on == b.on == 1)
@@ -45,7 +54,7 @@ try:
     click(100, 422); type_('\b' * 20 + 'Desk'); click(319, 422)
     check('renamed', ask(op='list')['devices'][0]['name'] == 'Desk', ask(op='list')['devices'][0]['name'])
     click(147, 468); check('icon', ask(op='list')['devices'][0]['icon'] == 'desk')
-    click(26, 28); check('back to the lights', height() == 234, height())
+    click(26, 28); check('back to the lights', height() == 278, height())
     click(100, 56 + 120 + 28); check('scenes page', height() == 174, height())
     click(150, 56 + 56 + 30, .8); r = ask(op='list'); check('new scene opens for naming', len(r['scenes']) == 1 and height() == 368, (r['scenes'], height()))
     type_('\b' * 20 + 'Movie night'); click(319, 96); check('scene named', ask(op='list')['scenes'][0]['name'] == 'Movie night')
@@ -60,8 +69,16 @@ try:
     check('scene replaced with the changed room', b.rgb == (0, 255, 0), b.rgb)
     click(316, 76); click(150, 337); check('delete asks first', len(ask(op='list')['scenes']) == 1)
     click(150, 337); check('scene deleted', ask(op='list')['scenes'] == [])
-    hub.kill(); hub.wait(); time.sleep(4); click(26, 28); check('Light Control gone: says so', height() == 196, height())
+    click(26, 28); a.rgb = b.rgb = (9, 9, 9); click(100, 56 + 120 + 72, .8); check('effects page', height() == 82 + 48 + 62, height())
+    click(100, 104, 2.5); check('effect on every light that is on', a.rgb == b.rgb == (255, 0, 0), (a.rgb, b.rgb))
+    click(282, 104); check('star', ask(op='effects')['effects'][0]['favorite'])
+    click(320, 104, .8); check('its settings', height() == 56 + 100 + 108, height())
+    drag(87, 24, 100, 235); drag(137, 324, 200, 174); time.sleep(.6); check('sliders change the running effect', a.rgb[2] > 90 and a.rgb[0] < 30 and a.rgb[2] < 180, a.rgb)
+    click(316, 182, .5); g = ask(op='list')['game']; check('shown while a game runs', g['on'] and g['effect'] == 'flat.html', g); click(170, 231, 1); check('back to its own settings', a.rgb == (255, 0, 0), a.rgb)
+    click(26, 28); click(26, 28); check('back to the lights again', height() == 278, height())
+    click(60, 130); check('light shows the effect', height() == 506); click(65, 118); click(77, 348, .5); check('and leaves it for a color', a.rgb == (0xFF, 0x6B, 0x5E) and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
+    click(26, 28); hub.kill(); hub.wait(); time.sleep(4); check('Light Control gone: says so', height() == 196, height())
     check('Luma still running', shell.poll() is None)
-    u.PostMessageW(u.FindWindowW('LumaHub', None), 0x10, 0, 0); check('clean exit', shell.wait(5) == 0)
+    u.PostMessageW(own('LumaHub'), 0x10, 0, 0); check('clean exit', shell.wait(5) == 0)
 finally: hub.kill(); shell.kill()
 print('%d failed' % n); sys.exit(n > 0)

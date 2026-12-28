@@ -26,8 +26,12 @@ namespace GoveeDreamView
                 var ips = new string[args.Length - 5];
                 Array.Copy(args, 5, ips, 0, ips.Length);
                 var plain = new Config();
-                using (var stream = new RoomStream(() => plain, _ => new TestScreen(), int.Parse(args[3])))
-                using (var hub = new LightHub(args[2], null, int.Parse(args[3]), int.Parse(args[4]), ips, stream))
+                var home = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(args[2]));
+                using (var usb = Environment.GetEnvironmentVariable("LIGHTCONTROL_TEST_USB") == null ? new UsbLights() : new UsbLights(new TestUsb()))
+                using (var scripts = new ScriptHost(home, new string[0], () => new TestScreen(), int.Parse(args[3]) + 100))
+                using (var stream = new RoomStream(() => plain, _ => new TestScreen(), int.Parse(args[3]), usb, scripts))
+                using (var hub = new LightHub(args[2], null, int.Parse(args[3]), int.Parse(args[4]), ips, stream, usb, scripts))
+                using (new GameWatch(hub.Game, args[2] + ".game"))
                 using (new LumaPipe(hub, args[1])) Thread.Sleep(Timeout.Infinite);
                 return;
             }
@@ -152,6 +156,9 @@ namespace GoveeDreamView
         private readonly LightHub _hub;
         private readonly RoomStream _stream;
         private readonly LumaPipe _pipe;
+        private readonly UsbLights _usb;
+        private readonly ScriptHost _scripts;
+        private readonly GameWatch _games;
 
         // --- IAmbient: called from the pipe thread. Streaming state belongs to the UI thread. ---
         string IAmbient.ActiveIp => _running ? _lastIp : null;
@@ -214,9 +221,13 @@ namespace GoveeDreamView
             _launcherTimer.Tick += (s, e) => { if (showWindow.WaitOne(0)) ShowControlWindow(); };
             _launcherTimer.Start();
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-            _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.MonitorIndex, c.HdrWhiteNits));
-            _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream);
+            _usb = new UsbLights(new ApexPro(), new Rival5(), new AuraBoard());
+            _scripts = new ScriptHost(Config.DataDirectory, new[] { System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WhirlwindFX", "Effects") },
+                () => ScreenCapture.Open(_cfg.MonitorIndex, _cfg.HdrWhiteNits), EventServer.Port);
+            _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.MonitorIndex, c.HdrWhiteNits), usb: _usb, scripts: _scripts);
+            _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream, usb: _usb, scripts: _scripts);
             _pipe = new LumaPipe(_hub);
+            _games = new GameWatch(_hub.Game);
 
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -284,6 +295,7 @@ namespace GoveeDreamView
                 return;
             }
             if (e.Mode != PowerModes.Resume) return;
+            _usb.Reset();
             StartOled(false);
             if (!_running && (_pausedByLock || _pausedByDisplay))
             {
@@ -989,8 +1001,11 @@ namespace GoveeDreamView
             _startupTimer?.Dispose();
             _launcherTimer.Dispose();
             _pipe.Dispose();
+            _games.Dispose();
             _hub.Dispose();
             _stream.Dispose();
+            _scripts.Dispose();
+            _usb.Dispose();
             _steel?.Dispose();
             _display.Dispose();
             _oled.Stop();

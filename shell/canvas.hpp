@@ -4,6 +4,7 @@
 #include <dwrite_3.h>
 #include <filesystem>
 #include <windows.h>
+#include <commdlg.h>
 #include <d2d1_1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
