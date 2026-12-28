@@ -55,6 +55,15 @@ The script is in `Luma.zip` of the release. `install\keys.ps1 -Remove` takes the
 
 To remove Luma and get the Windows taskbar back, open Settings > Apps > Installed apps, and uninstall Luma there.
 
+### File Explorer and Settings (optional)
+
+Luma can give the real File Explorer and Windows Settings a matching dark look. This needs [Windhawk](https://windhawk.net), a separate free program that changes other programs while they run:
+
+1. Install Windhawk, and in it **Windows 11 File Explorer Styler** and **Windows 11 Settings Styler**.
+2. Run `powershell -ExecutionPolicy Bypass -File install\windows-look.ps1`. The script is in `Luma.zip` of the release. With `-Remove` it puts the earlier settings of both back.
+
+Explorer's file list and sidebar keep the fonts and spacing of Windows. A Windows update can break the look until Windhawk catches up; switching both off in Windhawk brings the normal windows back.
+
 ### Build it yourself
 
 You need [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) with the C++ workload. In PowerShell, in this folder:

@@ -13,7 +13,7 @@ foreach($n in 'shell','menu','wallpaper','keys'){
 }
 foreach($n in 'assets','plugins','themes'){Copy-Item "$repo\$n" "$in\$n" -Recurse}
 New-Item -ItemType Directory "$in\install"|Out-Null
-Copy-Item "$repo\install\install.ps1","$repo\install\update.ps1","$repo\install\keys.ps1" "$in\install"
+Copy-Item "$repo\install\install.ps1","$repo\install\update.ps1","$repo\install\keys.ps1","$repo\install\windows-look.ps1" "$in\install"
 $v=[ordered]@{build=$Build;channel=$Channel}
 $v|ConvertTo-Json|Set-Content "$in\version.json"
 Compress-Archive "$in\*" "$To\Luma.zip"

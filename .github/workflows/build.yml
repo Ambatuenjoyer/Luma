@@ -26,6 +26,9 @@ jobs:
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
+      - name: Look of File Explorer and Settings
+        shell: powershell
+        run: tests\windows_look.ps1
       - name: Pack
         shell: powershell
         run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }} -Setup
