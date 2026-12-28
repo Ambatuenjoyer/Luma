@@ -362,7 +362,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         Picture pic; pic.open(g, one ? *one : f.fit(e.w, e.h)); D3D11_TEXTURE2D_DESC d{e.w, e.h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0}; ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11RenderTargetView> to; ok(g.dev->CreateTexture2D(&d, nullptr, &t), "canvas"); ok(g.dev->CreateRenderTargetView(t.Get(), nullptr, &to), "canvas");
         auto shot = [&](std::wstring name, float x, float y, When w) { pic.draw(g, f, to.Get(), e.w, e.h, x, y, w); auto raw = g.read(t.Get()); std::vector<BYTE> px((size_t)e.w * e.h * 3); for (size_t i = 0; i < (size_t)e.w * e.h; i++) memcpy(&px[i * 3], &raw[i * 4], 3); g.save(fs::path(rest[1]) / (std::wstring(e.n) + L"-" + name + L".jpg"), e.w, e.h, px); };
         for (int p = 0; p < 4; p++) if (only < 0 || only == p) shot(Phases[p], 0, 0, {p, p, 0});
-        int p = std::max(only, 0); shot(L"left", -1, -1, {p, p, 0}); shot(L"right", 1, 1, {p, p, 0});
+        int p = std::max(only, 0); shot(L"left", -1, -1, {p, p, 0}); shot(L"right", 1, 1, {p, p, 0}); if (scene) { shot(L"a", -.5f, .5f, {p, p, 0}); shot(L"b", .5f, -.5f, {p, p, 0}); }
         g.ctx->Begin(dj.Get()); g.ctx->End(a.Get()); for (int i = 0; i < 100; i++) pic.draw(g, f, to.Get(), e.w, e.h, std::sin(i * .1f), 0, {p, p, 0}); g.ctx->End(b.Get()); g.ctx->End(dj.Get()); UINT64 x = 0, y = 0; D3D11_QUERY_DATA_TIMESTAMP_DISJOINT z{};
         while (g.ctx->GetData(dj.Get(), &z, sizeof z, 0) == S_FALSE) Sleep(1); while (g.ctx->GetData(a.Get(), &x, 8, 0) == S_FALSE); while (g.ctx->GetData(b.Get(), &y, 8, 0) == S_FALSE); say("%ls: %.3f ms of graphics time per frame", e.n, (y - x) * 1000.0 / z.Frequency / 100);
       }
