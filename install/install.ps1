@@ -124,7 +124,7 @@ if($Update){if(Test-Path $old){Remove-Item $old -Recurse};Copy-Luma $to $old}
 New-Item -ItemType Directory -Force "$to\shell\plugins" | Out-Null
 Copy-Item "$repo\local\shell\luma-shell.exe" "$to\shell" -Force
 Copy-Item "$repo\assets\*" "$to\shell" -Force # App icon font and its licence.
-Copy-Item "$repo\plugins\*" "$to\shell\plugins" -Force
+Copy-Item "$repo\plugins\*" "$to\shell\plugins" -Recurse -Force
 Copy-Item "$repo\themes\graphite.json" "$to\state.json" -Force
 New-Item -ItemType Directory -Force "$to\menu" | Out-Null
 Copy-Item "$repo\local\menu\luma-menu.exe" "$to\menu" -Force

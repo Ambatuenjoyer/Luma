@@ -39,7 +39,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Notifications | Own panel, documented `UserNotificationListener` | Lists, opens and clears what Windows keeps. Microsoft documents it for packaged apps; it works here without one, but a Windows update could end that. Opening one starts its app, not the exact message. The banners themselves are still Windows' own. |
 | Calendar | Own window and entries | Entries live in `%LOCALAPPDATA%\Luma\calendar.json`. No link to Outlook or Google. |
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
-| Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. |
+| Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. The LibreWolf one can copy a `userChrome.css` theme into the LibreWolf profile; `luma.css` there repeats the colours of `themes/graphite.json`. |
 | `lightcontrol/` | Light Control 1.2 (MIT) plus `LightHub.cs`, `LumaPipe.cs` | Installed on the main PC by `install/light-control.ps1` (elevated, `-Undo` restores the old program). |
 
 ## Shell structure

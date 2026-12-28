@@ -26,6 +26,9 @@ jobs:
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
+      - name: LibreWolf's look, on and off
+        shell: powershell
+        run: tests\librewolf.ps1
       - name: Pack
         shell: powershell
         run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }} -Setup
