@@ -122,7 +122,7 @@ constexpr struct { wchar_t const *id, *glyph; } LightIcons[] = {{L"bulb", icon::
   {L"bars", icon::Bars}, {L"strip", icon::Strip}, {L"monitor", icon::Monitor}};
 constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10, FxRows = 7, SettingRows = 7;
 constexpr struct { wchar_t const *id, *name; } LightModes[] = {{L"", L"Color"}, {L"screen", L"DreamView"}, {L"breathe", L"Breathe"},
-  {L"cycle", L"Cycle"}, {L"wave", L"Wave"}, {L"candle", L"Candle"}};
+  {L"cycle", L"Cycle"}, {L"wave", L"Wave"}, {L"candle", L"Candle"}, {L"html:", L"Effects"}};
 constexpr struct { wchar_t const *id, *name; } Areas[] = {{L"all", L"All"}, {L"left", L"Left"}, {L"right", L"Right"}, {L"top", L"Top"}, {L"bottom", L"Bottom"}};
 inline wchar_t const* light_icon(Light const& l) {
   for (auto& i : LightIcons) if (l.icon == i.id) return i.glyph;
@@ -938,18 +938,15 @@ class Painter {
     auto& l = m.set()[m.device];
     header(l.name);
     toggle(FlyoutWidth - Pad, 28, l.on, Act::LightToggle, m.device);
-    if (!m.in_scene) {
-      control({FlyoutWidth - Pad - 78, 12, FlyoutWidth - Pad - 46, 44}, Act::EffectsOne);
-      c.glyph(L"\1\xF6D7", {FlyoutWidth - Pad - 78, 12, FlyoutWidth - Pad - 46, 44}, l.effect_name.empty() ? c.theme.text : c.theme.accent, l.effect_name.empty() ? .7f : 1, 16);
-    }
     float left = Pad + 8, right = FlyoutWidth - Pad - 8;
     label(L"Brightness", std::to_wstring(l.brightness) + L"%", 52);
     slider({left, 70, right, 98}, l.brightness / 100.f, Act::LightBrightness, true);
-    float w = (Wide - 12) / 3;
-    for (int i = 0; i < int(std::size(LightModes)); i++) {
-      float x = Pad + i % 3 * (w + 6), y = 104 + i / 3 * 34.f;
-      bool now = l.follow ? i == 1 : i != 1 && l.effect == LightModes[i].id;
-      chip({x, y, x + w, y + 28}, LightModes[i].name, now, Act::LightMode, i);
+    float w = (Wide - 18) / 4;
+    int html = int(std::size(LightModes)) - 1; // the last one opens the list of HTML effects
+    for (int i = 0; i < (m.in_scene ? html : html + 1); i++) {
+      float x = Pad + i % 4 * (w + 6), y = 104 + i / 4 * 34.f;
+      bool now = i == html ? !l.effect_name.empty() : l.follow ? i == 1 : i != 1 && l.effect == LightModes[i].id;
+      chip({x, y, x + w, y + 28}, LightModes[i].name, now, i == html ? Act::EffectsOne : Act::LightMode, i);
     }
     if (l.follow) dream(l);
     else if (!l.effect_name.empty()) scripted(m, l);

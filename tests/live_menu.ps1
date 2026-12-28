@@ -9,6 +9,7 @@ public static class D{
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")] static extern IntPtr WindowFromPoint(System.Drawing.Point p);[DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
  public static string Chain(int x,int y){var o="";for(var h=WindowFromPoint(new System.Drawing.Point(x,y));h!=IntPtr.Zero;h=GetParent(h)){var s=new StringBuilder(64);GetClassName(h,s,64);o+=s+" < ";}return o;}
  public static void Right(int x,int y){SetCursorPos(x,y);Thread.Sleep(200);mouse_event(8,0,0,0,IntPtr.Zero);Thread.Sleep(50);mouse_event(16,0,0,0,IntPtr.Zero);}
+ public static void Slip(int x,int y){SetCursorPos(x,y);Thread.Sleep(200);mouse_event(8,0,0,0,IntPtr.Zero);Thread.Sleep(30);SetCursorPos(x+25,y+12);Thread.Sleep(30);mouse_event(16,0,0,0,IntPtr.Zero);}
  public static string Menu(){var h=FindWindow("#32768",null);uint p=0;if(h==IntPtr.Zero||!IsWindowVisible(h))return "none";GetWindowThreadProcessId(h,out p);return System.Diagnostics.Process.GetProcessById((int)p).ProcessName;}
 }
 "@ -ReferencedAssemblies System.Drawing
@@ -30,5 +31,7 @@ $win.Quit()
 $sh.ToggleDesktop();Start-Sleep 1;"desktop: $([D]::Chain(2600,900))"
 [D]::Right(2600,900);Is 'menu on the desktop' (Wait-Menu) 'luma-menu'
 $b=New-Object Drawing.Bitmap 760,760;$g=[Drawing.Graphics]::FromImage($b);$g.CopyFromScreen(2500,600,0,0,$b.Size);$b.Save("$PWD\local\menu.png")
+[D]::Right(1500,900);Start-Sleep -Milliseconds 700;Is 'second click opens a new one' (Wait-Menu) 'luma-menu';Keys '{ESC}{ESC}'
+$others=0;for($i=0;$i -lt 8;$i++){[D]::Slip((900+$i*400),900);if((Wait-Menu) -ne 'luma-menu'){$others++};Keys '{ESC}{ESC}'};Is 'quick clicks with a moving mouse, not Luma''s' "$others" '0'
 Keys '{ESC}{ESC}';$sh.ToggleDesktop();[void][D]::SetCursorPos($old.X,$old.Y)
 "$bad failed"

@@ -45,10 +45,10 @@ try:
     drag(214, 30, 187, 243); r, g, bl = a.rgb; check('hue slider gives blue', bl == max(r, g, bl) and bl > 200, a.rgb)
     drag(300, 40, 24); check('warm white', a.k == 2000 or a.k == 2100, a.k)
     click(77, 348); check('swatch', a.rgb == (0xFF, 0x6B, 0x5E) and a.k == 0, a.rgb)
-    click(173, 118, .9); L = lambda: ask(op='list')['devices'][0]
+    click(133, 118, .9); L = lambda: ask(op='list')['devices'][0]
     check('DreamView chip', L()['look']['ambient'] and a.rgb != (0xFF, 0x6B, 0x5E), L())
     click(100, 218); check('part of the screen', L()['area'] == 'left', L()['area'])
-    click(173, 152); click(29, 222); click(77, 222); check('effect with own colors', L()['look']['effect'] == 'wave' and L()['look']['palette'] == ['#FF3B30', '#FF6B5E'], L()['look'])
+    click(50, 152); click(29, 222); click(77, 222); check('effect with own colors', L()['look']['effect'] == 'wave' and L()['look']['palette'] == ['#FF3B30', '#FF6B5E'], L()['look'])
     drag(324, 60, 200, 330); check('speed', L()['look']['speed'] == 100, L()['look']['speed'])
     click(65, 118); click(77, 348, .5); check('back to a plain color', L()['look']['effect'] == '' and a.rgb == (0xFF, 0x6B, 0x5E), (L()['look'], a.rgb))
     click(100, 422); type_('\b' * 20 + 'Desk'); click(319, 422)
@@ -76,7 +76,7 @@ try:
     drag(87, 24, 100, 235); drag(137, 324, 200, 174); time.sleep(.6); check('sliders change the running effect', a.rgb[2] > 90 and a.rgb[0] < 30 and a.rgb[2] < 180, a.rgb)
     click(316, 182, .5); g = ask(op='list')['game']; check('shown while a game runs', g['on'] and g['effect'] == 'flat.html', g); click(170, 231, 1); check('back to its own settings', a.rgb == (255, 0, 0), a.rgb)
     click(26, 28); click(26, 28); check('back to the lights again', height() == 278, height())
-    click(60, 130); check('light shows the effect', height() == 506); click(65, 118); click(77, 348, .5); check('and leaves it for a color', a.rgb == (0xFF, 0x6B, 0x5E) and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
+    click(60, 130); check('light shows the effect', height() == 506); click(215, 152, .8); check('Effects button on the light', height() == 192, height()); click(26, 28); click(65, 118); click(77, 348, .5); check('and leaves it for a color', a.rgb == (0xFF, 0x6B, 0x5E) and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
     click(26, 28); hub.kill(); hub.wait(); time.sleep(4); check('Light Control gone: says so', height() == 196, height())
     check('Luma still running', shell.poll() is None)
     u.PostMessageW(own('LumaHub'), 0x10, 0, 0); check('clean exit', shell.wait(5) == 0)
