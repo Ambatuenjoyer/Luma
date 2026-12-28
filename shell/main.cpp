@@ -695,6 +695,16 @@ class Shell {
     model.plugins = plugins.load(from, !smoke && slurp(folder + L"\\games.txt").starts_with("steam"));
     for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
   }
+  // Nexus came or went: loads again and returns where the plugin is now. The games and Steam share one place.
+  int fresh_plugins(int plugin = 0) {
+    if (nexus == Games::program()) return plugin;
+    auto key = Painter::key(model, Act::Plugin, plugin);
+    load_plugins();
+    ask_games(L"list");
+    redraw();
+    for (int i = 0; i < int(model.plugins.size()); i++) if (Painter::key(model, Act::Plugin, i) == key) return i;
+    return 0;
+  }
   Plugin* games() { for (auto& p : model.plugins) if (p.source == L"nexus") return &p; return nullptr; }
   void ask_games(wchar_t const* op, std::wstring const& key = L"") { if (games()) Games::send(hub, op, key); }
   // Between the games from Nexus and Steam's own menu. The choice is one word in games.txt.
@@ -712,6 +722,7 @@ class Shell {
 
   // Opens under the button that was pressed. A second press closes it; another button switches over.
   void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0) {
+    if (page == Page::Plugin && !flyout) plugin = fresh_plugins(plugin);
     bool same = model.root == (page == Page::Lights ? Page::Overview : page) && (page != Page::Plugin || model.plugin == plugin);
     if (flyout) { close_flyout(); if (same) return; }
     else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
@@ -1399,7 +1410,7 @@ class Shell {
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
           if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
-          if (s.ticks % 15 == 0 && !s.flyout && s.nexus != Games::program()) { s.load_plugins(); s.ask_games(L"list"); s.redraw(); }
+          if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
           // A game that starts or ends shows within half a minute, or within ten seconds while its menu is open.
           if (bool open = s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model); s.ticks % (open ? 5 : 15) == 0) s.ask_games(open ? L"list" : L"now");
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
