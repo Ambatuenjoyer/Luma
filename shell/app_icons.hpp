@@ -8,6 +8,9 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"steelseries", L"\1\xEB90"}, // headset
   {L"afterburner", L"\1\xEAB1"}, // gauge
   {L"rtss", L"\1\xEA89"}, // device-desktop
+  {L"govee", L"\1\xEFAB"}, // lamp
+  {L"galaxyclient", L"\1\xFCB6"}, // galaxy
+  {L"nextcloud", L"\1\xF4D8"}, // brand-nextcloud
   {L"tailscale", L"\1\xEABA"}, // grid-dots
   {L"rtkaud", L"\1\xEB51"}, // volume
   {L"nahimic", L"\1\xEB51"}, // volume

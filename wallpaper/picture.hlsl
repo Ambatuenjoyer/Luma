@@ -14,3 +14,13 @@ float4 ps(float4 at : SV_Position) : SV_Target {
   if (hasFront > 0) { c = lerp(c, middle.rgb, front.SampleLevel(s, uv + shift * (.80 - focus), 0).g); c = lerp(c, nearer.rgb, front.SampleLevel(s, uv + shift * (1 - focus), 0).r); }
   return float4(c + (frac(52.9829189 * frac(dot(at.xy, float2(.06711056, .00583715)))) - .5) / 255, 1);
 }
+
+// Separate layers, far to near, each moved as a whole: nothing is bent and nothing has to be guessed.
+cbuffer L : register(b1) { float4 place[3]; }; // where the screen's corner lies in the layer, and the size of one screen pixel
+Texture2D far_ : register(t0); Texture2D mid_ : register(t1); Texture2D near_ : register(t2);
+float4 layers(float4 at : SV_Position) : SV_Target {
+  float3 c = far_.SampleLevel(s, place[0].xy + at.xy * place[0].zw, 0).rgb;
+  float2 p = place[1].xy + at.xy * place[1].zw; if (p.y > 0) { float4 l = mid_.SampleLevel(s, p, 0); c = c * (1 - l.a) + l.rgb; }
+  p = place[2].xy + at.xy * place[2].zw; if (p.y > 0) { float4 l = near_.SampleLevel(s, p, 0); c = c * (1 - l.a) + l.rgb; }
+  return float4(c + (frac(52.9829189 * frac(dot(at.xy, float2(.06711056, .00583715)))) - .5) / 255, 1);
+}

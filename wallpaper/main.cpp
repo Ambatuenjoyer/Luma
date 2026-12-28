@@ -26,6 +26,7 @@
 #include <string>
 #include <vector>
 #include "picture_ps.h"
+#include "layers_ps.h"
 #include "picture_vs.h"
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -41,7 +42,7 @@ constexpr const wchar_t* Phases[] = {L"night", L"dawn", L"day", L"dusk"};
 
 struct Gpu {
   ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<IWICImagingFactory> wic;
-  ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11SamplerState> smp;
+  ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps, stack; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11SamplerState> smp;
   Gpu() {
     D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0; HRESULT r = E_FAIL;
     for (auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) { r = D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx); if (SUCCEEDED(r)) break; }
@@ -49,10 +50,11 @@ struct Gpu {
     ok(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)), "image reader");
     ok(dev->CreateVertexShader(picture_vs, sizeof picture_vs, nullptr, &vs), "vertex shader");
     ok(dev->CreatePixelShader(picture_ps, sizeof picture_ps, nullptr, &ps), "picture shader");
+    ok(dev->CreatePixelShader(layers_ps, sizeof layers_ps, nullptr, &stack), "layer shader");
     D3D11_BUFFER_DESC b{128, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0}; ok(dev->CreateBuffer(&b, nullptr, &cb), "constants");
     D3D11_SAMPLER_DESC s{}; s.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT; s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; s.MaxLOD = D3D11_FLOAT32_MAX; ok(dev->CreateSamplerState(&s, &smp), "sampler");
   }
-  ComPtr<ID3D11ShaderResourceView> load(fs::path const& file, int keep = 4, SIZE* size = nullptr, SIZE fill = {}) { // fill: scale and crop to this size, like Windows' "Fill"
+  ComPtr<ID3D11ShaderResourceView> load(fs::path const& file, int keep = 4, SIZE* size = nullptr, SIZE fill = {}, bool cut = false) { // fill: scale and crop to this size, like Windows' "Fill"
     // keep: channels wanted, 1, 2 or 4
     ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> frame; ComPtr<IWICFormatConverter> conv; UINT w, h;
     ok(wic->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec), "opening a picture");
@@ -65,6 +67,10 @@ struct Gpu {
     ok(conv->Initialize(from.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom), "picture format");
     if (w > 16384 || h > 16384) throw std::runtime_error("picture is larger than 16384 pixels");
     std::vector<BYTE> px((size_t)w * h * 4); ok(conv->CopyPixels(nullptr, w * 4, (UINT)px.size(), px.data()), "reading a picture");
+    if (cut) {
+      auto green = [&](size_t i) { return px[i * 4 + 1] - std::max(px[i * 4], px[i * 4 + 2]); }; bool key = px[3] == 255 && px[((size_t)w - 1) * 4 + 3] == 255 && green(0) > 60 && green(w - 1) > 60; // no transparency, but plain green behind the subject
+      for (size_t i = 0; i < (size_t)w * h; i++) { BYTE* q = &px[i * 4]; float a = q[3] / 255.f; if (key) { a = 1 - std::clamp((green(i) - 12) / 70.f, 0.f, 1.f); q[1] = std::min(q[1], std::max(q[0], q[2])); } for (int c = 0; c < 3; c++) q[c] = (BYTE)std::lround(q[c] * a); q[3] = (BYTE)std::lround(a * 255); }
+    }
     if (keep < 4) for (size_t i = 0; i < (size_t)w * h; i++) for (int c = 0; c < keep; c++) px[i * keep + c] = px[i * 4 + 2 - c]; // a mask needs only its own channels
     D3D11_TEXTURE2D_DESC d{w, h, 1, 1, keep == 1 ? DXGI_FORMAT_R8_UNORM : keep == 2 ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0}; D3D11_SUBRESOURCE_DATA data{px.data(), w * keep, 0};
     ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11ShaderResourceView> v; ok(dev->CreateTexture2D(&d, &data, &t), "texture"); ok(dev->CreateShaderResourceView(t.Get(), nullptr, &v), "texture view");
@@ -100,9 +106,17 @@ struct Gpu {
 // A subfolder called span is one picture across all monitors; it is used when its shape matches the desktop.
 // FOLDER/scene.txt: near.night=#RRGGBB and middle.night=#RRGGBB colour the shapes in front.png.
 struct Tint { float r = 0, g = 0, b = 0; };
-struct Shape { fs::path dir; SIZE size{}; fs::path photo; }; // photo: a picture of the person's own; dir then holds only its depth
+struct Shape { fs::path dir; SIZE size{}; fs::path photo; fs::path layer[3]; };
+// Pictures\Luma wallpaper with sky, mountains and trees (.png or .jpg) comes before the picture set in Windows.
+static bool layered(Shape& s, fs::path const& from = {}) {
+  PWSTR p = nullptr; if (from.empty()) { if (FAILED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &p))) return false; s.dir = fs::path(p) / L"Luma wallpaper"; CoTaskMemFree(p); } else s.dir = from;
+  std::error_code e; const wchar_t* n[] = {L"sky", L"mountains", L"trees"};
+  for (int i = 0; i < 3; i++) for (auto x : {L".png", L".jpg", L".jpeg", L".webp"}) if (auto f = s.dir / (std::wstring(n[i]) + x); s.layer[i].empty() && fs::exists(f, e)) s.layer[i] = f;
+  return !s.layer[0].empty() && !s.layer[1].empty() && !s.layer[2].empty();
+}
+// photo: a picture of the person's own; dir then holds only its depth
 // What is set in Windows' settings, through the documented IDesktopWallpaper.
-struct Chosen { bool span = false; std::vector<std::pair<RECT, std::wstring>> screens; std::wstring sign; };
+struct Chosen { bool span = false; Shape layers; std::vector<std::pair<RECT, std::wstring>> screens; std::wstring sign; };
 static Chosen chosen() {
   Chosen c; ComPtr<IDesktopWallpaper> d; if (FAILED(CoCreateInstance(CLSID_DesktopWallpaper, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&d)))) return c;
   DESKTOP_WALLPAPER_POSITION p = DWPOS_FILL; d->GetPosition(&p); c.span = p == DWPOS_SPAN; UINT n = 0; d->GetMonitorDevicePathCount(&n);
@@ -111,6 +125,7 @@ static Chosen chosen() {
     if (d->GetMonitorRECT(id, &r) == S_OK && r.right > r.left) { if (FAILED(d->GetWallpaper(id, &file))) file = nullptr; std::wstring f = file && p != DWPOS_TILE ? file : L""; std::error_code e; if (!f.empty() && !fs::exists(f, e)) f.clear(); auto when = f.empty() ? 0 : fs::last_write_time(f, e).time_since_epoch().count(); c.screens.push_back({r, f}); c.sign += f + L"|" + std::to_wstring(when) + L"|" + std::to_wstring(p) + L"\n"; }
     CoTaskMemFree(id); if (file) CoTaskMemFree(file);
   }
+  if (layered(c.layers)) { std::error_code e; c.sign += L"layers"; for (auto& f : c.layers.layer) c.sign += f.wstring() + std::to_wstring(fs::last_write_time(f, e).time_since_epoch().count()); } else c.layers = {};
   return c;
 }
 // Where the depth of a picture is kept, for this size of screen.
@@ -148,9 +163,17 @@ static When at(float hour) {
 static When now() { SYSTEMTIME t; GetLocalTime(&t); return at(t.wHour + t.wMinute / 60.f); }
 
 struct Picture { // one shape, loaded for one monitor
-  Shape shape; std::map<int, ComPtr<ID3D11ShaderResourceView>> color, sky; float skyPart = 0; ComPtr<ID3D11ShaderResourceView> depth, front; bool phased = false;
+  Shape shape; std::map<int, ComPtr<ID3D11ShaderResourceView>> color, sky; float skyPart = 0; ComPtr<ID3D11ShaderResourceView> depth, front, layer[3]; SIZE layerSize[3]{}; bool phased = false;
   void open(Gpu& g, Shape const& s) {
     shape = s;
+    if (!s.layer[0].empty()) { // every layer as wide as the desktop with room to move; the sky also as high
+      for (int i = 0; i < 3; i++) {
+        ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> fr; UINT w = 1, h = 1; ok(g.wic->CreateDecoderFromFilename(s.layer[i].c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec), "opening a layer"); ok(dec->GetFrame(0, &fr), "layer"); fr->GetSize(&w, &h);
+        SIZE z = i ? SIZE{s.size.cx, std::max(1L, std::lround((float)s.size.cx * h / w))} : s.size; if (z.cy > 16384) throw std::runtime_error("a layer is too tall"); layer[i] = g.load(s.layer[i], 4, &layerSize[i], z, i > 0);
+        say("  layer %ls: %u x %u, shown at %ld x %ld", s.layer[i].filename().c_str(), w, h, z.cx, z.cy);
+      }
+      return;
+    }
     if (!s.photo.empty()) {
       color[0] = g.load(s.photo, 4, nullptr, s.size); if (fs::exists(s.dir / L"depth.png")) { depth = g.load(s.dir / L"depth.png", 1); return; }
       say("no depth yet, expected in %ls", s.dir.c_str()); std::vector<BYTE> px(256); for (int i = 0; i < 256; i++) { float t = std::clamp((i / 255.f - .25f) / .75f, 0.f, 1.f); px[i] = (BYTE)(20 + 235 * t * t * (3 - 2 * t)); } // the lower, the nearer: true of most views, and it bends nothing
@@ -164,6 +187,15 @@ struct Picture { // one shape, loaded for one monitor
     std::erase_if(color, [&](auto& e) { return e.first != w.a && e.first != w.b; });
   }
   void draw(Gpu& g, Album& f, ID3D11RenderTargetView* to, int w, int h, float x, float y, When when, RECT part = {}, SIZE whole = {}) {
+    if (layer[0]) {
+      struct { float at[3][4]; float pad[20]; } c{}; const float deep[] = {0, .35f, 1};
+      for (int i = 0; i < 3; i++) { // the near layers stand on the bottom edge of every monitor
+        float lw = (float)layerSize[i].cx, lh = (float)layerSize[i].cy, m = Amount * (deep[i] - Focus), left = Room + part.left + x * m, top = (i ? lh - Room - h : Room + part.top) + y * m * .6f;
+        c.at[i][0] = left / lw; c.at[i][1] = top / lh; c.at[i][2] = 1 / lw; c.at[i][3] = 1 / lh;
+      }
+      auto& q = g.ctx; q->UpdateSubresource(g.cb.Get(), 0, nullptr, &c, 0, 0); D3D11_VIEWPORT v{0, 0, (float)w, (float)h, 0, 1}; q->RSSetViewports(1, &v); q->OMSetRenderTargets(1, &to, nullptr); q->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); q->VSSetShader(g.vs.Get(), nullptr, 0); q->PSSetShader(g.stack.Get(), nullptr, 0);
+      q->PSSetConstantBuffers(1, 1, g.cb.GetAddressOf()); q->PSSetSamplers(0, 1, g.smp.GetAddressOf()); ID3D11ShaderResourceView* t[] = {layer[0].Get(), layer[1].Get(), layer[2].Get()}; q->PSSetShaderResources(0, 3, t); q->Draw(3, 0); return;
+    }
     want(g, when);
     struct { float scale[2], corner[2], shift[2], focus, blend, nearer[4], middle[4], has, sky, pad[2]; } c{};
     float iw = (float)shape.size.cx, ih = (float)shape.size.cy, edge = Room; if (!whole.cx) { whole = {w, h}; part = {0, 0, w, h}; }
@@ -250,11 +282,12 @@ struct Screen {
     ok(fac->CreateSwapChainForHwnd(g.dev.Get(), wnd, &s, nullptr, nullptr, &chain), "display surface"); fac->MakeWindowAssociation(wnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
     ComPtr<ID3D11Texture2D> t; ok(chain->GetBuffer(0, IID_PPV_ARGS(&t)), "display surface"); ok(g.dev->CreateRenderTargetView(t.Get(), nullptr, &view), "display surface");
     SIZE all{desktop.right - desktop.left, desktop.bottom - desktop.top}; Shape mine; Shape const* one = nullptr;
-    if (f.windows) { mine = f.now.span ? own(photo, all.cx, all.cy) : own(photo, w, h); if (f.now.span) one = &mine; } else one = f.span(all.cx, all.cy);
+    if (f.windows && !f.now.layers.layer[0].empty()) { mine = f.now.layers; mine.size = {(LONG)(all.cx + 2 * Room), (LONG)(all.cy + 2 * Room)}; one = &mine; }
+    else if (f.windows) { mine = f.now.span ? own(photo, all.cx, all.cy) : own(photo, w, h); if (f.now.span) one = &mine; } else one = f.span(all.cx, all.cy);
     if (one) { whole = all; part = r; OffsetRect(&part, -desktop.left, -desktop.top); }
     Shape const& s2 = one ? *one : f.windows ? mine : f.fit(w, h); for (auto& l : loaded) if (l->shape.dir == s2.dir && l->shape.photo == s2.photo) pic = l; // monitors showing the same picture share it
     if (!pic) { pic = std::make_shared<Picture>(); pic->open(g, s2); loaded.push_back(pic); }
-    if (f.windows && whole.cx) lower(g);
+    if (f.windows && whole.cx && f.now.layers.layer[0].empty()) lower(g);
     draw(g, f, now()); ShowWindow(wnd, SW_SHOWNA); say("screen %dx%d uses %ls", w, h, pic->shape.dir.filename().c_str());
   }
   void draw(Gpu& g, Album& f, When t) { pic->draw(g, f, view.Get(), r.right - r.left, r.bottom - r.top, x, y, t, part, whole); HRESULT p = chain->Present(0, 0); if (FAILED(p)) ok(p, "showing a frame"); shownX = x; shownY = y; shown = t; frames++; }
@@ -279,7 +312,7 @@ static int run(Gpu& g, Album& f) {
     if (g_rebuild) {
       for (auto& s : all) if (IsWindow(s.wnd)) DestroyWindow(s.wnd);
       all.clear(); d = desk(); if (f.windows) f.now = chosen();
-      if (d.parent) { EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) { ((std::vector<Screen>*)p)->emplace_back().r = *r; return TRUE; }, (LPARAM)&all); RECT u{}; for (auto& s : all) UnionRect(&u, &u, &s.r); if (f.windows) { for (auto& s : all) for (auto& [r, file] : f.now.screens) if (EqualRect(&r, &s.r)) s.photo = file; std::erase_if(all, [](auto& s) { return s.photo.empty(); }); } /* no picture set: the plain colour stays */ std::vector<std::shared_ptr<Picture>> loaded; for (auto& s : all) s.open(g, f, d, u, loaded); desktop = u; g_rebuild = false; say("attached, %s desktop", d.icons ? "new" : "old"); }
+      if (d.parent) { EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) { ((std::vector<Screen>*)p)->emplace_back().r = *r; return TRUE; }, (LPARAM)&all); RECT u{}; for (auto& s : all) UnionRect(&u, &u, &s.r); if (f.windows) { for (auto& s : all) for (auto& [r, file] : f.now.screens) if (EqualRect(&r, &s.r)) s.photo = file; if (f.now.layers.layer[0].empty()) std::erase_if(all, [](auto& s) { return s.photo.empty(); }); } /* no picture set: the plain colour stays */ std::vector<std::shared_ptr<Picture>> loaded; for (auto& s : all) s.open(g, f, d, u, loaded); desktop = u; g_rebuild = false; say("attached, %s desktop", d.icons ? "new" : "old"); }
       else { MsgWaitForMultipleObjects(0, nullptr, FALSE, 1000, QS_ALLINPUT); continue; }
     }
     if (f.windows) { static ULONGLONG looked; ULONGLONG t = GetTickCount64(); if (g_look ? t - looked > 700 : t - looked > 5000) { g_look = false; looked = t; if (chosen().sign != f.now.sign) { say("another picture was set"); g_rebuild = true; continue; } } }
@@ -310,12 +343,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
   try {
     Gpu g;
     if (mode == L"--bake") { bake(g, rest[0], rest.size() > 1 ? fs::path(rest[1]) : fs::path(L"wallpaper\\scene.hlsl"), k, samples, only, shape.c_str(), layers); return 0; }
-    Album f = mode == L"--windows" ? Album() : Album(g, rest[0]);
+    Shape stack; bool own_layers = mode == L"--preview" && layered(stack, rest[0]);
+    Album f = mode == L"--windows" || own_layers ? Album() : Album(g, rest[0]);
     if (mode == L"--preview") {
       if (rest.size() < 2) return 2; fs::create_directories(rest[1]); struct { const wchar_t* n; UINT w, h; } s[] = {{L"span", 6560, 2560}, {L"wide", 5120, 1440}, {L"tall", 1440, 2560}};
       D3D11_QUERY_DESC q1{D3D11_QUERY_TIMESTAMP, 0}, q2{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; ComPtr<ID3D11Query> a, b, dj; g.dev->CreateQuery(&q1, &a); g.dev->CreateQuery(&q1, &b); g.dev->CreateQuery(&q2, &dj);
       for (auto& e : s) {
-        auto one = f.span(e.w, e.h); if (e.n[0] == L's' && !one) continue; if (f.shapes.size() == 1 && e.n[0] != L's' && f.shapes[0].dir.filename() == L"span") continue;
+        if (own_layers) { f.shapes = {stack}; f.shapes[0].size = {(LONG)(e.w + 2 * Room), (LONG)(e.h + 2 * Room)}; }
+        auto one = own_layers ? &f.shapes[0] : f.span(e.w, e.h); if (e.n[0] == L's' && !one) continue; if (f.shapes.size() == 1 && e.n[0] != L's' && f.shapes[0].dir.filename() == L"span") continue;
         Picture pic; pic.open(g, one ? *one : f.fit(e.w, e.h)); D3D11_TEXTURE2D_DESC d{e.w, e.h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0}; ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11RenderTargetView> to; ok(g.dev->CreateTexture2D(&d, nullptr, &t), "canvas"); ok(g.dev->CreateRenderTargetView(t.Get(), nullptr, &to), "canvas");
         auto shot = [&](std::wstring name, float x, float y, When w) { pic.draw(g, f, to.Get(), e.w, e.h, x, y, w); auto raw = g.read(t.Get()); std::vector<BYTE> px((size_t)e.w * e.h * 3); for (size_t i = 0; i < (size_t)e.w * e.h; i++) memcpy(&px[i * 3], &raw[i * 4], 3); g.save(fs::path(rest[1]) / (std::wstring(e.n) + L"-" + name + L".jpg"), e.w, e.h, px); };
         for (int p = 0; p < 4; p++) if (only < 0 || only == p) shot(Phases[p], 0, 0, {p, p, 0});

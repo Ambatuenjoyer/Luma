@@ -302,12 +302,20 @@ class Painter {
     if (a == Act::Plugin && i < int(m.plugins.size())) return L"plugin:" + m.plugins[i].name;
     return a == Act::TrayItem && i < int(m.tray.size()) ? m.tray[i].key : L"";
   }
+  // A plugin stands for its program: Steam shows once, a left click opens Luma's menu, a right click the program's own.
+  static bool stands_for(Plugin const& p, TrayIcon const& t) { return !_wcsicmp(t.key.substr(0, t.key.find(L'|')).c_str(), (p.name + L".exe").c_str()); }
+  static bool doubled(Model const& m, TrayIcon const& t) { return std::any_of(m.plugins.begin(), m.plugins.end(), [&](auto& p) { return stands_for(p, t); }); }
+  static int tray_of(Model const& m, Hit const& h) {
+    if (h.act == Act::TrayItem) return h.arg < int(m.tray.size()) ? h.arg : -1;
+    if (h.act == Act::Plugin && h.arg < int(m.plugins.size())) for (int i = 0; i < int(m.tray.size()); i++) if (stands_for(m.plugins[h.arg], m.tray[i])) return i;
+    return -1;
+  }
   static std::vector<Slot> shelf(Model const& m) { // A closed program's icon is skipped but keeps its place.
     std::vector<Slot> out;
     for (auto& k : m.shelf) {
       if (k == L"tray") out.push_back({Act::Tray, 0});
       for (int i = 0; i < int(m.plugins.size()); i++) if (key(m, Act::Plugin, i) == k) out.push_back({Act::Plugin, i});
-      for (int i = 0; i < int(m.tray.size()); i++) if (m.tray[i].key == k) out.push_back({Act::TrayItem, i});
+      for (int i = 0; i < int(m.tray.size()); i++) if (m.tray[i].key == k && !doubled(m, m.tray[i])) out.push_back({Act::TrayItem, i});
     }
     return out;
   }
@@ -316,7 +324,7 @@ class Painter {
     auto on_bar = [&](Slot s) { return std::find(m.shelf.begin(), m.shelf.end(), key(m, s.act, s.arg)) != m.shelf.end(); };
     auto rank = [&](Slot s) { return std::find(m.tray_order.begin(), m.tray_order.end(), key(m, s.act, s.arg)) - m.tray_order.begin(); };
     for (int i = 0; i < int(m.plugins.size()); i++) if (Slot s{Act::Plugin, i}; !on_bar(s)) out.push_back(s);
-    for (int i = 0; i < int(m.tray.size()); i++) if (Slot s{Act::TrayItem, i}; !on_bar(s)) out.push_back(s);
+    for (int i = 0; i < int(m.tray.size()); i++) if (Slot s{Act::TrayItem, i}; !on_bar(s) && !doubled(m, m.tray[i])) out.push_back(s);
     std::stable_sort(out.begin(), out.end(), [&](Slot a, Slot b) { return rank(a) < rank(b); });
     return out;
   }

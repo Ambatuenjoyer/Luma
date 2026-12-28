@@ -421,7 +421,10 @@ class Shell {
         for (std::wstring l; std::getline(lines, l);) if (!l.empty()) to.push_back(l);
       };
       read(L"\\tray.txt", model.tray_order);
-      read(L"\\shelf.txt", model.shelf);
+      std::vector<std::wstring> saved, once; // Replaces the first-run order; each icon counts once.
+      read(L"\\shelf.txt", saved);
+      for (auto& k : saved) if (std::find(once.begin(), once.end(), k) == once.end()) once.push_back(k);
+      if (!once.empty()) model.shelf = once;
       announced = GetTickCount64();
       tray = std::make_unique<Tray>(hub);
     }
@@ -1024,7 +1027,7 @@ class Shell {
         if (i >= 0 && slider(s.view.hits[i])) { s.drag = i; SetCapture(w); s.slide_to(s.view.hits[i], x, false); }
         return 0;
       }
-      case WM_RBUTTONUP: if (int i = find(s.view, w, lp); i >= 0 && s.view.hits[i].act == Act::TrayItem && s.view.hits[i].arg < int(s.model.tray.size())) s.press_tray(s.view.hits[i].arg, true); return 0;
+      case WM_RBUTTONUP: if (int i = find(s.view, w, lp); i >= 0) if (int t = Painter::tray_of(s.model, s.view.hits[i]); t >= 0) s.press_tray(t, true); return 0;
       case WM_LBUTTONUP: {
         int i = find(s.view, w, lp, &x);
         if (s.release()) return 0;
@@ -1548,7 +1551,7 @@ LRESULT CALLBACK Bar::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: if (!b->shell.carry(w, lp)) Shell::hover(b->view, w, Shell::find(b->view, w, lp)); return 0;
     case WM_LBUTTONDOWN: if (int i = Shell::find(b->view, w, lp); i >= 0) if (auto h = b->view.hits[i]; h.act == Act::Tray || h.act == Act::Plugin || h.act == Act::TrayItem) b->shell.press_slot(w, h, lp); return 0;
     case WM_CAPTURECHANGED: b->shell.release(); return 0;
-    case WM_RBUTTONUP: if (int i = Shell::find(b->view, w, lp); i >= 0 && b->view.hits[i].act == Act::TrayItem && b->view.hits[i].arg < int(b->shell.model.tray.size())) b->shell.press_tray(b->view.hits[i].arg, true); return 0;
+    case WM_RBUTTONUP: if (int i = Shell::find(b->view, w, lp); i >= 0) if (int t = Painter::tray_of(b->shell.model, b->view.hits[i]); t >= 0) b->shell.press_tray(t, true); return 0;
     case WM_LBUTTONUP: { if (b->shell.release()) return 0; int i = Shell::find(b->view, w, lp); if (i >= 0) b->shell.act(b->view.hits[i], b); return 0; }
     case WM_MOUSEWHEEL: {
       POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
