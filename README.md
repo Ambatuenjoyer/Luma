@@ -18,6 +18,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
 | **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
+| **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
 | **Wallpaper depth** | Optional: your wallpaper moves slightly with the pointer, near parts more than far ones |
 
 ### Calendar, notifications, downloads and tray
@@ -78,6 +79,6 @@ Lighting needs the bundled Light Control app and "LAN Control" switched on for e
 ## Licences
 
 - `lightcontrol/`: MIT, see its `LICENSE`
-- `assets/`: Tabler Icons, MIT, see `assets/TABLER-LICENSE.txt`
+- `assets/` and `plugins/librewolf/chrome/icons/`: Tabler Icons, MIT, see `assets/TABLER-LICENSE.txt`
 
 No licence has been chosen for the rest yet, so please ask before reusing it.

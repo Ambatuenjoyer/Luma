@@ -17,6 +17,7 @@ Expand-Archive "$t\1\Luma.zip" "$t\first"
 & $ps[0] $ps[1..4] "$t\first\install\install.ps1"|Out-Host
 Check 'build 1 is installed' ((Build) -eq 1)
 Check 'Luma runs' (Runs)
+Check 'the files of the plugins are there' (Test-Path "$to\shell\plugins\librewolf\chrome\icons\back.svg")
 Check 'the taskbar is hidden' (Hidden)
 Check 'the update task is there' (Get-ScheduledTask 'Luma update')
 

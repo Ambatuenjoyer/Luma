@@ -1,0 +1,68 @@
+/* Luma's colours, taken from themes/graphite.json and menu/skin.hpp.
+   Change them here and both the browser window and the built-in pages follow. */
+:root {
+  --luma-sheet: #24252a;                       /* the glass everything lies on */
+  --luma-plate: #0d0d10;                       /* bars, panels, menus */
+  --luma-raised: #1a1a1e;                      /* buttons and fields on a plate */
+  --luma-hover: #2b2b30;                       /* hovered or selected */
+  --luma-press: #37373d;
+  --luma-line: #2a2a2f;                        /* separators */
+  --luma-edge: rgba(236, 237, 240, .1);        /* fine light edge around plates */
+  --luma-text: #ecedf0;
+  --luma-dim: #a0a1a8;
+  --luma-accent: #dcdee3;
+  --luma-ink: #121317;                         /* text on the accent */
+  --luma-green: #9ccba8;
+  --luma-red: #ff6b5e;
+  --luma-blue: #25b7ef;
+  --luma-radius: 8px;                          /* what floats */
+  --luma-inner: 4px;                           /* what lies on it */
+  --luma-gap: 6px;                             /* space around the web page; 0px turns it off */
+  --luma-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+/* The browser's own design tokens, shared by its windows and its pages. */
+:root, :host(:is(moz-button, moz-toggle, moz-card, moz-checkbox, moz-radio, moz-select, moz-input-text, moz-input-search, moz-box-button, moz-box-item, moz-box-link)) {
+  --color-accent-primary: var(--luma-accent) !important;
+  --color-accent-primary-hover: #ffffff !important;
+  --color-accent-primary-active: #c4c6cc !important;
+  --color-accent-primary-selected: var(--luma-accent) !important;
+  --text-color-accent-primary-selected: var(--luma-ink) !important;
+  --background-color-canvas: var(--luma-sheet) !important;
+  --background-color-box: var(--luma-plate) !important;
+  --background-color-list-item-hover: var(--luma-hover) !important;
+  --text-color: var(--luma-text) !important;
+  --text-color-deemphasized: var(--luma-dim) !important;
+  --icon-color: var(--luma-text) !important;
+  --border-color: var(--luma-line) !important;
+  --border-color-deemphasized: var(--luma-line) !important;
+  --border-color-card: var(--luma-edge) !important;
+  --border-color-interactive: #55565e !important;
+  --card-background-color: var(--luma-plate) !important;
+  --card-border-color: var(--luma-edge) !important;
+  --focus-outline-color: var(--luma-accent) !important;
+  --link-color: var(--luma-text) !important;
+  --link-color-hover: #ffffff !important;
+  --link-color-active: var(--luma-dim) !important;
+  --link-color-visited: var(--luma-text) !important;
+  --button-background-color: var(--luma-hover) !important;
+  --button-background-color-hover: var(--luma-press) !important;
+  --button-background-color-active: #44444b !important;
+  --button-text-color: var(--luma-text) !important;
+  --button-text-color-hover: var(--luma-text) !important;
+  --button-text-color-active: var(--luma-text) !important;
+  --button-background-color-primary: var(--luma-accent) !important;
+  --button-background-color-primary-hover: #ffffff !important;
+  --button-background-color-primary-active: #c4c6cc !important;
+  --button-text-color-primary: var(--luma-ink) !important;
+  --button-text-color-primary-hover: var(--luma-ink) !important;
+  --button-text-color-primary-active: var(--luma-ink) !important;
+  --button-background-color-ghost-hover: var(--luma-hover) !important;
+  --button-background-color-ghost-active: var(--luma-press) !important;
+  --button-text-color-ghost: var(--luma-text) !important;
+  --button-text-color-ghost-hover: var(--luma-text) !important;
+  --button-text-color-ghost-active: var(--luma-text) !important;
+  --input-background-color: var(--luma-raised) !important;
+  --input-text-color: var(--luma-text) !important;
+  --input-border-color: #55565e !important;
+}

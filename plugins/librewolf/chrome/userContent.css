@@ -1,0 +1,41 @@
+/* Luma for LibreWolf: the browser's own pages. Websites are not touched. */
+@import url("luma.css");
+
+@-moz-document url-prefix("about:newtab"), url-prefix("about:home"), url-prefix("about:privatebrowsing"), url-prefix("about:preferences"), url-prefix("about:addons"), url-prefix("about:config"), url-prefix("about:support"), url-prefix("about:about"), url-prefix("about:processes"), url-prefix("about:profiles"), url-prefix("about:neterror"), url-prefix("about:certerror"), url-prefix("about:sessionrestore"), url-prefix("about:logins"), url-prefix("about:firefoxview"), url-prefix("about:protections") {
+  :root {
+    color-scheme: dark !important;
+    accent-color: var(--luma-accent) !important;
+    --in-content-page-background: var(--luma-sheet) !important;
+    --in-content-page-color: var(--luma-text) !important;
+    --in-content-text-color: var(--luma-text) !important;
+    --in-content-box-background: var(--luma-plate) !important;
+    --in-content-box-info-background: var(--luma-plate) !important;
+    --in-content-box-border-color: var(--luma-edge) !important;
+    --in-content-border-color: var(--luma-line) !important;
+    --in-content-item-hover: var(--luma-hover) !important;
+    --in-content-item-hover-text: var(--luma-text) !important;
+    --in-content-table-background: var(--luma-plate) !important;
+    --in-content-table-header-background: var(--luma-hover) !important;
+    --in-content-table-header-color: var(--luma-text) !important;
+    --in-content-table-border-color: var(--luma-line) !important;
+    --newtab-background-color: var(--luma-sheet) !important;
+    --newtab-background-color-secondary: var(--luma-plate) !important;
+    --newtab-background-card: var(--luma-plate) !important;
+    --newtab-text-primary-color: var(--luma-text) !important;
+    --newtab-text-secondary-color: var(--luma-dim) !important;
+    --newtab-border-color: var(--luma-edge) !important;
+    --newtab-primary-action-background: var(--luma-accent) !important;
+    --newtab-primary-element-text-color: var(--luma-ink) !important;
+    --newtab-wordmark-color: var(--luma-text) !important;
+    font-family: var(--luma-font) !important;
+  }
+  :root, body { background-color: var(--luma-sheet) !important; color: var(--luma-text) !important; }
+  /* the search field of the new tab and private window pages */
+  .search-handoff-button, .search-wrapper input {
+    background-color: var(--luma-plate) !important;
+    color: var(--luma-text) !important;
+    border: 1px solid var(--luma-edge) !important;
+    border-radius: 999px !important;
+  }
+  .fake-textbox { color: var(--luma-dim) !important; opacity: 1 !important; }
+}
