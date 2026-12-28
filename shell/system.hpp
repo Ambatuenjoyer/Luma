@@ -267,7 +267,7 @@ class Media {
     com_ptr<IWICBitmapDecoder> file;
     com_ptr<IWICBitmapFrameDecode> frame;
     com_ptr<IWICBitmapClipper> square;
-    com_ptr<IWICBitmapScaler> small;
+    com_ptr<IWICBitmapScaler> scaled;
     com_ptr<IWICFormatConverter> flat;
     com_ptr<IWICBitmap> out;
     UINT w = 0, h = 0;
@@ -280,10 +280,10 @@ class Media {
     WICRect middle{int(w - side) / 2, int(h - side) / 2, side, side};
     check_hresult(wic->CreateBitmapClipper(square.put()));
     check_hresult(square->Initialize(frame.get(), &middle));
-    check_hresult(wic->CreateBitmapScaler(small.put()));
-    check_hresult(small->Initialize(square.get(), 96, 96, WICBitmapInterpolationModeFant));
+    check_hresult(wic->CreateBitmapScaler(scaled.put()));
+    check_hresult(scaled->Initialize(square.get(), 96, 96, WICBitmapInterpolationModeFant));
     check_hresult(wic->CreateFormatConverter(flat.put()));
-    check_hresult(flat->Initialize(small.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
+    check_hresult(flat->Initialize(scaled.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
     check_hresult(wic->CreateBitmapFromSource(flat.get(), WICBitmapCacheOnLoad, out.put())); // Decodes here, while the bytes are still there.
     return out;
   }
