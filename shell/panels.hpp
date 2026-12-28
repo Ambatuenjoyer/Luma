@@ -227,23 +227,23 @@ class Games {
     auto all = JsonObject::Parse(winrt::to_hstring(text));
     auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
     auto now = std::time(nullptr);
-    // Nexus sends null for what it does not have, such as a picture.
-    auto text = [](JsonObject const& o, wchar_t const* key) { auto v = o.TryLookup(key); return v && v.ValueType() == JsonValueType::String ? v.GetString() : winrt::hstring(); };
+    // Whatever is missing in one game must not cost the whole list.
+    auto word = [](JsonObject const& o, wchar_t const* key) { auto v = o.TryLookup(key); return v && v.ValueType() == JsonValueType::String ? v.GetString() : winrt::hstring(); };
     for (auto v : all.GetNamedArray(L"games", {})) {
       auto o = v.GetObject();
       auto t = o.TryLookup(L"last");
       auto last = t && t.ValueType() == JsonValueType::Number ? (long long)(t.GetNumber()) : 0;
-      PluginItem i{std::wstring(text(o, L"name")), last > 0 ? ago(now - last) + (now - last < 60 ? L"" : L" ago") : L"Not played", L"", std::wstring(text(o, L"key"))};
+      PluginItem i{std::wstring(word(o, L"name")), last > 0 ? ago(now - last) + (now - last < 60 ? L"" : L" ago") : L"Not played", L"", std::wstring(word(o, L"key"))};
       if (i.title.empty() || i.args.empty()) continue;
-      i.icon = picture(wic.get(), text(o, L"icon"));
+      i.icon = picture(wic.get(), word(o, L"icon"));
       if (!i.icon) i.symbol = sign();
       r.items.push_back(std::move(i));
     }
     r.total = int(all.GetNamedNumber(L"total", 0));
     if (all.HasKey(L"playing") && all.GetNamedValue(L"playing").ValueType() == JsonValueType::Object) {
       auto o = all.GetNamedObject(L"playing");
-      r.now = {std::wstring(text(o, L"name")), int(o.GetNamedNumber(L"seconds", 0)), o.GetNamedBoolean(L"recording", false)};
-      r.now.cover = picture(wic.get(), text(o, L"cover"));
+      r.now = {std::wstring(word(o, L"name")), int(o.GetNamedNumber(L"seconds", 0)), o.GetNamedBoolean(L"recording", false)};
+      r.now.cover = picture(wic.get(), word(o, L"cover"));
     }
   }
  private:
