@@ -28,7 +28,7 @@ $me=$me.Name
 # Luma starts for whoever installs it. With the password of another account that would be the wrong person.
 if($ProgramFiles){
  $desk=Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$((Get-Process -Id $PID).SessionId)"|Select-Object -First 1
- if($desk){$o=Invoke-CimMethod $desk GetOwner;if($o.User -and "$($o.Domain)\$($o.User)" -ne $me){throw "Luma needs an administrator account. You are signed in as $($o.User), but this runs as $me."}}
+ if($desk){$o=Invoke-CimMethod -InputObject $desk -MethodName GetOwner;if($o.User -and "$($o.Domain)\$($o.User)" -ne $me){throw "Luma needs an administrator account. You are signed in as $($o.User), but this runs as $me."}}
 }
 $startup=[Environment]::GetFolderPath('Startup')
 # The right-click menu and the wallpaper are programs of their own, so a fault in one leaves the others alone.
