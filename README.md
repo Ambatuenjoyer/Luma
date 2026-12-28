@@ -36,21 +36,19 @@ The pictures are drawn by Luma's own code with sample data and put on a plain ba
 
 ## Install
 
-There is no ready-made download yet, so you build it yourself. You need Windows 11 and [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) with the C++ workload. In PowerShell, in this folder:
+You need Windows 11.
 
-```powershell
-shell\build.cmd
-menu\build.cmd
-powershell -ExecutionPolicy Bypass -File install\install.ps1
-```
+1. Download `Luma.zip` from the [newest release](https://github.com/Ambatuenjoyer/Luma/releases/latest) and extract it.
+2. Double-click `Install Luma.cmd`. Windows may warn about it, because Luma is not signed.
 
 Luma then starts the moment you sign in and keeps the Windows taskbar hidden until you close or remove Luma. It needs no administrator rights.
+
+**Updates come by themselves.** Luma looks for a new version every half hour and installs it once you have been away from mouse and keyboard for three minutes and nothing is in fullscreen. If the new version does not run, the one before comes back. To update right away, search for "Update Luma". `install\install.ps1 -NoUpdates` turns this off. The key helper below, Light Control and its lights are not updated this way.
 
 Windows hides keys from ordinary programs while a program run as administrator, such as Task Manager, is in front, so there the Windows key still opens the old Start for a moment. An optional small helper prevents that. It runs with administrator rights, only acts on the Windows key, Luma's shortcuts with it and Ctrl+Esc, and keeps nothing:
 
 ```powershell
-keys\build.cmd
-install\keys.ps1
+powershell -ExecutionPolicy Bypass -File install\keys.ps1
 ```
 
 `install\keys.ps1 -Remove` takes it away again.
@@ -60,6 +58,18 @@ To remove it and get the Windows taskbar back:
 ```powershell
 powershell -ExecutionPolicy Bypass -File install\install.ps1 -Remove
 ```
+
+### Build it yourself
+
+You need [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) with the C++ workload. In PowerShell, in this folder:
+
+```powershell
+shell\build.cmd
+menu\build.cmd
+powershell -ExecutionPolicy Bypass -File install\install.ps1
+```
+
+The key helper needs `keys\build.cmd` first. A copy you built yourself does not update itself, so your changes stay.
 
 Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app and the wallpaper part is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

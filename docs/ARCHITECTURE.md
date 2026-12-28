@@ -57,6 +57,14 @@ The colours are in `themes/graphite.json`. The installer copies it next to the s
 
 `install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma wallpaper") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
 
+## Updates
+
+`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma.zip` and `version.json` (build number, branch, SHA-256 of the zip) as a release: `build-N` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
+
+The task "Luma update" runs `install/update.ps1` every half hour, outside the shell, so a broken shell can still be replaced. It compares build numbers, checks the hash and waits for a quiet moment. Then it runs the new version's own `install.ps1 -Update`, which keeps the old files in `Luma.old`. `--exit --updating` closes the shell with exit code 7: the Windows taskbar stays hidden and the guard does not step in. If the same shell process is not up and answering 20 seconds later, `install.ps1 -Back` returns the old files and that build is skipped. The log is `%LOCALAPPDATA%\Luma\update\log.txt`.
+
+The builds are not signed. The hash catches a damaged download, not someone with write access to the repository: whatever is merged to `main` runs on every installed copy. The key helper is left out, because replacing it needs administrator rights, and so is Light Control.
+
 ## Look
 
 Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. With a graphics card Windows blurs it and rounds it at its own fixed radius of 8; without one Luma draws a plain sheet with the same radius. Corners follow Windows 11: the theme's `radius` (8) for everything that floats, half of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
@@ -121,6 +129,8 @@ Home Assistant would belong behind the same protocol.
     keys\build.cmd                           build the key helper
     install\keys.ps1                         install the key helper; -Remove
     install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -Wallpaper, -NoWallpaper, -Remove
+    install\package.ps1 -Build N             pack the built parts as GitHub does
+    tests\update.ps1                         install, update and roll back; only on the build machine
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s
     tests\live_admin_keys.ps1                elevated: the same in front of Task Manager, 20 s
     tests\live_menu.ps1                      right-click desktop and files, 15 s

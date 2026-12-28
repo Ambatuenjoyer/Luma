@@ -365,17 +365,21 @@ class NativeTaskbar {
   static void spawn_guard(int again, std::wstring const& arguments) {
     start(L"--guard " + std::to_wstring(GetCurrentProcessId()) + L" --again " + std::to_wstring(again) + L" " + arguments);
   }
+  static constexpr DWORD Updating = 7; // Luma's exit code when the updater closed it: the taskbar stays hidden and the updater starts Luma again.
   static int guard(DWORD pid, wchar_t const* hub, int again, std::wstring const& arguments) {
     auto began = GetTickCount64();
-    if (HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid)) {
+    DWORD code = 0;
+    if (HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
       for (int silent = 0; WaitForSingleObject(p, 5000) == WAIT_TIMEOUT;) {
         HWND w = FindWindowW(hub, nullptr);
         DWORD_PTR r;
         silent = w && !SendMessageTimeoutW(w, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 3000, &r) ? silent + 1 : 0;
         if (silent >= 3) TerminateProcess(p, 9);
       }
+      GetExitCodeProcess(p, &code);
       CloseHandle(p);
     }
+    if (code == Updating) return 0;
     DWORD state;
     if (!saved(state)) return 0; // A normal exit, which already brought the taskbar back.
     if (GetSystemMetrics(SM_SHUTTINGDOWN)) return 0; // Signing out: it stays hidden for the next time.

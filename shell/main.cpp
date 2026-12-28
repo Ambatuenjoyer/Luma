@@ -3,8 +3,9 @@
 //   luma-shell --dock       hide the Windows taskbar and use Luma's own dock instead
 //   luma-shell --again N    set by the guard: started again after a crash, for the Nth time in a row
 //   luma-shell --restore-taskbar  bring the Windows taskbar back by hand
-//   luma-shell --exit       close a running instance and release its screen space
+//   luma-shell --exit [--updating]  close a running instance and release its screen space; the updater keeps the Windows taskbar hidden
 //   luma-shell --open [lights|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
+//   luma-shell --told [updated|current|failed]  used by the updater: show how it went
 //   luma-shell --keep-windows-key  leave the Windows key to Windows
 //   luma-shell --lights NAME  use another local pipe for lighting, for tests
 //   luma-shell --preview D  render PNGs to folder D without opening a window
@@ -317,7 +318,7 @@ struct Bar {
 class Shell {
  public:
   HINSTANCE inst;
-  bool smoke, takeover;
+  bool smoke, takeover, updating = false;
   Theme theme;
   Model model;
   Graphics graphics;
@@ -450,7 +451,7 @@ class Shell {
     if (flyout) DestroyWindow(flyout);
     bars.clear();
     dock.reset();
-    if (takeover) NativeTaskbar::restore();
+    if (takeover && !updating) NativeTaskbar::restore();
     if (foreground) UnhookWinEvent(foreground);
     if (naming) UnhookWinEvent(naming);
     if (hub) DestroyWindow(hub);
@@ -817,6 +818,18 @@ class Shell {
     ShowWindow(popup, SW_SHOWNOACTIVATE);
     if (!smoke) MessageBeep(MB_ICONINFORMATION);
     SetTimer(hub, TimerPopup, 10000, nullptr);
+  }
+  // Asked for by hand. The updater is a task of its own (install/update.ps1), because it replaces this program.
+  void update() {
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::error_code e;
+    if (!std::filesystem::exists(std::filesystem::path(exe).parent_path().parent_path() / L"update.ps1", e)) { notice(L"Updates are off", L"This copy does not update itself"); return; }
+    std::filesystem::create_directories(folder + L"\\update", e);
+    HANDLE f = CreateFileW((folder + L"\\update\\now").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); // Read by the updater: do not wait for a quiet moment.
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    ShellExecuteW(nullptr, L"open", L"schtasks.exe", L"/run /tn \"Luma update\"", nullptr, SW_HIDE);
+    notice(L"Looking for updates", L"Luma restarts if there is one");
   }
   void ask(std::wstring request) {
     if (asking) { if (requests.size() < 32) requests.push_back(std::move(request)); return; }
@@ -1349,13 +1362,16 @@ class Shell {
         }
         return 0;
       case WM_OPEN:
+        if (wp == 20) { s.notice(L"Luma was updated", L"You have the newest version"); return 0; }
+        if (wp == 21) { s.notice(L"Luma is up to date", L"You have the newest version"); return 0; }
+        if (wp == 22) { s.notice(L"Luma was not updated", L"The version you have stays"); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
           s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : Page::Overview);
           break;
         }
         return 0;
-      case WM_CLOSE: PostQuitMessage(0); return 0;
+      case WM_CLOSE: s.updating = wp == NativeTaskbar::Updating; PostQuitMessage(int(wp)); return 0;
       case WM_ENDSESSION: if (wp) { s.tray.reset(); s.bars.clear(); s.dock.reset(); } return 0; // The Windows taskbar stays hidden for the next sign-in.
     }
     return DefWindowProcW(w, m, wp, lp);
@@ -1518,6 +1534,7 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
+  if (f.target == UpdateLuma) { shell.update(); return; }
   if (folder && f.file) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + f.target + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
   else ShellExecuteW(nullptr, L"open", f.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -2011,7 +2028,12 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     return i == args.end() || i + 1 == args.end() ? L"" : *(i + 1);
   };
   if (has(L"--exit")) {
-    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_CLOSE, 0, 0);
+    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_CLOSE, has(L"--updating") ? NativeTaskbar::Updating : 0, 0);
+    return 0;
+  }
+  if (has(L"--told")) {
+    auto how = after(L"--told");
+    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_OPEN, how == L"updated" ? 20 : how == L"current" ? 21 : 22, 0);
     return 0;
   }
   int again = _wtoi(after(L"--again").c_str());
@@ -2094,7 +2116,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
       fclose(f);
     }
   }
-  return 0;
+  return int(m.wParam);
 }
 // With --log, a crash leaves its position as offsets into this exe (look them up in luma-shell.map).
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
