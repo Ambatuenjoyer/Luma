@@ -1412,7 +1412,7 @@ class Shell {
           if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
           if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
           // A game that starts or ends shows within half a minute, or within ten seconds while its menu is open.
-          if (bool open = s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model); s.ticks % (open ? 5 : 15) == 0) s.ask_games(open ? L"list" : L"now");
+          if (bool open = s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model); s.ticks % (!open ? 15 : s.games()->items.empty() ? 1 : 5) == 0) s.ask_games(open ? L"list" : L"now"); // Empty: Nexus may still be looking for games.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
           if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(Lights::make(L"list"));
           auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
