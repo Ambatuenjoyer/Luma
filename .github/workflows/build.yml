@@ -23,15 +23,16 @@ jobs:
           call menu\build.cmd || exit /b 1
           call wallpaper\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
-      - name: Games menu
-        shell: powershell
-        run: tests\games.ps1
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
       - name: LibreWolf's look, on and off
         shell: powershell
         run: tests\librewolf.ps1
+      # Moves the mouse, and the updater waits three minutes after that: so it comes after the update test.
+      - name: Games menu
+        shell: powershell
+        run: tests\games.ps1
       - name: Pack
         shell: powershell
         run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }} -Setup
