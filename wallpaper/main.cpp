@@ -27,6 +27,7 @@
 #include <vector>
 #include "picture_ps.h"
 #include "layers_ps.h"
+#include "scene_ps.h"
 #include "picture_vs.h"
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -42,7 +43,7 @@ constexpr const wchar_t* Phases[] = {L"night", L"dawn", L"day", L"dusk"};
 
 struct Gpu {
   ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<IWICImagingFactory> wic;
-  ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps, stack; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11SamplerState> smp;
+  ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps, stack, real; ComPtr<ID3D11Buffer> cb; ComPtr<ID3D11SamplerState> smp;
   Gpu() {
     D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0; HRESULT r = E_FAIL;
     for (auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) { r = D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, &want, 1, D3D11_SDK_VERSION, &dev, nullptr, &ctx); if (SUCCEEDED(r)) break; }
@@ -51,6 +52,7 @@ struct Gpu {
     ok(dev->CreateVertexShader(picture_vs, sizeof picture_vs, nullptr, &vs), "vertex shader");
     ok(dev->CreatePixelShader(picture_ps, sizeof picture_ps, nullptr, &ps), "picture shader");
     ok(dev->CreatePixelShader(layers_ps, sizeof layers_ps, nullptr, &stack), "layer shader");
+    ok(dev->CreatePixelShader(scene_ps, sizeof scene_ps, nullptr, &real), "scene shader");
     D3D11_BUFFER_DESC b{128, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0}; ok(dev->CreateBuffer(&b, nullptr, &cb), "constants");
     D3D11_SAMPLER_DESC s{}; s.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT; s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; s.MaxLOD = D3D11_FLOAT32_MAX; ok(dev->CreateSamplerState(&s, &smp), "sampler");
   }
@@ -163,7 +165,7 @@ static When at(float hour) {
 static When now() { SYSTEMTIME t; GetLocalTime(&t); return at(t.wHour + t.wMinute / 60.f); }
 
 struct Picture { // one shape, loaded for one monitor
-  Shape shape; std::map<int, ComPtr<ID3D11ShaderResourceView>> color, sky; float skyPart = 0; ComPtr<ID3D11ShaderResourceView> depth, front, layer[3]; SIZE layerSize[3]{}; bool phased = false;
+  Shape shape; std::map<int, ComPtr<ID3D11ShaderResourceView>> color, sky; float skyPart = 0; ComPtr<ID3D11ShaderResourceView> depth, front, layer[3], under[2], underDepth[2]; SIZE layerSize[3]{}; bool phased = false;
   void open(Gpu& g, Shape const& s) {
     shape = s;
     if (!s.layer[0].empty()) { // every layer as wide as the desktop with room to move; the sky also as high
@@ -172,6 +174,11 @@ struct Picture { // one shape, loaded for one monitor
         SIZE z = i ? SIZE{s.size.cx, std::max(1L, std::lround((float)s.size.cx * h / w))} : s.size; if (z.cy > 16384) throw std::runtime_error("a layer is too tall"); layer[i] = g.load(s.layer[i], 4, &layerSize[i], z, i > 0);
         say("  layer %ls: %u x %u, shown at %ld x %ld", s.layer[i].filename().c_str(), w, h, z.cx, z.cy);
       }
+      return;
+    }
+    if (!s.photo.empty() && fs::exists(s.dir / L"color-0.png")) { // a rendered scene with real distances and what lies behind things
+      color[0] = g.load(s.dir / L"color-0.png"); depth = g.load(s.dir / L"depth.png", 1);
+      for (int i = 0; i < 2; i++) { auto n = std::to_wstring(i + 1) + L".png"; under[i] = g.load(s.dir / (L"color-" + n)); underDepth[i] = g.load(s.dir / (L"depth-" + n), 1); }
       return;
     }
     if (!s.photo.empty()) {
@@ -201,12 +208,12 @@ struct Picture { // one shape, loaded for one monitor
     float iw = (float)shape.size.cx, ih = (float)shape.size.cy, edge = Room; if (!whole.cx) { whole = {w, h}; part = {0, 0, w, h}; }
     float k = std::min((iw - 2 * edge) / whole.cx, (ih - 2 * edge) / whole.cy); // picture pixels per screen pixel, cropped to fill
     c.scale[0] = k / iw; c.scale[1] = k / ih; c.corner[0] = .5f + (part.left - whole.cx / 2.f) * k / iw; c.corner[1] = .5f + (part.top - whole.cy / 2.f) * k / ih;
-    float move = std::min(1.f, k); c.shift[0] = x * Amount * move / iw; c.shift[1] = y * Amount * move / ih; c.focus = Focus; c.blend = when.t; c.has = front ? 1.f : 0.f; c.sky = sky.count(when.a) && sky.count(when.b) ? skyPart : 0;
+    float move = std::min(1.f, k); c.shift[0] = x * Amount * move / iw; c.shift[1] = y * Amount * move / ih; c.focus = under[0] ? 0.f : Focus; /* in a real scene the sky stands still */ c.blend = when.t; c.has = front ? 1.f : 0.f; c.sky = sky.count(when.a) && sky.count(when.b) ? skyPart : 0;
     auto tint = [&](const wchar_t* n, float* o) { auto a = f.tints[std::wstring(n) + L"." + Phases[when.a]], b = f.tints[std::wstring(n) + L"." + Phases[when.b]]; o[0] = std::lerp(a.r, b.r, when.t); o[1] = std::lerp(a.g, b.g, when.t); o[2] = std::lerp(a.b, b.b, when.t); };
     tint(L"near", c.nearer); tint(L"middle", c.middle);
     auto& q = g.ctx; q->UpdateSubresource(g.cb.Get(), 0, nullptr, &c, 0, 0); D3D11_VIEWPORT v{0, 0, (float)w, (float)h, 0, 1}; q->RSSetViewports(1, &v);
-    q->OMSetRenderTargets(1, &to, nullptr); q->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); q->VSSetShader(g.vs.Get(), nullptr, 0); q->PSSetShader(g.ps.Get(), nullptr, 0);
-    q->PSSetConstantBuffers(0, 1, g.cb.GetAddressOf()); q->PSSetSamplers(0, 1, g.smp.GetAddressOf()); ID3D11ShaderResourceView* t[] = {color[when.a].Get(), color[when.b].Get(), depth.Get(), front.Get(), c.sky > 0 ? sky[when.a].Get() : nullptr, c.sky > 0 ? sky[when.b].Get() : nullptr}; q->PSSetShaderResources(0, 6, t); q->Draw(3, 0);
+    q->OMSetRenderTargets(1, &to, nullptr); q->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); q->VSSetShader(g.vs.Get(), nullptr, 0); q->PSSetShader(under[0] ? g.real.Get() : g.ps.Get(), nullptr, 0);
+    q->PSSetConstantBuffers(0, 1, g.cb.GetAddressOf()); q->PSSetSamplers(0, 1, g.smp.GetAddressOf()); ID3D11ShaderResourceView* t[] = {color[when.a].Get(), color[when.b].Get(), depth.Get(), front.Get(), c.sky > 0 ? sky[when.a].Get() : nullptr, c.sky > 0 ? sky[when.b].Get() : nullptr}; if (under[0]) { ID3D11ShaderResourceView* u[] = {color[0].Get(), under[0].Get(), under[1].Get(), depth.Get(), underDepth[0].Get(), underDepth[1].Get()}; std::copy(u, u + 6, t); } q->PSSetShaderResources(0, 6, t); q->Draw(3, 0);
   }
 };
 
@@ -263,7 +270,7 @@ struct Screen {
   // A monitor that shows only the far part of a picture across all monitors gets a lower part of it, so that something
   // near stands along its bottom edge. Without that nothing passes in front of anything. The seam between monitors is the price.
   void lower(Gpu& g) {
-    int high = part.bottom - part.top, room = whole.cy - part.bottom; auto file = pic->shape.dir / L"depth.png"; if (room <= 0 || !fs::exists(file)) return;
+    int high = part.bottom - part.top, room = whole.cy - part.bottom; if (pic->under[0]) return; auto file = pic->shape.dir / L"depth.png"; if (room <= 0 || !fs::exists(file)) return;
     constexpr int N = 256; auto d = g.shrunk(file, N, N); int x0 = std::clamp((int)(part.left * N / whole.cx), 0, N - 1), x1 = std::clamp((int)(part.right * N / whole.cx), x0 + 1, N), move = 0;
     auto near_at = [&](int y) { int row = std::clamp(y * N / (int)whole.cy, 0, N - 1); float sum = 0; for (int x = x0; x < x1; x++) sum += d[row * N + x]; return sum / (x1 - x0) / 255; };
     while (move < room && near_at(part.bottom + move - high * 17 / 100) < .6f) move += 8;
@@ -343,14 +350,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
   try {
     Gpu g;
     if (mode == L"--bake") { bake(g, rest[0], rest.size() > 1 ? fs::path(rest[1]) : fs::path(L"wallpaper\\scene.hlsl"), k, samples, only, shape.c_str(), layers); return 0; }
-    Shape stack; bool own_layers = mode == L"--preview" && layered(stack, rest[0]);
-    Album f = mode == L"--windows" || own_layers ? Album() : Album(g, rest[0]);
+    Shape stack; bool own_layers = mode == L"--preview" && layered(stack, rest[0]), scene = mode == L"--preview" && fs::exists(fs::path(rest[0]) / L"color-0.png");
+    Album f = mode == L"--windows" || own_layers || scene ? Album() : Album(g, rest[0]);
     if (mode == L"--preview") {
       if (rest.size() < 2) return 2; fs::create_directories(rest[1]); struct { const wchar_t* n; UINT w, h; } s[] = {{L"span", 6560, 2560}, {L"wide", 5120, 1440}, {L"tall", 1440, 2560}};
       D3D11_QUERY_DESC q1{D3D11_QUERY_TIMESTAMP, 0}, q2{D3D11_QUERY_TIMESTAMP_DISJOINT, 0}; ComPtr<ID3D11Query> a, b, dj; g.dev->CreateQuery(&q1, &a); g.dev->CreateQuery(&q1, &b); g.dev->CreateQuery(&q2, &dj);
       for (auto& e : s) {
         if (own_layers) { f.shapes = {stack}; f.shapes[0].size = {(LONG)(e.w + 2 * Room), (LONG)(e.h + 2 * Room)}; }
-        auto one = own_layers ? &f.shapes[0] : f.span(e.w, e.h); if (e.n[0] == L's' && !one) continue; if (f.shapes.size() == 1 && e.n[0] != L's' && f.shapes[0].dir.filename() == L"span") continue;
+        if (scene) { f.shapes = {{fs::path(rest[0]), {(LONG)(e.w + 2 * Room), (LONG)(e.h + 2 * Room)}, L"scene"}}; if (e.n[0] != L's') break; }
+        auto one = own_layers || scene ? &f.shapes[0] : f.span(e.w, e.h); if (e.n[0] == L's' && !one) continue; if (f.shapes.size() == 1 && e.n[0] != L's' && f.shapes[0].dir.filename() == L"span") continue;
         Picture pic; pic.open(g, one ? *one : f.fit(e.w, e.h)); D3D11_TEXTURE2D_DESC d{e.w, e.h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0}; ComPtr<ID3D11Texture2D> t; ComPtr<ID3D11RenderTargetView> to; ok(g.dev->CreateTexture2D(&d, nullptr, &t), "canvas"); ok(g.dev->CreateRenderTargetView(t.Get(), nullptr, &to), "canvas");
         auto shot = [&](std::wstring name, float x, float y, When w) { pic.draw(g, f, to.Get(), e.w, e.h, x, y, w); auto raw = g.read(t.Get()); std::vector<BYTE> px((size_t)e.w * e.h * 3); for (size_t i = 0; i < (size_t)e.w * e.h; i++) memcpy(&px[i * 3], &raw[i * 4], 3); g.save(fs::path(rest[1]) / (std::wstring(e.n) + L"-" + name + L".jpg"), e.w, e.h, px); };
         for (int p = 0; p < 4; p++) if (only < 0 || only == p) shot(Phases[p], 0, 0, {p, p, 0});
