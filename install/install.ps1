@@ -28,7 +28,7 @@ $me=$me.Name
 # Luma starts for whoever installs it. With the password of another account that would be the wrong person.
 if($ProgramFiles){
  $desk=Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$((Get-Process -Id $PID).SessionId)"|Select-Object -First 1
- if($desk){$o=Invoke-CimMethod $desk GetOwner;if($o.User -and "$($o.Domain)\$($o.User)" -ne $me){throw "Luma needs an administrator account. You are signed in as $($o.User), but this runs as $me."}}
+ if($desk){$o=Invoke-CimMethod -InputObject $desk -MethodName GetOwner;if($o.User -and "$($o.Domain)\$($o.User)" -ne $me){throw "Luma needs an administrator account. You are signed in as $($o.User), but this runs as $me."}}
 }
 $startup=[Environment]::GetFolderPath('Startup')
 # The right-click menu and the wallpaper are programs of their own, so a fault in one leaves the others alone.
@@ -38,6 +38,11 @@ $updates='Luma update';$old="$to.old"
 # What belongs to Luma in $to. In Program Files the key helper and the uninstaller lie beside it.
 $files='shell','menu','wallpaper','state.json','install.ps1','update.ps1','version.json'
 function Copy-Luma($from,$into){New-Item -ItemType Directory -Force $into|Out-Null;foreach($f in $files){if(Test-Path "$from\$f"){Copy-Item "$from\$f" $into -Recurse -Force}}}
+# The version Windows shows under Installed apps, once setup has made the entry.
+function Show-Version{
+ $entry='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Luma_is1'
+ if($ProgramFiles -and (Test-Path $entry) -and (Test-Path "$to\version.json")){Set-ItemProperty $entry DisplayVersion "$((Get-Content "$to\version.json" -Raw|ConvertFrom-Json).build)"}
+}
 function Find-Start($n){Get-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -ErrorAction SilentlyContinue}
 function Remove-Start($n){
  if(Find-Start $n){Unregister-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -Confirm:$false}
@@ -94,7 +99,7 @@ foreach($n in 'menu','wallpaper'){
  if($run){Start-Process $run[0].Path '--exit' -Wait;for($i=0;(Get-Process "luma-$n" -ErrorAction SilentlyContinue) -and $i -lt 20;$i++){Start-Sleep -Milliseconds 200}}
 }
 if($Back){
- if(Test-Path $old){Copy-Luma $old $to}
+ if(Test-Path $old){Copy-Luma $old $to;Show-Version}
  Add-Start shell '--dock'
  Add-Start menu ''
  if($Wallpaper){Add-Start wallpaper '--windows'}
@@ -135,9 +140,7 @@ foreach($f in 'update.ps1','version.json'){if(!$published -and (Test-Path "$to\$
 if($published){
  Copy-Item "$PSScriptRoot\update.ps1" $to -Force
  Copy-Item "$repo\version.json" $to -Force
- # The version Windows shows under Installed apps.
- $entry='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Luma_is1'
- if($ProgramFiles -and (Test-Path $entry)){Set-ItemProperty $entry DisplayVersion "$((Get-Content "$repo\version.json" -Raw|ConvertFrom-Json).build)"}
+ Show-Version
 }
 Get-ChildItem $to -Recurse -File|Unblock-File # Windows marks what came out of a downloaded zip and would hold it back at sign-in.
 Add-Start shell '--dock'
