@@ -1,0 +1,10 @@
+{
+  "name": "LibreWolf",
+  "app": "%ProgramFiles%\\LibreWolf\\librewolf.exe",
+  "items": [
+    { "title": "New window", "open": "%ProgramFiles%\\LibreWolf\\librewolf.exe", "glyph": "E8A7" },
+    { "title": "Private window", "open": "%ProgramFiles%\\LibreWolf\\librewolf.exe", "args": "-private-window", "glyph": "E727" },
+    { "title": "Put on Luma's look", "note": "Shows after a restart", "open": "powershell.exe", "args": "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%PLUGINS%\\librewolf\\theme.ps1\" -Tell", "glyph": "E790" },
+    { "title": "Take Luma's look off", "note": "Close LibreWolf first", "open": "powershell.exe", "args": "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%PLUGINS%\\librewolf\\theme.ps1\" -Remove -Tell", "glyph": "E7A7" }
+  ]
+}

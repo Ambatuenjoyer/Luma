@@ -4,7 +4,7 @@
 #include "system.hpp"
 #include <winrt/Windows.Web.Http.h>
 namespace luma {
-constexpr UINT WM_WEATHER = WM_APP + 9;
+constexpr UINT WM_WEATHER = WM_APP + 10;
 struct Place { std::wstring name; double lat = 0, lon = 0; bool known = false; };
 
 class Forecast {

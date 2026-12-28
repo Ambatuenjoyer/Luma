@@ -9,10 +9,12 @@
 #include <atomic>
 #include <chrono>
 #include <regex>
+#include <wincrypt.h>
+#include <shlwapi.h>
 #include <sstream>
 #include <thread>
 namespace luma {
-constexpr UINT WM_NOTES = WM_APP + 6, WM_DOWNLOADS = WM_APP + 7;
+constexpr UINT WM_NOTES = WM_APP + 6, WM_DOWNLOADS = WM_APP + 7, WM_GAMES = WM_APP + 9;
 
 inline std::wstring known(REFKNOWNFOLDERID id) {
   PWSTR p = nullptr;
@@ -188,6 +190,76 @@ class Agenda {
   }
 };
 
+// Games come from Nexus, the launcher, over a local pipe: one JSON request, one JSON reply. Nexus answers only an installed
+// Luma, and starts only games it found itself, by the key it gave out.
+class Games {
+ public:
+  struct Reply { std::wstring op; bool online = false, refused = false; int total = 0; std::vector<PluginItem> items; Playing now; };
+  static inline std::wstring pipe = L"\\\\.\\pipe\\Nexus.v1";
+  // Nexus notes where it is each time it starts. Empty if it was never started or is gone.
+  static std::wstring program() {
+    wchar_t s[MAX_PATH]{};
+    DWORD n = sizeof s;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Nexus", L"Path", RRF_RT_REG_SZ, nullptr, s, &n)) return L"";
+    std::error_code ec;
+    return s[0] && s[1] == L':' && std::filesystem::exists(s, ec) ? s : L"";
+  }
+  static wchar_t const* sign() { return simple_icons().fonts ? L"\1\xF1D2" : icon::Game; } // device-gamepad-2
+  static void send(HWND w, std::wstring op, std::wstring key = L"") {
+    std::thread([w, op, key] {
+      auto r = new Reply(call(op, key));
+      if (!PostMessageW(w, WM_GAMES, 0, LPARAM(r))) delete r;
+    }).detach();
+  }
+ private:
+  static com_ptr<IWICBitmap> picture(IWICImagingFactory* wic, winrt::hstring const& base64) {
+    DWORD n = 0;
+    if (base64.empty() || !CryptStringToBinaryW(base64.c_str(), base64.size(), CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr)) return nullptr;
+    std::vector<BYTE> bytes(n);
+    if (!CryptStringToBinaryW(base64.c_str(), base64.size(), CRYPT_STRING_BASE64, bytes.data(), &n, nullptr, nullptr)) return nullptr;
+    com_ptr<IStream> stream;
+    stream.attach(SHCreateMemStream(bytes.data(), n));
+    com_ptr<IWICBitmapDecoder> d;
+    if (!stream || FAILED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, d.put()))) return nullptr;
+    return Apps::picture(wic, d.get());
+  }
+  static Reply call(std::wstring const& op, std::wstring const& key) {
+    using namespace winrt::Windows::Data::Json;
+    Reply r;
+    r.op = op;
+    try {
+      JsonObject ask;
+      ask.Insert(L"op", JsonValue::CreateStringValue(op));
+      if (!key.empty()) ask.Insert(L"key", JsonValue::CreateStringValue(key));
+      auto in = winrt::to_string(ask.Stringify());
+      std::string out(1 << 18, 0);
+      DWORD n = 0;
+      if (!CallNamedPipeW(pipe.c_str(), in.data(), DWORD(in.size()), out.data(), DWORD(out.size()), &n, 1000)) return r;
+      out.resize(n);
+      auto all = JsonObject::Parse(winrt::to_hstring(out));
+      if (all.HasKey(L"error")) { r.online = r.refused = true; return r; }
+      auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
+      auto now = std::time(nullptr);
+      for (auto v : all.GetNamedArray(L"games", {})) {
+        auto o = v.GetObject();
+        auto last = (long long)(o.GetNamedNumber(L"last", 0));
+        PluginItem i{std::wstring(o.GetNamedString(L"name")), last > 0 ? ago(now - last) + (now - last < 60 ? L"" : L" ago") : L"Not played", L"", std::wstring(o.GetNamedString(L"key"))};
+        i.icon = picture(wic.get(), o.GetNamedString(L"icon", L""));
+        if (!i.icon) i.symbol = sign();
+        r.items.push_back(std::move(i));
+      }
+      r.total = int(all.GetNamedNumber(L"total", 0));
+      if (all.HasKey(L"playing") && all.GetNamedValue(L"playing").ValueType() == JsonValueType::Object) {
+        auto o = all.GetNamedObject(L"playing");
+        r.now = {std::wstring(o.GetNamedString(L"name")), int(o.GetNamedNumber(L"seconds", 0)), o.GetNamedBoolean(L"recording", false)};
+        if (o.HasKey(L"cover") && o.GetNamedValue(L"cover").ValueType() == JsonValueType::String) r.now.cover = picture(wic.get(), o.GetNamedString(L"cover"));
+      }
+      r.online = true;
+    } catch (...) { r = {op}; }
+    return r;
+  }
+};
+
 // Icons in the bar with their own dropdown, one small JSON file each. See plugins/README.md.
 class Plugins {
   com_ptr<IWICImagingFactory> wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
@@ -208,7 +280,8 @@ class Plugins {
     return s;
   }
  public:
-  std::vector<Plugin> load(std::vector<std::wstring> const& folders) {
+  // own_steam: Steam's own menu instead of the games from Nexus, where both programs are there.
+  std::vector<Plugin> load(std::vector<std::wstring> const& folders, bool own_steam = false) {
     using namespace winrt::Windows::Data::Json;
     std::map<std::wstring, Plugin> found; // By file name, so a person's own file replaces a supplied one.
     std::error_code ec;
@@ -218,24 +291,37 @@ class Plugins {
       found.erase(key);
       try {
         auto o = JsonObject::Parse(winrt::to_hstring(slurp(f.path())));
+        // %PLUGINS% is the folder the file lies in, for a plugin that brings files of its own.
+        auto fill = [&](winrt::hstring const& text) {
+          std::wstring s(text);
+          if (auto at = s.find(L"%PLUGINS%"); at != s.npos) s.replace(at, 9, folder);
+          return expand(s);
+        };
         Plugin p;
         p.name = o.GetNamedString(L"name");
         p.source = o.GetNamedString(L"source", L"");
-        auto app = expand(std::wstring(o.GetNamedString(L"app", L"")));
+        auto app = fill(o.GetNamedString(L"app", L""));
         if (p.source == L"steam") app = steam(L"SteamExe");
+        else if (p.source == L"nexus") app = p.app = Games::program();
         else if (!p.source.empty()) continue;
         bool path = app.find(L':') == 1;
         if (o.GetNamedBoolean(L"only_if_installed", true) && (path ? !std::filesystem::exists(app, ec) : app.empty() && o.HasKey(L"app"))) continue;
-        if (p.source == L"steam" && app.empty()) continue;
+        if (!p.source.empty() && app.empty()) continue;
         p.symbol = glyph(std::wstring(o.GetNamedString(L"glyph", L"")));
+        if (p.source == L"nexus" && p.symbol.empty()) p.symbol = Games::sign();
         if (p.symbol.empty() && !app.empty()) p.icon = Apps::image(wic.get(), path ? app : L"shell:AppsFolder\\" + app);
         if (o.HasKey(L"items")) for (auto v : o.GetNamedArray(L"items")) {
           auto i = v.GetObject();
-          p.items.push_back({std::wstring(i.GetNamedString(L"title")), std::wstring(i.GetNamedString(L"note", L"")), expand(std::wstring(i.GetNamedString(L"open"))),
-            expand(std::wstring(i.GetNamedString(L"args", L""))), nullptr, nullptr, glyph(std::wstring(i.GetNamedString(L"glyph", L"")))});
+          p.items.push_back({std::wstring(i.GetNamedString(L"title")), std::wstring(i.GetNamedString(L"note", L"")), fill(i.GetNamedString(L"open")),
+            fill(i.GetNamedString(L"args", L"")), nullptr, nullptr, glyph(std::wstring(i.GetNamedString(L"glyph", L"")))});
         }
         found[key] = std::move(p);
       } catch (...) {} // A file with a mistake is left out; the others still load.
+    }
+    auto from = [&](wchar_t const* source) { return std::find_if(found.begin(), found.end(), [&](auto& f) { return f.second.source == source; }); };
+    if (auto s = from(L"steam"), n = from(L"nexus"); s != found.end() && n != found.end()) {
+      s->second.other = n->second.other = true;
+      found.erase(own_steam ? n : s);
     }
     std::vector<Plugin> out;
     for (auto& [k, p] : found) if (out.size() < 8) out.push_back(std::move(p));
@@ -285,6 +371,7 @@ class Plugins {
     struct Link { wchar_t const *title, *open, *glyph; };
     for (auto& l : {Link{L"Library", L"steam://open/games", L"\xE8F1"}, {L"Store", L"steam://store", L"\xE719"}, {L"Friends", L"steam://open/friends", L"\xE716"}, {L"Downloads", L"steam://open/downloads", icon::Down}})
       p.items.push_back({l.title, L"", l.open, L"", nullptr, nullptr, l.glyph});
+    if (p.other) p.items.push_back({L"Games from Nexus", L"", L"", L"", nullptr, nullptr, icon::Game});
   }
 };
 }
