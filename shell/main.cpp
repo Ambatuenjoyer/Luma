@@ -684,6 +684,7 @@ class Shell {
     self->redraw();
   }
 
+  int games_ticks = 0;
   std::wstring nexus; // Where Nexus is. It may be installed or removed while Luma runs.
   void load_plugins() {
     nexus = Games::program();
@@ -1405,14 +1406,15 @@ class Shell {
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
           if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
+          // While its menu is open: every ten seconds, at once while Nexus still looks for games.
+          if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
           bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
           if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
           if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
-          // A game that starts or ends shows within half a minute, or within ten seconds while its menu is open.
-          if (bool open = s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model); s.ticks % (!open ? 15 : s.games()->items.empty() ? 1 : 5) == 0) s.ask_games(open ? L"list" : L"now"); // Empty: Nexus may still be looking for games.
+          if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
           if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(Lights::make(L"list"));
           auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
