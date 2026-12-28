@@ -40,6 +40,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Calendar | Own window and entries | Entries live in `%LOCALAPPDATA%\Luma\calendar.json`. No link to Outlook or Google. |
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
 | Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. The LibreWolf one can copy a `userChrome.css` theme into the LibreWolf profile; `luma.css` there repeats the colours of `themes/graphite.json`. |
+| Games menu (`Games` in `panels.hpp`) | Own panel, games from Nexus | Nexus is a separate program. See "Games" below. |
 | `lightcontrol/` | Light Control 1.2 (MIT) plus `LightHub.cs`, `LumaPipe.cs` | Installed on the main PC by `install/light-control.ps1` (elevated, `-Undo` restores the old program). |
 
 ## Shell structure
@@ -52,6 +53,17 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 - `main.cpp`: windows, input, AppBar, animation and lifecycle.
 
 The colours are in `themes/graphite.json`. The installer copies it next to the shell as `state.json`, which is read at startup; `--theme FILE` takes another one.
+
+## Games
+
+The Games menu asks the Nexus launcher over the message-mode pipe `\\.\pipe\Nexus.v1`, off the drawing thread. Nexus answers only the signed-in user and only a program in one of Luma's two install folders, so a copy run from `local\shell` gets no games.
+
+    {"op":"list"}                  the games played last, with small pictures, and the running one
+    {"op":"now"}                   only the running one, asked every half minute for the dot on the bar
+    {"op":"open"}                  bring Nexus to the front
+    {"op":"launch","key":"..."}    start a game by the key from the list
+
+Nexus writes its own path to `HKCU\Software\Nexus` (`Path`), which is how Luma opens it while it is closed. Without it the menu is left out and Steam's own is shown. Which of the two is shown when both are there is one word in `%LOCALAPPDATA%\Luma\games.txt`: `nexus` or `steam`.
 
 ## Start
 

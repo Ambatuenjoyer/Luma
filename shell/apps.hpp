@@ -135,10 +135,14 @@ class Apps {
   // An ordinary picture file in its own colours.
   static com_ptr<IWICBitmap> picture(IWICImagingFactory* wic, std::wstring const& path) {
     com_ptr<IWICBitmapDecoder> d;
+    if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put()))) return nullptr;
+    return picture(wic, d.get());
+  }
+  static com_ptr<IWICBitmap> picture(IWICImagingFactory* wic, IWICBitmapDecoder* d) {
     com_ptr<IWICBitmapFrameDecode> f;
     com_ptr<IWICFormatConverter> c;
     com_ptr<IWICBitmap> out;
-    if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, d.put())) || FAILED(d->GetFrame(0, f.put())) ||
+    if (FAILED(d->GetFrame(0, f.put())) ||
         FAILED(wic->CreateFormatConverter(c.put())) || FAILED(c->Initialize(f.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return nullptr;
     wic->CreateBitmapFromSource(c.get(), WICBitmapCacheOnLoad, out.put());
     return out;

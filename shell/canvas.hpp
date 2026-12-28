@@ -201,11 +201,17 @@ class Canvas {
     check_hresult(f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr, 0, round.put()));
     rt->DrawGeometry(path.get(), paint(rgb, 1), width, round.get());
   }
-  void image(com_ptr<IWICBitmap> const& src, Rect r) {
+  void image(com_ptr<IWICBitmap> const& src, Rect r, float radius = 0) {
     if (images.size() > 64) images.clear();
     auto& i = images[src.get()];
     if (!i.second) { i.first = src; if (FAILED(rt->CreateBitmapFromWicBitmap(src.get(), nullptr, i.second.put()))) return; }
-    rt->DrawBitmap(i.second.get(), r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    if (!radius) return rt->DrawBitmap(i.second.get(), r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    auto size = i.second->GetSize();
+    com_ptr<ID2D1BitmapBrush> b;
+    if (FAILED(rt->CreateBitmapBrush(i.second.get(), b.put()))) return;
+    b->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    b->SetTransform(D2D1::Matrix3x2F::Scale((r.right - r.left) / size.width, (r.bottom - r.top) / size.height) * D2D1::Matrix3x2F::Translation(r.left, r.top));
+    rt->FillRoundedRectangle({r, radius, radius}, b.get());
   }
   void text(std::wstring const& s, Rect r, Align a = Align::Left, float alpha = 1, bool bold = false, float delta = 0) {
     draw(s, r, a, theme.text, alpha, theme.size + delta, bold, false);

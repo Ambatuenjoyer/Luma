@@ -404,13 +404,7 @@ class Shell {
       Notes::request();
     }
     names();
-    wchar_t exe[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    auto home = std::filesystem::path(exe).parent_path();
-    std::vector<std::wstring> from{home / L"plugins", home.parent_path().parent_path() / L"plugins"};
-    if (!smoke) from.push_back(folder + L"\\plugins");
-    model.plugins = plugins.load(from);
-    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
+    load_plugins();
     if (model.shelf.empty()) { model.shelf.push_back(L"tray"); for (int i = 0; i < int(model.plugins.size()); i++) model.shelf.push_back(Painter::key(model, Act::Plugin, i)); }
     build();
     if (!explorer && !smoke) { // Signing in: the bar is on screen before anything else is loaded.
@@ -421,6 +415,7 @@ class Shell {
     if (!smoke) search->finder.refresh();
     media = std::make_unique<luma::Media>(hub);
     model.bluetooth = bluetooth_on();
+    ask_games(L"list");
     SetTimer(hub, TimerTick, 2000, nullptr);
     if (!smoke) {
       // While Luma holds the volume keys Windows does not show its own volume pop-up. Released when Luma exits.
@@ -689,8 +684,52 @@ class Shell {
     self->redraw();
   }
 
+  int games_ticks = 0;
+  std::wstring nexus; // Where Nexus is. It may be installed or removed while Luma runs.
+  void load_plugins() {
+    nexus = Games::program();
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    auto home = std::filesystem::path(exe).parent_path();
+    std::vector<std::wstring> from{home / L"plugins", home.parent_path().parent_path() / L"plugins"};
+    if (!smoke) from.push_back(folder + L"\\plugins");
+    model.plugins = plugins.load(from, !smoke && slurp(folder + L"\\games.txt").starts_with("steam"));
+    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
+  }
+  // Nexus came or went: loads again and returns where the plugin is now. The games and Steam share one place.
+  int fresh_plugins(int plugin = 0) {
+    if (nexus == Games::program()) return plugin;
+    auto key = Painter::key(model, Act::Plugin, plugin);
+    load_plugins();
+    ask_games(L"list");
+    redraw();
+    for (int i = 0; i < int(model.plugins.size()); i++) if (Painter::key(model, Act::Plugin, i) == key) return i;
+    return 0;
+  }
+  Plugin* games() { for (auto& p : model.plugins) if (p.source == L"nexus") return &p; return nullptr; }
+  bool games_asked = false; // One question at a time. Nexus could turn a third one away, which looks as if it were closed.
+  void ask_games(std::wstring const& op, std::wstring const& key = L"") {
+    bool looking = op == L"list" || op == L"now";
+    if (!games() || (looking && games_asked)) return;
+    games_asked |= looking;
+    Games::send(hub, op, key);
+  }
+  // Between the games from Nexus and Steam's own menu. The choice is one word in games.txt.
+  void switch_games(Bar* bar) {
+    if (!smoke) store(folder + L"\\games.txt", games() ? "steam" : "nexus");
+    close_flyout();
+    closed = 0; // Not a second press on the button.
+    load_plugins();
+    for (int i = 0; i < int(model.plugins.size()); i++) if (auto& s = model.plugins[i].source; s == L"nexus" || s == L"steam") {
+      ask_games(L"list");
+      for (auto& b : bars) if (bar ? b.get() == bar : b->primary) { b->paint(); toggle_flyout(*b, Page::Plugin, i); break; }
+      break;
+    }
+  }
+
   // Opens under the button that was pressed. A second press closes it; another button switches over.
   void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0) {
+    if (page == Page::Plugin && !flyout) plugin = fresh_plugins(plugin);
     bool same = model.root == (page == Page::Lights ? Page::Overview : page) && (page != Page::Plugin || model.plugin == plugin);
     if (flyout) { close_flyout(); if (same) return; }
     else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
@@ -712,6 +751,7 @@ class Shell {
     if (page == Page::Tray) read_tray();
     if (page == Page::Downloads) { model.downloaded = false; if (downloads) downloads->read(model); }
     if (page == Page::Plugin && Painter::has_plugin(model) && model.plugins[plugin].source == L"steam") plugins.steam(model.plugins[plugin]);
+    if (page == Page::Plugin) ask_games(L"list");
     model.page = page; model.confirm = Act::None; model.scroll = 0; model.typing = naming_new = false;
     view = {};
     glides.clear();
@@ -919,7 +959,14 @@ class Shell {
       case Act::Tray: drop(Page::Tray); break;
       case Act::TrayItem: if (ok(model.tray)) press_tray(h.arg, false); break;
       case Act::Plugin: if (ok(model.plugins)) drop(Page::Plugin, h.arg); break;
-      case Act::PluginItem: if (Painter::has_plugin(model) && ok(model.plugins[model.plugin].items)) { auto t = model.plugins[model.plugin].items[h.arg]; run(t.open, t.args); } break;
+      case Act::PluginItem: if (Painter::has_plugin(model) && ok(model.plugins[model.plugin].items)) {
+        auto t = model.plugins[model.plugin].items[h.arg];
+        if (Painter::is_games(model)) { AllowSetForegroundWindow(ASFW_ANY); close_flyout(); ask_games(L"launch", t.args); } // Lets the game come to the front.
+        else if (model.plugins[model.plugin].source == L"steam" && t.open.empty()) switch_games(bar);
+        else run(t.open, t.args);
+      } break;
+      case Act::GamesOpen: AllowSetForegroundWindow(ASFW_ANY); close_flyout(); ask_games(L"open"); break;
+      case Act::GamesSwitch: switch_games(bar); break;
       case Act::NoteOpen: if (ok(model.notes)) { auto n = model.notes[h.arg]; Notes::drop(n.id); run(L"shell:AppsFolder\\" + n.aumid); } break;
       case Act::NoteDrop: if (ok(model.notes)) { Notes::drop(model.notes[h.arg].id); model.notes.erase(model.notes.begin() + h.arg); model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); size_flyout(); redraw(); } break;
       case Act::NoteClear: Notes::clear(); model.notes.clear(); model.scroll = 0; size_flyout(); redraw(); break;
@@ -1314,6 +1361,24 @@ class Shell {
         s.redraw();
         return 0;
       }
+      case WM_GAMES: {
+        std::unique_ptr<Games::Reply> r(reinterpret_cast<Games::Reply*>(lp));
+        trace("games %ls online %d refused %d total %d", r->op.c_str(), r->online, r->refused, r->total);
+        if (r->op == L"list" || r->op == L"now") s.games_asked = false;
+        auto g = s.games();
+        if (!g) return 0;
+        if (r->op == L"open") { if (!r->online) ShellExecuteW(nullptr, L"open", g->app.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
+        if (r->op == L"launch") { if (!r->online || r->refused) s.notice(L"The game did not start", r->online ? L"Open Nexus and try again" : L"Nexus is not running"); return 0; }
+        if (r->refused) return 0; // Busy, or still starting: what is shown stays.
+        bool fresh = r->now.name != g->now.name;
+        if (r->op == L"now" && r->online && !g->online) s.ask_games(L"list"); // Nexus was just started.
+        if (r->op == L"list" || !r->online) { g->items = std::move(r->items); g->note = r->online ? std::to_wstring(r->total) + (r->total == 1 ? L" game" : L" games") : L""; }
+        else if (!fresh) r->now.cover = g->now.cover; // Only the list brings pictures.
+        g->online = r->online; g->now = std::move(r->now); g->busy = !g->now.name.empty();
+        if (s.flyout && Painter::is_games(s.model) && s.model.page == Page::Plugin) s.size_flyout();
+        s.redraw();
+        return 0;
+      }
       case WM_TRAY: if (s.carried.empty()) s.read_tray(); return 0;
       case WM_GLIDE: s.glides.frame(); return 0;
       case WM_DISPLAYCHANGE: SetTimer(w, TimerRebuild, 500, nullptr); return 0;
@@ -1349,11 +1414,15 @@ class Shell {
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
           if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
+          // While its menu is open: every ten seconds, at once while Nexus still looks for games.
+          if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
           bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
           if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
+          if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
+          if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
           if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(Lights::make(L"list"));
           auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
@@ -2010,7 +2079,26 @@ void preview(std::wstring const& dir, Theme const& t) {
   panel(L"flyout-notes");
   m.downloads = {{L"setup-sample.exe", L"Downloading, 41 MB so far", L"", true}, {L"photo.png", L"2.1 MB \u00B7 3 h", L"", false, icon::Image}, {L"archive.zip", L"88 MB \u00B7 2 days", L"", false, icon::Zip}};
   m.downloading = true; m.page = Page::Downloads; panel(L"flyout-downloads");
-  m.page = Page::Plugin; if (!m.plugins.empty()) { for (int i = 0; i < int(m.plugins.size()); i++) if (m.plugins[i].source != L"steam") m.plugin = i; panel(L"flyout-plugin"); }
+  m.page = Page::Plugin; if (!m.plugins.empty()) { for (int i = 0; i < int(m.plugins.size()); i++) if (m.plugins[i].source.empty()) m.plugin = i; panel(L"flyout-plugin"); }
+  { // Sample covers: two plain colours each.
+    auto cover = [&](UINT w, UINT h, unsigned top, unsigned bottom) {
+      std::vector<unsigned> px(w * h);
+      for (UINT i = 0; i < w * h; i++) px[i] = 0xFF000000 | mix(top, bottom, float(i / w) / h);
+      com_ptr<IWICBitmap> b;
+      check_hresult(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppPBGRA, w * 4, w * h * 4, reinterpret_cast<BYTE*>(px.data()), b.put()));
+      return b;
+    };
+    Plugin g;
+    g.name = L"Games"; g.source = L"nexus"; g.symbol = Games::sign(); g.note = L"25 games"; g.online = g.other = g.busy = true;
+    g.now = {L"Sample game", 84 * 60, true, cover(96, 136, 0xF2C94C, 0x8C3B2A)};
+    struct Row { wchar_t const *name, *when; unsigned a, b; };
+    for (auto& r : {Row{L"Sample game", L"2 h ago", 0xF2C94C, 0x8C3B2A}, {L"Second game", L"1 day ago", 0x1F6F78, 0x0B2E33}, {L"A game with a rather long name in the list", L"3 days ago", 0xB3261E, 0x3A0A08}, {L"Fourth game", L"5 days ago", 0x5B5F97, 0x23264D}})
+      g.items.push_back({r.name, r.when, L"", L"", nullptr, cover(64, 64, r.a, r.b)});
+    g.items.push_back({L"Without a picture", L"Not played", L"", L"", nullptr, nullptr, Games::sign()});
+    m.plugins = {g}; m.plugin = 0; panel(L"flyout-games");
+    m.shelf = {L"tray", L"plugin:Steam"}; save(L"bar-games-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+    m.plugins[0].now = {}; m.plugins[0].items.clear(); m.plugins[0].note.clear(); m.plugins[0].online = m.plugins[0].other = false; panel(L"flyout-games-closed");
+  }
   Query st; st.start = true; st.user = L"You"; st.pick = -1;
   st.pins = some({{L"File Explorer", L"microsoft.windows.explorer"}, {L"Settings", L"immersivecontrolpanel"}, {L"Terminal", L"windowsterminal"}, {L"Firefox", L"firefox"}, {L"Notepad", L"windowsnotepad"}, {L"Calculator", L"calculator"},
     {L"Paint", L"microsoft.paint"}, {L"Photos", L"windows.photos"}, {L"Discord", L"discord"}, {L"Spotify", L"spotify"}, {L"Steam", L"steam"}, {L"Camera", L"windowscamera"}});
