@@ -1736,7 +1736,7 @@ LRESULT CALLBACK Dock::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(w, m, wp, lp);
 }
 
-// Renders through the same Painter as the live windows. Lights here are sample data.
+// Renders through the same Painter as the live windows, with sample data only: nothing of the PC it runs on shows.
 void preview(std::wstring const& dir, Theme const& t) {
   com_ptr<ID2D1Factory1> d2d;
   com_ptr<IDWriteFactory> write;
@@ -1746,9 +1746,16 @@ void preview(std::wstring const& dir, Theme const& t) {
   Model m;
   m.time = L"19:42"; m.date = L"Sun 27 Dec"; m.network = L"Ethernet"; m.net = Net::Wired;
   m.desktops = 4; m.current = 1; m.audio = true; m.bluetooth = 1; m.volume = .66f; m.cpu = .12f; m.memory = .47f; m.disk = .6f;
-  Apps apps;
-  apps.pinned(m.apps);
-  apps.refresh(m.apps);
+  auto line = [](std::wstring const& part) -> wchar_t const* { for (auto& i : AppIcons) if (part == i.part) return i.glyph; return AnyApp; };
+  auto some = [&](std::initializer_list<std::pair<wchar_t const*, wchar_t const*>> list) {
+    std::vector<Found> out;
+    for (auto [name, part] : list) out.push_back({name, L"App", L"", line(part)});
+    return out;
+  };
+  for (auto& f : some({{L"File Explorer", L"microsoft.windows.explorer"}, {L"Firefox", L"firefox"}, {L"Terminal", L"windowsterminal"}, {L"Spotify", L"spotify"}, {L"Steam", L"steam"}})) {
+    App a; a.name = f.name; a.glyph = f.glyph; a.pinned = true; m.apps.push_back(a);
+  }
+  m.apps[1].active = true; m.apps[1].windows = {nullptr}; m.apps[2].windows = {nullptr, nullptr}; m.apps[3].windows = {nullptr};
   auto save = [&](wchar_t const* name, float w, float h, float scale, auto paint) {
     com_ptr<IWICBitmap> bmp;
     check_hresult(wic->CreateBitmap(UINT(w * scale), UINT(h * scale), GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bmp.put()));
@@ -1779,6 +1786,8 @@ void preview(std::wstring const& dir, Theme const& t) {
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
   Plugins plugins;
   m.plugins = plugins.load({std::filesystem::path(exe).parent_path().parent_path().parent_path() / L"plugins"});
+  m.shelf = {L"tray"};
+  for (int i = 0; i < int(m.plugins.size()); i++) m.shelf.push_back(Painter::key(m, Act::Plugin, i));
   save(L"bar-5120", 5120, BarHeight, 1, [&](Painter p) { p.bar(m, 5120, true); });
   save(L"bar-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
   m.desktops = 1; m.current = 0;
@@ -1786,9 +1795,8 @@ void preview(std::wstring const& dir, Theme const& t) {
   m.desktops = 4; m.current = 1;
   save(L"bar-secondary-1440", 1440, BarHeight, 1, [&](Painter p) { p.bar(m, 1440, false); });
   save(L"dock", Painter::dock_width(m, 1800), DockHeight, 2, [&](Painter p) { p.dock(m, 1800); });
-  Finder finder;
-  finder.load();
-  Query q{L"se", finder.quick(L"se")};
+  Query q{L"pa", some({{L"Paint", L"microsoft.paint"}, {L"Control Panel", L"systemsettings"}})};
+  q.found.push_back({L"Packing list.txt", L"Documents", L"", icon::File, nullptr, true});
   save(L"search", Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); });
   save(L"popup", Painter::PopupWidth, Painter::PopupHeight, 2, [&](Painter p) { p.popup(icon::Vol2, .66f, false); });
   auto panel = [&](wchar_t const* name) { save(name, FlyoutWidth + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };
@@ -1821,12 +1829,14 @@ void preview(std::wstring const& dir, Theme const& t) {
   panel(L"flyout-notes");
   m.downloads = {{L"setup-sample.exe", L"Downloading, 41 MB so far", L"", true}, {L"photo.png", L"2.1 MB \u00B7 3 h", L"", false, icon::Image}, {L"archive.zip", L"88 MB \u00B7 2 days", L"", false, icon::Zip}};
   m.downloading = true; m.page = Page::Downloads; panel(L"flyout-downloads");
-  m.page = Page::Plugin; if (!m.plugins.empty()) { if (m.plugins[0].source == L"steam") plugins.steam(m.plugins[0]); panel(L"flyout-plugin"); }
-  Query st; st.start = true; st.user = L"You"; st.all = finder.every(); st.pins = finder.usual(); st.pick = -1;
-  for (auto& f : st.pins) finder.dress(f);
-  for (int i = 0; i < StartRows && i < int(st.all.size()); i++) finder.dress(st.all[i]);
+  m.page = Page::Plugin; if (!m.plugins.empty()) { for (int i = 0; i < int(m.plugins.size()); i++) if (m.plugins[i].source != L"steam") m.plugin = i; panel(L"flyout-plugin"); }
+  Query st; st.start = true; st.user = L"You"; st.pick = -1;
+  st.pins = some({{L"File Explorer", L"microsoft.windows.explorer"}, {L"Settings", L"immersivecontrolpanel"}, {L"Terminal", L"windowsterminal"}, {L"Firefox", L"firefox"}, {L"Notepad", L"windowsnotepad"}, {L"Calculator", L"calculator"},
+    {L"Paint", L"microsoft.paint"}, {L"Photos", L"windows.photos"}, {L"Discord", L"discord"}, {L"Spotify", L"spotify"}, {L"Steam", L"steam"}, {L"Camera", L"windowscamera"}});
+  st.all = some({{L"Calculator", L"calculator"}, {L"Camera", L"windowscamera"}, {L"Clock", L"windowsalarms"}, {L"Discord", L"discord"}, {L"File Explorer", L"microsoft.windows.explorer"}, {L"Firefox", L"firefox"}, {L"Microsoft Store", L"windowsstore"},
+    {L"Notepad", L"windowsnotepad"}, {L"Paint", L"microsoft.paint"}, {L"Photos", L"windows.photos"}, {L"Settings", L"immersivecontrolpanel"}, {L"Spotify", L"spotify"}, {L"Steam", L"steam"}, {L"Task Manager", L"taskmgr"}, {L"Terminal", L"windowsterminal"}});
   save(L"start", Painter::StartWidth + 2 * Painter::Glass, Painter::StartHeight + 2 * Painter::Glass, 2, [&](Painter p) { p.search(st); });
-  { for (auto& p : st.pins) if (p.icon && m.tray.size() < 8) { TrayIcon t; t.key = p.name; t.image = p.icon; m.tray.push_back(t); }
+  { for (auto part : {L"onedrive", L"securityhealth", L"steelseries", L"nextcloud", L"discord", L"spotify", L"light control", L"tailscale"}) { TrayIcon t; t.key = part; t.glyph = line(part); m.tray.push_back(t); }
     m.page = Page::Tray; save(L"tray", FlyoutWidth + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); }
   save(L"notice", Painter::NoticeWidth, Painter::NoticeHeight, 2, [&](Painter p) { p.notice(L"Dinner", L"19:30"); });
 }

@@ -1,30 +1,68 @@
 # Luma
 
-A desktop shell for Windows 11 in C++20 and Direct2D: a glass top bar, taskbar, Start, search, right-click menu and lighting panel with one dark, high-contrast look. Early and personal: built for and tested on one PC.
+**Luma replaces the Windows 11 taskbar, Start menu and right-click menu with one calm, dark design, and puts your room lighting in the same place.**
 
-- **Top bar** with workspaces, media, system gauges, clock, notifications, calendar, downloads, tray icons and small app plugins
-- **Taskbar** with line icons. Drag to reorder, right-click to pin. It slides away while a window is open
-- **Start and search** on the Windows key and Alt+Space
-- **Right-click menu** for the desktop and files, with the real entries of Windows and installed programs
-- **Lighting** for Govee lights over their local network interface, through the bundled Light Control
-- **Depth for your wallpaper**: the picture set in Windows moves slightly with the pointer, near parts more than far ones, across several monitors
+![A Windows desktop with Luma: top bar, Start, taskbar, quick settings and right-click menu](docs/desktop.png)
 
-Luma changes no Windows files and needs no administrator rights. It hides the Windows taskbar while it runs and brings it back when it closes.
+It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprland look and work, but want to stay on Windows with all their programs and games. Windows itself is not modified: close Luma and the normal taskbar is back.
 
-## Build and install
+> Early and personal: built for and tested on one PC with an ultrawide and a portrait monitor. Expect rough edges.
 
-Needs Windows 11 and Visual Studio Build Tools 2022 with the C++ workload.
+## What you get
 
-    shell\build.cmd
-    menu\build.cmd
-    powershell -ExecutionPolicy Bypass -File install\install.ps1
-    powershell -ExecutionPolicy Bypass -File install\install.ps1 -Remove
+| | |
+|---|---|
+| **Top bar** | Workspaces, what is playing, processor and memory, sound, network, clock. On every monitor |
+| **Taskbar** | Simple line icons. Drag to reorder, right-click to pin or remove. Slides away while a window is open |
+| **Start and search** | On the Windows key and Alt+Space: apps, recent files, power buttons |
+| **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
+| **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
+| **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen |
+| **Wallpaper depth** | Optional: your wallpaper moves slightly with the pointer, near parts more than far ones |
 
-The wallpaper and Light Control are optional; see [ARCHITECTURE.md](ARCHITECTURE.md) for those, for what relies on undocumented Windows behaviour, and for known limits.
+### Calendar, notifications, downloads and tray
 
-## Licences of included parts
+![The calendar, notification, download and tray panels](docs/panels.png)
+
+### Lighting
+
+![The lighting panels: all lights, screen colours, an effect, and a scene being edited](docs/lighting.png)
+
+### Search
+
+![Search results for "pa"](docs/search.png)
+
+The pictures are drawn by Luma's own code with sample data and put on a plain backdrop. On a real desktop the glass shows your wallpaper.
+
+## Install
+
+There is no ready-made download yet, so you build it yourself. You need Windows 11 and [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) with the C++ workload. In PowerShell, in this folder:
+
+```powershell
+shell\build.cmd
+menu\build.cmd
+powershell -ExecutionPolicy Bypass -File install\install.ps1
+```
+
+Luma then starts with Windows. It needs no administrator rights.
+
+To remove it and get the Windows taskbar back:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install\install.ps1 -Remove
+```
+
+Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app and the wallpaper part is described in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Good to know
+
+- Games in exclusive fullscreen cannot be covered by the bar or Start. Borderless ones can.
+- Notification pop-ups are still those of Windows. Luma collects them in its panel.
+- Hiding the taskbar and a few other parts rely on Windows behaviour Microsoft does not document, so a Windows update can break them. [ARCHITECTURE.md](ARCHITECTURE.md) lists them.
+
+## Licences
 
 - `lightcontrol/`: MIT, see its `LICENSE`
 - `assets/`: Tabler Icons, MIT, see `assets/TABLER-LICENSE.txt`
 
-No licence has been chosen for the rest yet.
+No licence has been chosen for the rest yet, so please ask before reusing it.
