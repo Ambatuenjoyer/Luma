@@ -944,7 +944,7 @@ class Shell {
       case Act::PluginItem: if (Painter::has_plugin(model) && ok(model.plugins[model.plugin].items)) {
         auto t = model.plugins[model.plugin].items[h.arg];
         if (Painter::is_games(model)) { AllowSetForegroundWindow(ASFW_ANY); close_flyout(); ask_games(L"launch", t.args); } // Lets the game come to the front.
-        else if (t.open.empty()) switch_games(bar);
+        else if (model.plugins[model.plugin].source == L"steam" && t.open.empty()) switch_games(bar);
         else run(t.open, t.args);
       } break;
       case Act::GamesOpen: AllowSetForegroundWindow(ASFW_ANY); close_flyout(); ask_games(L"open"); break;
