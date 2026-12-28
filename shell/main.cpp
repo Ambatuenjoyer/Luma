@@ -707,7 +707,13 @@ class Shell {
     return 0;
   }
   Plugin* games() { for (auto& p : model.plugins) if (p.source == L"nexus") return &p; return nullptr; }
-  void ask_games(wchar_t const* op, std::wstring const& key = L"") { if (games()) Games::send(hub, op, key); }
+  bool games_asked = false; // One question at a time. Nexus could turn a third one away, which looks as if it were closed.
+  void ask_games(std::wstring const& op, std::wstring const& key = L"") {
+    bool looking = op == L"list" || op == L"now";
+    if (!games() || (looking && games_asked)) return;
+    games_asked |= looking;
+    Games::send(hub, op, key);
+  }
   // Between the games from Nexus and Steam's own menu. The choice is one word in games.txt.
   void switch_games(Bar* bar) {
     if (!smoke) store(folder + L"\\games.txt", games() ? "steam" : "nexus");
@@ -1358,6 +1364,7 @@ class Shell {
       case WM_GAMES: {
         std::unique_ptr<Games::Reply> r(reinterpret_cast<Games::Reply*>(lp));
         trace("games %ls online %d refused %d total %d", r->op.c_str(), r->online, r->refused, r->total);
+        if (r->op == L"list" || r->op == L"now") s.games_asked = false;
         auto g = s.games();
         if (!g) return 0;
         if (r->op == L"open") { if (!r->online) ShellExecuteW(nullptr, L"open", g->app.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
