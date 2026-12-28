@@ -1,4 +1,0 @@
-# V3 DXGI capture (experimental)
-Replaces GDI StretchBlt with D3D11 Desktop Duplication using SharpDX 4.2.0. No automatic GDI fallback. The selected display is matched to its owning adapter by desktop bounds. Unchanged frames reuse the previous grid. Access-lost/device-reset errors attempt to reopen duplication on the next capture. Existing H6047 mapping and colour processing are retained.
-
-Build on Windows with build.cmd (NuGet restore requires internet). Keep the entire bin/Release/net48 output directory, including SharpDX DLLs. Close previous versions before starting. Source has not been compiled or hardware-tested in this environment. Full-resolution GPU-to-CPU staging copy remains; only sparse grid samples are read by managed code. GPU-side downsampling is not implemented. HDR tone mapping and rotated displays are not supported by this backend. SharpDX is an archived library.

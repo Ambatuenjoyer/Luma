@@ -1,3 +1,3 @@
 @echo off
-rem Build the tray app. Output: bin\Release\net48\GoveeDreamView.exe (~19 KB).
+rem Build the tray app. Output: bin\Release\net48\Light Control.exe.
 dotnet build -c Release "%~dp0GoveeDreamView.csproj"

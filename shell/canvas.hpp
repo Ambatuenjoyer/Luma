@@ -33,7 +33,7 @@ struct Theme {
   bool dark() const {
     return ((surface >> 16 & 255) * 299 + (surface >> 8 & 255) * 587 + (surface & 255) * 114) < 128000;
   }
-  // luma-core has already validated state.json. Any problem here keeps the defaults.
+  // The installer writes state.json from a theme. Any problem here keeps the defaults.
   static Theme load(std::wstring const& path) {
     using namespace winrt::Windows::Data::Json;
     Theme t;

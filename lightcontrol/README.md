@@ -51,8 +51,8 @@ Protocol reverse-engineering credit: [LedFx](https://github.com/LedFx/LedFx),
 
 ## Install
 
-Windows 10 or 11, with the built-in .NET Framework 4.x. No admin. Grab
-`GoveeDreamView.exe` from the [latest release](../../releases/latest), or run `build.cmd`.
+Windows 10 or 11, with the built-in .NET Framework 4.x. No admin. Run `build.cmd`, which
+needs the .NET SDK, and start `bin\Release\net48\Light Control.exe`.
 Double-click it and streaming starts on its own, finding the strip on first launch and
 remembering it after.
 
@@ -82,6 +82,8 @@ is off. Everything gets saved to a `config.ini` next to the exe, each key commen
 
 ## Files
 
+The code is in `src/`.
+
 | File | What's in it |
 |------|--------------|
 | `Program.cs` | Tray app: menu, streaming loop, animated icon, lock/sleep/display handling |
@@ -91,13 +93,3 @@ is off. Everything gets saved to a `config.ini` next to the exe, each key commen
 | `ScreenCapture.cs` | GDI StretchBlt capture and per-zone averaging |
 | `Config.cs` | The flat `key=value` config |
 | `Calibration.cs`, `CameraServer.cs` | The phone-camera colour calibration |
-
-## Releases
-
-Push a `v*` tag and GitHub Actions builds the exe and attaches it to a release:
-
-```bash
-git tag v1.0.0 && git push origin v1.0.0
-```
-
-See [V8 spatial sampling](V8.md) for the new H6047 modes.

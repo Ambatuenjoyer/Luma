@@ -1,4 +1,0 @@
-# V5 horizontal active-image detection
-Settings > Active image width: Auto (default), Full width, 21:9, 16:9. Existing config files default to Auto. Copy your old config.ini beside the new executable to preserve device settings.
-Auto uses the existing DXGI grid at 5 Hz, maximum RGB <= 8, 98% dark cells per column, symmetric borders within 1% (minimum one grid cell), 2 seconds to increase crop and 1 second to reduce it. Nearly black frames and ambiguous asymmetric boundaries retain the last crop. All zones are remapped horizontally; vertical coordinates are unchanged. Manual modes assume centered full-height content. Detection resolution is limited to the sampling grid. A dark symmetrical scene or overlays can confuse detection; use manual 21:9 in that case. No extra capture or GDI fallback. The active bounds are logged on change.
-Build with build.cmd. Windows compilation and physical testing have not been performed in this environment.

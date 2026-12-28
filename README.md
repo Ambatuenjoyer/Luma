@@ -61,13 +61,13 @@ To remove it and get the Windows taskbar back:
 powershell -ExecutionPolicy Bypass -File install\install.ps1 -Remove
 ```
 
-Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app and the wallpaper part is described in [ARCHITECTURE.md](ARCHITECTURE.md).
+Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app and the wallpaper part is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Good to know
 
 - Games in exclusive fullscreen cannot be covered by the bar or Start. Borderless ones can.
 - Notification pop-ups are still those of Windows. Luma collects them in its panel.
-- Hiding the taskbar and a few other parts rely on Windows behaviour Microsoft does not document, so a Windows update can break them. [ARCHITECTURE.md](ARCHITECTURE.md) lists them.
+- Hiding the taskbar and a few other parts rely on Windows behaviour Microsoft does not document, so a Windows update can break them. [ARCHITECTURE.md](docs/ARCHITECTURE.md) lists them.
 
 ## Licences
 

@@ -2,12 +2,10 @@
 //   luma-wallpaper.exe --windows         give depth to whatever picture is set in Windows' settings
 //   luma-wallpaper.exe FOLDER            show the wallpaper in FOLDER
 //   luma-wallpaper.exe --exit            stop
-//   luma-wallpaper.exe --bake FOLDER     ray trace Luma's own landscape into FOLDER
 //   luma-wallpaper.exe --preview FOLDER OUT   write sample frames, no windows
 // Options: --log FILE, --time night|dawn|day|dusk (instead of the clock)
 #include <windows.h>
 #include <d3d11.h>
-#include <d3dcompiler.h>
 #include <dwmapi.h>
 #include <dxgi1_4.h>
 #include <shellapi.h>
@@ -217,40 +215,6 @@ struct Picture { // one shape, loaded for one monitor
   }
 };
 
-// ---- making Luma's own landscape ------------------------------------------------------------
-static void bake(Gpu& g, fs::path const& dir, fs::path const& source, float k, int samples, int only, const wchar_t* shape, bool layers) { // layers: redo only the parts besides the pictures
-  ComPtr<ID3DBlob> code, err; HRESULT r = D3DCompileFromFile(source.c_str(), nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
-  if (FAILED(r)) throw std::runtime_error(err ? (char*)err->GetBufferPointer() : "scene.hlsl not found");
-  ComPtr<ID3D11PixelShader> ps; ok(g.dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &ps), "scene shader");
-  D3D11_BLEND_DESC bd{}; auto& rt = bd.RenderTarget[0]; rt = {TRUE, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL}; ComPtr<ID3D11BlendState> add; ok(g.dev->CreateBlendState(&bd, &add), "blend");
-  D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.ScissorEnable = TRUE; ComPtr<ID3D11RasterizerState> clip; ok(g.dev->CreateRasterizerState(&rd, &clip), "raster");
-  D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0}; ComPtr<ID3D11Query> done; ok(g.dev->CreateQuery(&qd, &done), "query");
-  struct Kind { const wchar_t* name; UINT w, h; float across, horizon, turn; } kinds[] = {{L"span", 6656, 2656, 2.626f, .658f, -.284f}, {L"wide", 5216, 1536, 2.02f, .40f, 0}, {L"tall", 1536, 2656, .606f, .36f, 0}}; // screen size plus room to move
-  for (auto& n : kinds) if (!*shape || !wcscmp(shape, n.name)) for (int pass = 0; pass < 8; pass++) {
-    int p = pass % 4; bool air = pass > 3; if (only >= 0 && p != only) continue; if (layers && !air && p != std::max(only, 0)) continue;
-    UINT w = (UINT)(n.w * k), h = (UINT)(n.h * k), full = h; if (air) h = (UINT)(h * (1.02f - n.horizon)); fs::create_directories(dir / n.name);
-    D3D11_TEXTURE2D_DESC d{w, h, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0}; ComPtr<ID3D11Texture2D> t[2]; ComPtr<ID3D11RenderTargetView> v[2]; float zero[4]{};
-    for (int i = 0; i < 2; i++) { ok(g.dev->CreateTexture2D(&d, nullptr, &t[i]), "canvas"); ok(g.dev->CreateRenderTargetView(t[i].Get(), nullptr, &v[i]), "canvas"); g.ctx->ClearRenderTargetView(v[i].Get(), zero); }
-    ID3D11RenderTargetView* both[] = {v[0].Get(), v[1].Get()}; float part[4]; std::fill(part, part + 4, 1.f / samples);
-    for (int s = 0; s < samples; s++) for (UINT y = 0; y < h; y += 192) for (UINT x = 0; x < w; x += 192) { // small tiles keep the desktop responsive
-      struct { float size[2], jitter[2], view[2], horizon, phase, seed, turn, span, pad; } c{{(float)w, (float)full}, {std::fmod(s * .7549f + .5f, 1.f) - .5f, std::fmod(s * .5698f + .5f, 1.f) - .5f}, {n.across, n.across * full / w}, n.horizon, (float)p, 3.7f + p * 5.1f, n.turn, n.name[0] == L's' ? 1.f : 0.f, air ? 1.f : 0.f};
-      auto& q = g.ctx; q->UpdateSubresource(g.cb.Get(), 0, nullptr, std::vector<BYTE>([&] { std::vector<BYTE> b(128); memcpy(b.data(), &c, sizeof c); return b; }()).data(), 0, 0);
-      D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1}; q->RSSetViewports(1, &vp); D3D11_RECT sc{(LONG)x, (LONG)y, (LONG)std::min(x + 192, w), (LONG)std::min(y + 192, h)}; q->RSSetScissorRects(1, &sc); q->RSSetState(clip.Get());
-      q->OMSetBlendState(add.Get(), part, ~0u); q->OMSetRenderTargets(2, both, nullptr); q->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); q->VSSetShader(g.vs.Get(), nullptr, 0); q->PSSetShader(ps.Get(), nullptr, 0); q->PSSetConstantBuffers(0, 1, g.cb.GetAddressOf()); q->Draw(3, 0);
-      q->End(done.Get()); q->Flush(); while (q->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) Sleep(0);
-    }
-    ok(g.dev->GetDeviceRemovedReason(), "drawing the scene");
-    auto put = [&](ID3D11Texture2D* from, fs::path const& file, auto pick) { auto raw = g.read(from); auto f = (float*)raw.data(); std::vector<BYTE> px((size_t)w * h * 3); unsigned r2 = 1; for (size_t i = 0; i < (size_t)w * h; i++) { r2 = r2 * 1664525 + 1013904223; float o[3]; float noise = pick(f + i * 4, o) ? (r2 >> 8) / 16777216.f : .5f; for (int j = 0; j < 3; j++) px[i * 3 + j] = (BYTE)std::clamp(o[j] * 255 + noise, 0.f, 255.f); } g.save(file, w, h, px); };
-    put(t[0].Get(), dir / n.name / (std::wstring(air ? L"sky-" : L"color-") + Phases[p] + L".jpg"), [](float* a, float* o) { o[0] = a[2]; o[1] = a[1]; o[2] = a[0]; return true; });
-    if (!air && p == std::max(only, 0)) {
-      put(t[1].Get(), dir / n.name / L"depth.png", [](float* a, float* o) { o[0] = o[1] = o[2] = a[0]; return false; });
-      put(t[1].Get(), dir / n.name / L"front.png", [](float* a, float* o) { o[0] = 0; o[1] = a[2]; o[2] = a[1]; return false; });
-    }
-    say("baked %ls %ls %ls %ux%u", n.name, air ? L"sky" : L"scene", Phases[p], w, h);
-  }
-  std::ofstream(dir / L"scene.txt") << "near.night=#030509\nmiddle.night=#080d17\nnear.dawn=#0a090c\nmiddle.dawn=#1d191f\nnear.day=#080d0c\nmiddle.day=#17211f\nnear.dusk=#07060b\nmiddle.dusk=#17111d\n";
-}
-
 // ---- live windows ---------------------------------------------------------------------------
 constexpr const wchar_t* Class = L"LumaWallpaper"; constexpr const wchar_t* Control = L"LumaWallpaperControl";
 constexpr UINT Quit = WM_APP + 1; static UINT g_taskbar; static bool g_rebuild = true; static bool g_look = false;
@@ -342,14 +306,13 @@ static int run(Gpu& g, Album& f) {
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
-  int n; LPWSTR* v = CommandLineToArgvW(GetCommandLineW(), &n); std::vector<std::wstring> rest; std::wstring mode, shape; float k = 1; int samples = 12, only = -1; bool layers = false;
-  for (int i = 1; i < n; i++) { std::wstring s = v[i]; if (s == L"--log" && i + 1 < n) g_log = _wfsopen(v[++i], L"w", _SH_DENYNO); else if (s == L"--time" && i + 1 < n) { for (int p = 0; p < 4; p++) if (!wcscmp(v[i + 1], Phases[p])) g_fixed = only = p; i++; } else if (s == L"--scale" && i + 1 < n) k = std::clamp((float)_wtof(v[++i]), .1f, 1.f); else if (s == L"--layers") layers = true; else if (s == L"--shape" && i + 1 < n) shape = v[++i]; else if (s == L"--samples" && i + 1 < n) samples = std::clamp(_wtoi(v[++i]), 1, 64); else if (s.starts_with(L"--")) mode = s; else rest.push_back(s); }
+  int n; LPWSTR* v = CommandLineToArgvW(GetCommandLineW(), &n); std::vector<std::wstring> rest; std::wstring mode; int only = -1;
+  for (int i = 1; i < n; i++) { std::wstring s = v[i]; if (s == L"--log" && i + 1 < n) g_log = _wfsopen(v[++i], L"w", _SH_DENYNO); else if (s == L"--time" && i + 1 < n) { for (int p = 0; p < 4; p++) if (!wcscmp(v[i + 1], Phases[p])) g_fixed = only = p; i++; } else if (s.starts_with(L"--")) mode = s; else rest.push_back(s); }
   if (mode == L"--exit") { HWND h = FindWindowW(Control, nullptr); if (h) PostMessageW(h, Quit, 0, 0); return h ? 0 : 1; }
   if (rest.empty() && mode != L"--windows") return 2;
   ok(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "COM");
   try {
     Gpu g;
-    if (mode == L"--bake") { bake(g, rest[0], rest.size() > 1 ? fs::path(rest[1]) : fs::path(L"wallpaper\\scene.hlsl"), k, samples, only, shape.c_str(), layers); return 0; }
     Shape stack; bool own_layers = mode == L"--preview" && layered(stack, rest[0]), scene = mode == L"--preview" && fs::exists(fs::path(rest[0]) / L"color-0.png");
     Album f = mode == L"--windows" || own_layers || scene ? Album() : Album(g, rest[0]);
     if (mode == L"--preview") {

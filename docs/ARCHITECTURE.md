@@ -1,5 +1,19 @@
 # Luma architecture
 
+## Folders
+
+| Folder | What is in it |
+|---|---|
+| `shell/` | Top bar, taskbar, Start, search and panels |
+| `menu/` | Right-click menu |
+| `keys/` | Optional key helper |
+| `wallpaper/` | Wallpaper with depth |
+| `lightcontrol/` | Light Control, the lighting app: code in `src/` |
+| `plugins/`, `themes/`, `assets/` | Top bar plugins, colours, icon font |
+| `install/` | Install and uninstall scripts |
+| `tests/` | Tests |
+| `docs/` | This file and the README pictures |
+
 State of the project on 2026-12-28. Update this file when a component changes category.
 
 ## What each part really is
@@ -10,16 +24,15 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | `shell/` quick settings | Own window | Separate Direct2D cards. |
 | Glass | **Undocumented** | `SetWindowCompositionAttribute` in `blur()`, because the documented backdrop is only drawn behind active windows. Falls back to the documented one. |
 | Tray icons (`tray.hpp`) | **Undocumented** | A hidden `Shell_TrayWnd` of Luma's own reads what programs send and passes everything on to Explorer. |
-| Windows' own Start | Replaced after it opens | It still answers Ctrl+Esc and the key in front of programs run as administrator. Luma sees it come to the front, closes it and opens its own. |
+| Windows' own Start | Kept closed | `WinKey` answers the key and Ctrl+Esc first. In front of programs run as administrator that needs the helper in `keys/`; without it Luma sees Start come to the front, closes it and opens its own. |
+| Key helper (`keys/`) | Own program, optional, **administrator rights** | Same code as the shell (`shell/winkey.hpp`). Installed by `install/keys.ps1` into Program Files and started by a scheduled task. |
 | Right-click menu (`menu/`) | Own program | Documented low-level mouse hook and shell interfaces. Shift + right-click opens Microsoft's. A click handed back to Windows is noted with its reason in `%LOCALAPPDATA%\Luma\menu.txt`. |
 | Wallpaper (`wallpaper/`) | Own program, **undocumented** place | Its window lies behind the desktop icons, inside Explorer's `Progman`. It reads the picture set in Windows and follows changes; the setting itself stays untouched. The depth of a picture lies in `%LOCALAPPDATA%\Luma\wallpaper`. `wallpaper/photo.py` makes it for mountain photos with a forest in front; without one, lower counts as nearer. |
 | Workspace list and switching | Undocumented | Windows has no public API for this. Reads Explorer's registry state and sends Ctrl+Win+Arrow. Isolated in `Desktops` in `shell/system.hpp`. |
 | Start (`Search` in `main.cpp`) | Own window | Pinned and all apps, recent files, search, session buttons. Pins are in `%LOCALAPPDATA%\Luma\start.txt`; Windows has no public API to read its own Start pins. |
-| Windows key, Win+S, Win+N, Win+A | Own, with `--dock` | Documented low-level keyboard hook (`WinKey` in `panels.hpp`). It compares key codes and stores nothing. While a program run as administrator is in front, Windows does not pass it keys, so Microsoft's Start opens there. `--keep-windows-key` turns it off. |
-| Styled taskbar, Start, notification center, quick settings, classic menus, File Explorer | **Third-party Windhawk mods, lab guest only** | Unmodified GPL-3.0 sources, pinned by commit and SHA-256 in `style/build.ps1`. Luma supplies only their settings, generated from a theme. They need Windhawk running and can break with any Windows update. |
-| `native/visual.hpp` taskbar fork | Superseded in the lab | Two taskbar stylers cannot share Explorer, so the style install turns it off. `vm/test-style.ps1 -Undo` turns it back on. |
-| `--dock` in `shell/` | Own window, opt-in, tested in the VM | **Hides** the Windows taskbar (it belongs to Explorer and cannot be removed) and restores it on exit. The dock takes no screen space: it leaves while a window is open on its monitor and returns when the pointer touches the bottom edge. |
-| `shell/` search | Own window, own app and settings list | Alt+Space or the bar. Files come from the Windows Search index through its documented OLE DB provider, so unindexed files are not found. Win+S and Start still open Microsoft's search. |
+| Windows key, Win+S, Win+N, Win+A | Own, with `--dock` | Documented low-level keyboard hook (`WinKey` in `winkey.hpp`). It compares key codes and stores nothing. While a program run as administrator is in front, Windows does not pass it keys; that is what the key helper is for. `--keep-windows-key` turns it off. |
+| `--dock` in `shell/` | Own window, opt-in | **Hides** the Windows taskbar (it belongs to Explorer and cannot be removed) and restores it on exit. The dock takes no screen space: it leaves while a window is open on its monitor and returns when the pointer touches the bottom edge. |
+| `shell/` search | Own window, own app and settings list | Alt+Space or the bar. Files come from the Windows Search index through its documented OLE DB provider, so unindexed files are not found. Win+S opens it too. |
 | `shell/` volume pop-up | Own window | Luma registers the volume keys while it runs, which also stops the Windows pop-up. |
 | Now playing | Documented Windows media controls | Any player that reports to Windows. Shown in the bar and the panel. |
 | Clipboard and screenshot buttons | Windows UI, triggered | Luma sends Win+V and Win+Shift+S. |
@@ -28,20 +41,17 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
 | Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. |
 | `lightcontrol/` | Light Control 1.2 (MIT) plus `LightHub.cs`, `LumaPipe.cs` | Installed on the main PC by `install/light-control.ps1` (elevated, `-Undo` restores the old program). |
-| `src/` luma-core | Own, independent | Theme validation, rollback and safe mode. |
-| `runtime/`, `src/runtime.rs` | **Parked, incomplete** | Loads `visual.hpp` without Windhawk through `InitializeXamlDiagnosticsEx`. See below. |
-| `Luma.cpp` | Superseded | First GDI+ bar. Replaced by `shell/`, kept for reference. |
-| Host taskbar | StartAllBack | The main PC does not run the stock Windows 11 taskbar, so XAML taskbar styling cannot apply there while it is installed. |
 
 ## Shell structure
 
 - `canvas.hpp`: design system. Theme tokens and every drawing primitive. New surfaces must draw through it.
 - `view.hpp`: layout, drawn purely from a `Model`. No Windows calls, so `--preview` shows what the live windows draw.
 - `system.hpp`: data sources. Audio, network and workspaces are event driven. CPU and memory are sampled every 2 s, and not at all when every bar is behind a fullscreen app.
-- `panels.hpp`: notifications, downloads, calendar entries, plugins and the Windows key.
+- `panels.hpp`: notifications, downloads, calendar entries and plugins.
+- `winkey.hpp`: the Windows key, shared with `keys/`.
 - `main.cpp`: windows, input, AppBar, animation and lifecycle.
 
-Themes come from `local/state.json`, written by `luma-core stage themes/<name>.json`. The shell reads it at startup.
+The colours are in `themes/graphite.json`. The installer copies it next to the shell as `state.json`, which is read at startup; `--theme FILE` takes another one.
 
 ## Look
 
@@ -88,12 +98,6 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 Home Assistant would belong behind the same protocol.
 
-## Parked: replacing Windhawk
-
-Attach, restore and re-attach pass against a stand-in XAML process. The supervisor test `supervisor_recovers_then_enters_safe_mode` **fails**. It has never run against a real Explorer, and its gate refuses any PC other than the lab guest. The Windhawk route remains in use.
-
-Reuse limits: Windhawk's general function hooking is not reproduced. Moving parts inside Microsoft's taskbar, such as making it a detached floating dock, may need it.
-
 ## Known limits of the shell
 
 - Tray icons of programs that identify themselves in an unusual way may be missing.
@@ -109,8 +113,12 @@ Reuse limits: Windhawk's general function hooking is not reproduced. Moving part
 
     shell\build.cmd                          build the shell
     menu\build.cmd                           build the right-click menu
+    wallpaper\build.cmd                      build the wallpaper program
+    keys\build.cmd                           build the key helper
+    install\keys.ps1                         install the key helper; -Remove
     install\install.ps1                      install for the signed-in user, with autostart; -Wallpaper, -NoWallpaper, -Remove
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s
+    tests\live_admin_keys.ps1                elevated: the same in front of Task Manager, 20 s
     tests\live_menu.ps1                      right-click desktop and files, 15 s
     local\shell\luma-shell.exe               run
     local\shell\luma-shell.exe --exit        close and release the reserved space
@@ -119,14 +127,3 @@ Reuse limits: Windhawk's general function hooking is not reproduced. Moving part
     py tests\lights.py                       light hub against simulated lights
     py tests\lights_ui.py                    clicks through the lighting panel off-screen
     cd lightcontrol; dotnet build -c Release GoveeDreamView.csproj -o ..\local\lightcontrol
-    style\build.ps1                          compile the mods and generate their settings
-    vm\test-style.ps1                        elevated: install bar and styles in the lab guest, test them
-    vm\test-style.ps1 -BarOnly               elevated: keep the styles, test only bar, dock, panel and search
-    vm\test-style.ps1 -Undo                  elevated: remove the styles, restore the earlier mods
-    vm\test-shell.ps1                        elevated: test only the bar
-
-## Before any use on the main PC
-
-- The m417z stylers' theme option sends the chosen theme's name to a GitHub address about once a day when online. The lab guest is offline.
-- Folder-content animations in File Explorer need Microsoft symbol files, which the guest does not have. Not included.
-- StartAllBack replaces the taskbar there, so the taskbar mods cannot apply. Luma's own dock does not depend on them.
