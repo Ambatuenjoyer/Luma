@@ -88,7 +88,7 @@ The builds are not signed. The hash catches a damaged download, not someone with
 
 ## Look
 
-Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. With a graphics card Windows blurs it and rounds it at its own fixed radius of 8; without one Luma draws a plain sheet with the same radius. Corners follow Windows 11: the theme's `radius` (8) for everything that floats, half of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
+Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. Windows rounds a window only at its own fixed radius of 8, so `glass.hpp` puts the blurred backdrop under the drawing as a layer cut to a radius of 24 (`Windows.UI.Composition`); where that is missing the older blur with Windows' corners remains, and without a graphics card Luma draws a plain sheet of the same shape. The theme's `radius` (12) is for everything that floats, two thirds of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
 
 ## Lighting
 

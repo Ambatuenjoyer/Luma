@@ -17,6 +17,7 @@
 #include "search.hpp"
 #include "panels.hpp"
 #include "tray.hpp"
+#include "glass.hpp"
 #include "../menu/skin.hpp"
 #include <d3d11.h>
 #include <dxgi1_3.h>
@@ -83,6 +84,7 @@ class Surface {
   UINT w = 0, h = 0;
  public:
   std::unique_ptr<Canvas> canvas;
+  std::unique_ptr<Glass> glass; // Only panels that open.
   Surface(Graphics& graphics, HWND wnd, Theme const& t) : g(graphics) {
     check_hresult(g.device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ctx.put()));
     check_hresult(g.comp->CreateTargetForHwnd(wnd, TRUE, target.put()));
@@ -92,6 +94,7 @@ class Surface {
   }
   template <class F> void draw(UINT width, UINT height, UINT dpi, F&& paint) {
     if (!width || !height) return;
+    if (glass) glass->size(width, height, dpi);
     if (!chain || w != width || h != height) {
       ctx->SetTarget(nullptr);
       if (chain) check_hresult(chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0));
@@ -377,6 +380,7 @@ class Shell {
     self = this;
     if (!transparency()) theme.opacity = 1;
     theme.drawn_glass = graphics.software();
+    theme.own_corners = transparency() && !theme.drawn_glass && Glass::possible();
     auto reg = [&](wchar_t const* name, WNDPROC p) {
       WNDCLASSW c{};
       c.lpfnWndProc = p; c.hInstance = inst; c.lpszClassName = name; c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -784,8 +788,8 @@ class Shell {
     flyout = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, FlyoutClass, L"Luma quick settings",
       WS_POPUP, anchor.x, anchor.y, 1, 1, nullptr, nullptr, inst, nullptr);
     if (!flyout) return;
-    sheet(flyout);
     panel = std::make_unique<Surface>(graphics, flyout, theme);
+    sheet(flyout, *panel);
     size_flyout();
     paint_flyout();
     glides.start(flyout, -26, 0, theme.motion + 60, false, true);
@@ -835,7 +839,10 @@ class Shell {
     panel->slide(forward ? 40.f : -40.f, 0, theme.motion + 60);
   }
   // The glass behind every panel that opens. New panels use this and Painter::on_glass.
-  void sheet(HWND w) { if (transparency() && !theme.drawn_glass) material(w, theme, true); }
+  void sheet(HWND w, Surface& s) {
+    if (theme.own_corners) s.glass = Glass::make(w);
+    else if (transparency() && !theme.drawn_glass) material(w, theme, true);
+  }
   void hide_popup() {
     if (!popup) return;
     KillTimer(hub, TimerPopup);
@@ -1559,8 +1566,8 @@ void Search::toggle(bool start, Bar* side) {
     }
   }
   SetWindowPos(wnd, nullptr, left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-  shell.sheet(wnd);
   surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
+  shell.sheet(wnd, *surface);
   if (start && !shell.smoke) { home(); auto left = StartRows; for (auto* l : {&query.pins, &query.all}) for (auto& f : *l) if (left-- > 0) finder.dress_ready(f); }
   paint();
   trace("start drawn after %.0f ms", now_ms() - began);

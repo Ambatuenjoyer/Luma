@@ -319,16 +319,19 @@ class Media {
           auto ask = now.TryGetMediaPropertiesAsync();
           if (ask.wait_for(std::chrono::seconds(3)) != winrt::Windows::Foundation::AsyncStatus::Completed) continue;
           auto p = ask.GetResults();
+          if (!p) continue;
           s->track = p.Title(); s->artist = p.Artist();
-          s->playing = now.GetPlaybackInfo().PlaybackStatus() == winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+          auto info = now.GetPlaybackInfo(); // Null, like the times below, when the player is just closing.
+          s->playing = info && info.PlaybackStatus() == winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
           if (fresh) { cover = nullptr; try { cover = picture(p.Thumbnail()); } catch (...) {} } // Not every player has one.
           s->cover = cover;
-          auto t = now.GetTimelineProperties();
+          if (auto t = now.GetTimelineProperties()) {
           auto seconds = [](auto v) { return std::chrono::duration<double>(v).count(); };
           s->length = (std::max)(0., seconds(t.EndTime() - t.StartTime()));
           s->at = seconds(t.Position() - t.StartTime());
           if (s->playing) s->at += std::clamp(seconds(winrt::clock::now() - t.LastUpdatedTime()), 0., s->length); // The position is as old as its time stamp.
           s->at = std::clamp(s->at, 0., s->length);
+          }
         }
         if (PostMessageW(w, WM_MEDIA, 0, LPARAM(s.get()))) s.release();
       } catch (...) { session = nullptr; } // A player that just closed, or a Windows edition without media features.

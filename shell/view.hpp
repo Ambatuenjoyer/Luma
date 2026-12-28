@@ -183,9 +183,9 @@ class Painter {
   Painter(Canvas& canvas, View& view) : c(canvas), v(view) { v.hits.clear(); }
   bool hot() const { return v.hover == int(v.hits.size()) - 1; }
   float glow() const { return hot() ? v.lit : v.last == int(v.hits.size()) - 1 ? 1 - v.lit : 0; }
-  // Corners follow Windows 11: 8 for what floats (the theme's radius), half of that for what lies on it.
+  // Corners: 24 for the glass of a panel, 12 for what floats (the theme's radius), 8 for what lies on it.
   // Only the bar's pills, switches and round marks are fully round, as they are in Windows.
-  float inner() const { return c.theme.radius / 2; }
+  float inner() const { return c.theme.radius * 2 / 3; }
   // Registers a control and draws its shared hover and keyboard focus treatment.
   void control(Rect r, Act a, int arg = 0, float rest = 0) { control(r, a, arg, rest, inner()); }
   void control(Rect r, Act a, int arg, float rest, float radius) {
@@ -695,14 +695,15 @@ class Painter {
   static bool has_device(Model const& m) { return m.device >= 0 && m.device < int(m.set().size()); }
   static bool has_plugin(Model const& m) { return m.plugin >= 0 && m.plugin < int(m.plugins.size()); }
   // The panel and the search window lie on a sheet of the same glass as the top bar, this wide around the cards.
-  static constexpr float Glass = 10, SheetRadius = 8; // The radius Windows itself gives the live window.
-  void sheet(float w, float h, float radius) {
+  static constexpr float Glass = 10, SheetRadius = 24; // Glass::Radius.
+  void sheet(float w, float h, float radius) { sheet(w, h, radius, mix(c.theme.surface, c.theme.text, .16f), .97f); }
+  void sheet(float w, float h, float radius, unsigned rgb, float alpha) {
     c.clear_transparent();
-    c.fill({0, 0, w, h}, radius, mix(c.theme.surface, c.theme.text, .16f), .97f);
+    c.fill({0, 0, w, h}, radius, rgb, alpha);
     c.outline({0, 0, w, h}, radius, c.theme.text, .12f);
   }
   template <class F> void on_glass(float w, float h, F&& draw) {
-    if (c.theme.drawn_glass) sheet(w + 2 * Glass, h + 2 * Glass, SheetRadius); else glass();
+    if (c.theme.drawn_glass) sheet(w + 2 * Glass, h + 2 * Glass, SheetRadius); else if (c.theme.own_corners) sheet(w + 2 * Glass, h + 2 * Glass, SheetRadius, c.theme.surface, .37f); else glass();
     c.origin(Glass, Glass);
     draw();
     c.origin(0, 0);

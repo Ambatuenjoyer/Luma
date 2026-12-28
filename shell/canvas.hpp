@@ -26,8 +26,9 @@ using Rect = D2D1_RECT_F;
 struct Theme {
   std::wstring font = L"Segoe UI Variable";
   unsigned surface = 0x211F33, text = 0xE5F0FA, accent = 0xF2BDB8, inactive = 0xA0C7CC;
-  float opacity = .89f, radius = 8, size = 13;
+  float opacity = .89f, radius = 12, size = 13;
   int motion = 150;
+  bool own_corners = false; // Panels lie on glass cut to Luma's own shape, see glass.hpp.
   bool drawn_glass = false; // No graphics card: Windows neither blurs nor rounds, so Luma draws a plain rounded sheet.
 
   bool dark() const {
