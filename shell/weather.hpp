@@ -2,7 +2,7 @@
 // then its name goes out once, and its rounded position every half hour.
 #pragma once
 #include "system.hpp"
-#include <winrt/Windows.Web.Http.h>
+#include <winhttp.h>
 namespace luma {
 constexpr UINT WM_WEATHER = WM_APP + 10;
 struct Place { std::wstring name; double lat = 0, lon = 0; bool known = false; };
@@ -10,10 +10,31 @@ struct Place { std::wstring name; double lat = 0, lon = 0; bool known = false; }
 class Forecast {
   using Json = winrt::Windows::Data::Json::JsonObject;
   using Uri = winrt::Windows::Foundation::Uri;
-  static Json get(std::wstring const& url) {
-    auto ask = winrt::Windows::Web::Http::HttpClient().GetStringAsync(Uri(url));
-    if (ask.wait_for(std::chrono::seconds(15)) != winrt::Windows::Foundation::AsyncStatus::Completed) { ask.Cancel(); throw winrt::hresult_error(E_FAIL); }
-    return Json::Parse(ask.GetResults());
+  // WinHTTP, because Windows.Web.Http turned the forecast server's valid certificate down (0x80072F8F).
+  // Certificates are checked here as well.
+  static Json get(wchar_t const* host, std::wstring const& path) {
+    struct Close { void operator()(void* h) const { WinHttpCloseHandle(h); } };
+    using Handle = std::unique_ptr<void, Close>;
+    Handle session(WinHttpOpen(L"Luma", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0));
+    winrt::check_bool(bool(session));
+    WinHttpSetTimeouts(session.get(), 10000, 10000, 10000, 15000);
+    Handle server(WinHttpConnect(session.get(), host, INTERNET_DEFAULT_HTTPS_PORT, 0));
+    winrt::check_bool(bool(server));
+    Handle ask(WinHttpOpenRequest(server.get(), L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+    winrt::check_bool(bool(ask));
+    winrt::check_bool(WinHttpSendRequest(ask.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0));
+    winrt::check_bool(WinHttpReceiveResponse(ask.get(), nullptr));
+    DWORD status = 0, size = sizeof status;
+    winrt::check_bool(WinHttpQueryHeaders(ask.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX));
+    if (status != 200) throw winrt::hresult_error(MAKE_HRESULT(SEVERITY_ERROR, FACILITY_HTTP, status));
+    std::string body;
+    char part[4096];
+    for (DWORD n = 0;; body.append(part, n)) {
+      winrt::check_bool(WinHttpReadData(ask.get(), part, sizeof part, &n));
+      if (!n) break;
+      if (body.size() > 1 << 20) throw winrt::hresult_error(E_BOUNDS);
+    }
+    return Json::Parse(winrt::to_hstring(body));
   }
   static std::wstring rounded(double v) { wchar_t s[32]; swprintf_s(s, L"%.2f", v); return s; }
  public:
@@ -24,17 +45,24 @@ class Forecast {
       s->request = request; s->weather.state = Weather::Failed;
       try {
         if (!place.known) {
-          auto all = get(L"https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + std::wstring(Uri::EscapeComponent(place.name)));
-          if (!all.HasKey(L"results") || !all.GetNamedArray(L"results").Size()) s->weather.state = Weather::Unknown;
-          else {
+          s->weather.state = Weather::Unknown;
+          for (auto name = place.name; !name.empty();) { // "Vienna Austria" finds nothing, "Vienna" does: words are left out from the end.
+            auto all = get(L"geocoding-api.open-meteo.com", L"/v1/search?count=1&name=" + std::wstring(Uri::EscapeComponent(name)));
+            if (!all.HasKey(L"results") || !all.GetNamedArray(L"results").Size()) {
+              auto cut = name.find_last_of(L" ,");
+              name.resize(cut == std::wstring::npos ? 0 : cut);
+              while (!name.empty() && (name.back() == L' ' || name.back() == L',')) name.pop_back();
+              continue;
+            }
             auto o = all.GetNamedArray(L"results").GetObjectAt(0);
             place = {std::wstring(o.GetNamedString(L"name")), o.GetNamedNumber(L"latitude"), o.GetNamedNumber(L"longitude"), true};
+            break;
           }
         }
         if (place.known) {
           DWORD us = 0;
           GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IMEASURE | LOCALE_RETURN_NUMBER, reinterpret_cast<wchar_t*>(&us), sizeof us / sizeof(wchar_t));
-          auto o = get(L"https://api.open-meteo.com/v1/forecast?latitude=" + rounded(place.lat) + L"&longitude=" + rounded(place.lon) +
+          auto o = get(L"api.open-meteo.com", L"/v1/forecast?latitude=" + rounded(place.lat) + L"&longitude=" + rounded(place.lon) +
             L"&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code,is_day,precipitation_probability&forecast_hours=9&timezone=auto" + (us == 1 ? L"&temperature_unit=fahrenheit" : L""));
           auto now = o.GetNamedObject(L"current"), hourly = o.GetNamedObject(L"hourly");
           auto& r = s->weather;
@@ -51,7 +79,11 @@ class Forecast {
           }
           r.state = Weather::Ready;
         }
-      } catch (...) { s->weather.state = Weather::Failed; } // Offline, or an answer of another shape.
+      } catch (winrt::hresult_error const& e) { // Offline, or an answer of another shape.
+        wchar_t code[16];
+        swprintf_s(code, L"0x%08X", unsigned(e.code()));
+        s->weather.state = Weather::Failed; s->weather.error = code;
+      } catch (...) { s->weather.state = Weather::Failed; }
       s->place = place; s->weather.place = place.name;
       if (PostMessageW(w, WM_WEATHER, 0, LPARAM(s.get()))) s.release();
     }).detach();

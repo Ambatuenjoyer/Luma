@@ -194,7 +194,7 @@ class Agenda {
 // Luma, and starts only games it found itself, by the key it gave out.
 class Games {
  public:
-  struct Reply { std::wstring op; bool online = false, refused = false; int total = 0; std::vector<PluginItem> items; Playing now; std::string text; std::wstring key; DWORD error = 0; }; // text: the list as it came; key: the game to start; error: why there is no answer
+  struct Reply { std::wstring op; bool online = false, refused = false; int total = 0; std::vector<PluginItem> items; Playing now; };
   static inline std::wstring pipe = L"\\\\.\\pipe\\Nexus.v1";
   // Nexus notes where it is each time it starts. Empty if it was never started or is gone.
   static std::wstring program() {
@@ -206,51 +206,12 @@ class Games {
   }
   static wchar_t const* sign() { return simple_icons().fonts ? L"\1\xF1D2" : icon::Game; } // device-gamepad-2
   static void send(HWND w, std::wstring op, std::wstring key = L"") {
-    std::thread([w, op, key] { auto r = call(op, key); r.key = key; answer(w, std::move(r)); }).detach();
-  }
-  // Starts Nexus, waits until it knows its games and then starts the chosen one.
-  static void wake(HWND w, std::wstring app, std::wstring key) {
-    std::thread([w, app, key] {
-      Reply r{L"launch"};
-      if (INT_PTR(ShellExecuteW(nullptr, L"open", app.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32)
-        for (auto end = GetTickCount64() + 60000; GetTickCount64() < end; Sleep(1000)) {
-          bool unknown = false; // Nexus is up but still looks for its games.
-          r = call(L"launch", key, &unknown);
-          if (r.online && !unknown) break;
-        }
-      answer(w, std::move(r));
+    std::thread([w, op, key] {
+      auto r = new Reply(call(op, key));
+      if (!PostMessageW(w, WM_GAMES, 0, LPARAM(r))) delete r;
     }).detach();
   }
-  // Reads a list. Throws if it is not one.
-  static void read(Reply& r, std::string const& text) {
-    using namespace winrt::Windows::Data::Json;
-    auto all = JsonObject::Parse(winrt::to_hstring(text));
-    auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
-    auto now = std::time(nullptr);
-    // Whatever is missing in one game must not cost the whole list.
-    auto word = [](JsonObject const& o, wchar_t const* key) { auto v = o.TryLookup(key); return v && v.ValueType() == JsonValueType::String ? v.GetString() : winrt::hstring(); };
-    for (auto v : all.GetNamedArray(L"games", {})) {
-      auto o = v.GetObject();
-      auto t = o.TryLookup(L"last");
-      auto last = t && t.ValueType() == JsonValueType::Number ? (long long)(t.GetNumber()) : 0;
-      PluginItem i{std::wstring(word(o, L"name")), last > 0 ? ago(now - last) + (now - last < 60 ? L"" : L" ago") : L"Not played", L"", std::wstring(word(o, L"key"))};
-      if (i.title.empty() || i.args.empty()) continue;
-      i.icon = picture(wic.get(), word(o, L"icon"));
-      if (!i.icon) i.symbol = sign();
-      r.items.push_back(std::move(i));
-    }
-    r.total = int(all.GetNamedNumber(L"total", 0));
-    if (all.HasKey(L"playing") && all.GetNamedValue(L"playing").ValueType() == JsonValueType::Object) {
-      auto o = all.GetNamedObject(L"playing");
-      r.now = {std::wstring(word(o, L"name")), int(o.GetNamedNumber(L"seconds", 0)), o.GetNamedBoolean(L"recording", false)};
-      r.now.cover = picture(wic.get(), word(o, L"cover"));
-    }
-  }
  private:
-  static void answer(HWND w, Reply&& reply) {
-    auto r = new Reply(std::move(reply));
-    if (!PostMessageW(w, WM_GAMES, 0, LPARAM(r))) delete r;
-  }
   static com_ptr<IWICBitmap> picture(IWICImagingFactory* wic, winrt::hstring const& base64) {
     DWORD n = 0;
     if (base64.empty() || !CryptStringToBinaryW(base64.c_str(), base64.size(), CRYPT_STRING_BASE64, nullptr, &n, nullptr, nullptr)) return nullptr;
@@ -262,32 +223,38 @@ class Games {
     if (!stream || FAILED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, d.put()))) return nullptr;
     return Apps::picture(wic, d.get());
   }
-  // Between two answers, and while it starts, Nexus is out of reach for a moment. A request it did not get is sent again.
-  static DWORD ask(std::string& in, std::string& out) {
-    for (int i = 0;; i++) {
-      DWORD n = 0;
-      out.assign(1 << 18, 0);
-      if (CallNamedPipeW(pipe.c_str(), in.data(), DWORD(in.size()), out.data(), DWORD(out.size()), &n, 1000)) { out.resize(n); return 0; }
-      auto e = GetLastError();
-      if (i == 2 || (e != ERROR_FILE_NOT_FOUND && e != ERROR_PIPE_BUSY && e != ERROR_SEM_TIMEOUT)) return e ? e : ERROR_GEN_FAILURE;
-      Sleep(200);
-    }
-  }
-  static Reply call(std::wstring const& op, std::wstring const& key, bool* unknown = nullptr) {
+  static Reply call(std::wstring const& op, std::wstring const& key) {
     using namespace winrt::Windows::Data::Json;
-    Reply r{op};
+    Reply r;
+    r.op = op;
     try {
-      JsonObject o;
-      o.Insert(L"op", JsonValue::CreateStringValue(op));
-      if (!key.empty()) o.Insert(L"key", JsonValue::CreateStringValue(key));
-      auto in = winrt::to_string(o.Stringify());
-      std::string out;
-      if ((r.error = ask(in, out))) return r;
+      JsonObject ask;
+      ask.Insert(L"op", JsonValue::CreateStringValue(op));
+      if (!key.empty()) ask.Insert(L"key", JsonValue::CreateStringValue(key));
+      auto in = winrt::to_string(ask.Stringify());
+      std::string out(1 << 18, 0);
+      DWORD n = 0;
+      if (!CallNamedPipeW(pipe.c_str(), in.data(), DWORD(in.size()), out.data(), DWORD(out.size()), &n, 1000)) return r;
+      out.resize(n);
       auto all = JsonObject::Parse(winrt::to_hstring(out));
+      if (all.HasKey(L"error")) { r.online = r.refused = true; return r; }
+      auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
+      auto now = std::time(nullptr);
+      for (auto v : all.GetNamedArray(L"games", {})) {
+        auto o = v.GetObject();
+        auto last = (long long)(o.GetNamedNumber(L"last", 0));
+        PluginItem i{std::wstring(o.GetNamedString(L"name")), last > 0 ? ago(now - last) + (now - last < 60 ? L"" : L" ago") : L"Not played", L"", std::wstring(o.GetNamedString(L"key"))};
+        i.icon = picture(wic.get(), o.GetNamedString(L"icon", L""));
+        if (!i.icon) i.symbol = sign();
+        r.items.push_back(std::move(i));
+      }
+      r.total = int(all.GetNamedNumber(L"total", 0));
+      if (all.HasKey(L"playing") && all.GetNamedValue(L"playing").ValueType() == JsonValueType::Object) {
+        auto o = all.GetNamedObject(L"playing");
+        r.now = {std::wstring(o.GetNamedString(L"name")), int(o.GetNamedNumber(L"seconds", 0)), o.GetNamedBoolean(L"recording", false)};
+        if (o.HasKey(L"cover") && o.GetNamedValue(L"cover").ValueType() == JsonValueType::String) r.now.cover = picture(wic.get(), o.GetNamedString(L"cover"));
+      }
       r.online = true;
-      if (all.HasKey(L"error")) { r.refused = true; if (unknown) *unknown = all.GetNamedString(L"error", L"") == L"Nexus does not have this game."; return r; }
-      read(r, out);
-      if (op == L"list") r.text = std::move(out);
     } catch (...) { r = {op}; }
     return r;
   }

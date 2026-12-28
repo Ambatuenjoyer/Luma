@@ -59,7 +59,7 @@ The colours are in `themes/graphite.json`. The installer copies it next to the s
 
 ## Games
 
-The Games menu asks the Nexus launcher over the message-mode pipe `\\.\pipe\Nexus.v1`, off the drawing thread. Nexus answers only the signed-in user and only a program in one of Luma's two install folders, so a copy run from `local\shell` gets no games. A request Nexus did not get is sent again. Only after three missed answers in a row does the menu say that Nexus is closed. The games stay, also over a restart of Luma (`%LOCALAPPDATA%\Luma\games.json`), and a click on one then starts Nexus first. `tests/games.ps1` tries this with a stand-in for Nexus.
+The Games menu asks the Nexus launcher over the message-mode pipe `\\.\pipe\Nexus.v1`, off the drawing thread. Nexus answers only the signed-in user and only a program in one of Luma's two install folders, so a copy run from `local\shell` gets no games.
 
     {"op":"list"}                  the games played last, with small pictures, and the running one
     {"op":"now"}                   only the running one, asked every half minute for the dot on the bar

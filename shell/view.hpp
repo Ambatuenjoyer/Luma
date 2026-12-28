@@ -47,13 +47,13 @@ struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph =
 struct Playing { std::wstring name; int seconds = 0; bool recording = false; com_ptr<IWICBitmap> cover; };
 struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false;
   // Only for the games from Nexus. app: the program itself; other: Steam's own menu could stand in this place.
-  std::wstring app; Playing now; bool online = false, other = false; int missed = 0; }; // missed: questions in a row without an answer
+  std::wstring app; Playing now; bool online = false, other = false; };
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
 struct Output { std::wstring id, name; bool on = false; };
 struct Weather {
   enum { None, Loading, Ready, Failed, Unknown } state = None; // Unknown: no such place
   struct Hour { int hour = 0, temp = 0, code = 0, rain = 0; bool day = true; };
-  std::wstring place;
+  std::wstring place, error;
   Hour now;
   std::vector<Hour> hours;
 };
@@ -989,7 +989,7 @@ class Painter {
         c.text(h.rain >= 10 ? std::to_wstring(h.rain) + L"% rain" : L"", {Pad + 160, y, FlyoutWidth - Pad, y + 32}, Align::Right, .6f, false, -1);
         y += 32;
       }
-    } else c.text(f.state == Weather::Loading ? L"Loading" : f.state == Weather::Unknown ? L"No such place found" : f.state == Weather::Failed ? L"Could not be loaded. Luma tries again." : L"Type a place to see its weather",
+    } else c.text(f.state == Weather::Loading ? std::wstring(L"Loading") : f.state == Weather::Unknown ? L"No such place found" : f.state == Weather::Failed ? L"Could not be loaded" + (f.error.empty() ? L"" : L" (" + f.error + L")") + L", trying again" : L"Type a place to see its weather",
       {Pad, y - 6, FlyoutWidth - Pad, y + 34}, Align::Center, .6f, false, -1);
     entry(m, L"", bottom - 68);
     if (!m.typing) c.text(f.place.empty() ? L"Your town" : L"Another place", {Pad + 12, bottom - 68, FlyoutWidth - 50, bottom - 32}, Align::Left, .45f, false, -1);
