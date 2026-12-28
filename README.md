@@ -1,6 +1,6 @@
 # Luma
 
-**Luma replaces the Windows 11 taskbar, Start menu and right-click menu with one calm, dark design, and puts your room lighting in the same place.**
+**Luma is vibe coded and replaces the Windows 11 taskbar, Start menu and right-click menu with one calm, dark design, and puts your room lighting in the same place.**
 
 ![A Windows desktop with Luma: top bar, Start, taskbar, quick settings and right-click menu](docs/desktop.png)
 
