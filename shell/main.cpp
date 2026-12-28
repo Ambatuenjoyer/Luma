@@ -1357,6 +1357,7 @@ class Shell {
       }
       case WM_GAMES: {
         std::unique_ptr<Games::Reply> r(reinterpret_cast<Games::Reply*>(lp));
+        trace("games %ls online %d refused %d total %d", r->op.c_str(), r->online, r->refused, r->total);
         auto g = s.games();
         if (!g) return 0;
         if (r->op == L"open") { if (!r->online) ShellExecuteW(nullptr, L"open", g->app.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
