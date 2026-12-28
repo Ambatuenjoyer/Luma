@@ -291,10 +291,16 @@ class Plugins {
       found.erase(key);
       try {
         auto o = JsonObject::Parse(winrt::to_hstring(slurp(f.path())));
+        // %PLUGINS% is the folder the file lies in, for a plugin that brings files of its own.
+        auto fill = [&](winrt::hstring const& text) {
+          std::wstring s(text);
+          if (auto at = s.find(L"%PLUGINS%"); at != s.npos) s.replace(at, 9, folder);
+          return expand(s);
+        };
         Plugin p;
         p.name = o.GetNamedString(L"name");
         p.source = o.GetNamedString(L"source", L"");
-        auto app = expand(std::wstring(o.GetNamedString(L"app", L"")));
+        auto app = fill(o.GetNamedString(L"app", L""));
         if (p.source == L"steam") app = steam(L"SteamExe");
         else if (p.source == L"nexus") app = p.app = Games::program();
         else if (!p.source.empty()) continue;
@@ -306,8 +312,8 @@ class Plugins {
         if (p.symbol.empty() && !app.empty()) p.icon = Apps::image(wic.get(), path ? app : L"shell:AppsFolder\\" + app);
         if (o.HasKey(L"items")) for (auto v : o.GetNamedArray(L"items")) {
           auto i = v.GetObject();
-          p.items.push_back({std::wstring(i.GetNamedString(L"title")), std::wstring(i.GetNamedString(L"note", L"")), expand(std::wstring(i.GetNamedString(L"open"))),
-            expand(std::wstring(i.GetNamedString(L"args", L""))), nullptr, nullptr, glyph(std::wstring(i.GetNamedString(L"glyph", L"")))});
+          p.items.push_back({std::wstring(i.GetNamedString(L"title")), std::wstring(i.GetNamedString(L"note", L"")), fill(i.GetNamedString(L"open")),
+            fill(i.GetNamedString(L"args", L"")), nullptr, nullptr, glyph(std::wstring(i.GetNamedString(L"glyph", L"")))});
         }
         found[key] = std::move(p);
       } catch (...) {} // A file with a mistake is left out; the others still load.
