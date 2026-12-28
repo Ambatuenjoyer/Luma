@@ -37,6 +37,9 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Now playing | Documented Windows media controls | Any player that reports to Windows. Shown in the bar and the panel. |
 | Clipboard and screenshot buttons | Windows UI, triggered | Luma sends Win+V and Win+Shift+S. |
 | Notifications | Own panel, documented `UserNotificationListener` | Lists, opens and clears what Windows keeps. Microsoft documents it for packaged apps; it works here without one, but a Windows update could end that. Opening one starts its app, not the exact message. The banners themselves are still Windows' own. |
+| Sound output switch | **Undocumented** | `OutputPolicy` in `shell/system.hpp`, the interface Windows' own settings use. If it fails, Windows' sound settings open. |
+| Weather (`weather.hpp`) | Open-Meteo, over the internet | Off until a place is typed. Then its name is sent once and its position, rounded to about a kilometre, every half hour. The place is in `%LOCALAPPDATA%\Luma\weather.txt`. |
+| System graphs | Documented performance counters | Read every 2 s on their own thread, and not at all behind a fullscreen app. |
 | Calendar | Own window and entries | Entries live in `%LOCALAPPDATA%\Luma\calendar.json`. No link to Outlook or Google. |
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
 | Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. |
@@ -119,7 +122,7 @@ Home Assistant would belong behind the same protocol.
 ## Known limits of the shell
 
 - Tray icons of programs that identify themselves in an unusual way may be missing.
-- No Bluetooth, Wi-Fi or output-device switching in the flyout. Those tiles open Windows Settings.
+- No Bluetooth or Wi-Fi switching in the flyout. Those tiles open Windows Settings.
 - No screen reader support yet (UI Automation). The flyout supports Tab, arrows, Enter and Esc.
 - Theme and transparency changes need a restart of the shell.
 - Per-monitor workspaces are not possible with Windows virtual desktops, which span all monitors.

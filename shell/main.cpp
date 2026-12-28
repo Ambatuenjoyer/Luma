@@ -13,6 +13,7 @@
 //   luma-shell --smoke [S]  open real windows off-screen for 6 s or more, reserve nothing
 #include "system.hpp"
 #include "apps.hpp"
+#include "weather.hpp"
 #include "search.hpp"
 #include "panels.hpp"
 #include "tray.hpp"
@@ -346,6 +347,9 @@ class Shell {
   std::wstring live;                  // Newest value of a light slider that is being dragged.
   bool asking = false, naming_new = false;
   int ticks = 0;
+  Place place;
+  int forecast = 0; // Number of the last request, so an older answer is dropped.
+  double song_at = 0, song_since = 0; // Where the song was, and when (ms).
   ULONGLONG closed = 0;
   std::unique_ptr<luma::Audio> audio;
   std::unique_ptr<luma::Network> network;
@@ -398,6 +402,7 @@ class Shell {
     if (!smoke) { // A test run reads and writes none of the person's own things.
       agenda = std::make_unique<Agenda>(folder + L"\\calendar.json");
       agenda->load(model);
+      read_place();
       downloads = std::make_unique<DownloadFolder>(hub);
       downloads->read(model);
       seen = std::time(nullptr);
@@ -599,6 +604,22 @@ class Shell {
     apps.refresh(model.apps);
     for (auto& b : bars) if (b->primary && !b->covered) InvalidateRect(b->wnd, nullptr, FALSE); // A wide bar lists them.
     if (dock) { dock->place(); dock->settle(); }
+  }
+  // The place is kept as three lines: its name, latitude and longitude.
+  void read_place() {
+    std::wistringstream f(std::wstring(winrt::to_hstring(slurp(folder + L"\\weather.txt"))));
+    Place p;
+    if (std::getline(f, p.name) && !p.name.empty() && f >> p.lat >> p.lon) { p.known = true; ask_weather(p); }
+  }
+  void ask_weather(Place p) {
+    if (smoke) return;
+    place = std::move(p);
+    if (model.weather.state != Weather::Ready || !place.known) { model.weather = {}; model.weather.state = Weather::Loading; model.weather.place = place.name; }
+    Forecast::ask(hub, place, ++forecast);
+  }
+  bool graphs() const { // Is a bar in sight that shows graphs?
+    RECT r{};
+    return std::any_of(bars.begin(), bars.end(), [&](auto& b) { return b->primary && !b->covered && GetClientRect(b->wnd, &r) && r.right * 96.f / GetDpiForWindow(b->wnd) >= WideBar; });
   }
   bool clock() {
     wchar_t t[80]{}, d[80]{};
@@ -866,7 +887,9 @@ class Shell {
     auto s = model.field;
     while (!s.empty() && s.back() == L' ') s.pop_back();
     if (s.empty()) return;
-    if (model.page == Page::Calendar) {
+    if (model.page == Page::Weather) {
+      if (enter) { ask_weather({s}); if (flyout) size_flyout(); redraw(); }
+    } else if (model.page == Page::Calendar) {
       if (!enter || model.events.size() >= 500) return; // Half-typed entries are dropped.
       model.events.push_back(Agenda::parse(model.day, s));
       if (agenda) agenda->save(model);
@@ -961,7 +984,15 @@ class Shell {
       case Act::Mute: audio->mute(!model.muted); break;
       case Act::Network: open(L"ms-settings:network-status"); break;
       case Act::Bluetooth: open(L"ms-settings:bluetooth"); break;
-      case Act::Sound: open(L"ms-settings:sound"); break;
+      case Act::Sound: go(Page::Outputs, true); break;
+      case Act::OutputPick:
+        if (h.arg < 0) open(L"ms-settings:sound");
+        else if (ok(model.outputs) && !model.outputs[h.arg].on && !Audio::choose(model.outputs[h.arg].id)) open(L"ms-settings:sound"); // A Windows update may have changed the interface.
+        break; // Windows reports the change, which moves the mark.
+      case Act::WeatherOpen:
+        if (bar) toggle_flyout(*bar, Page::Weather, 0, Act::WeatherOpen);
+        if (flyout && model.weather.place.empty()) { type(); redraw(); }
+        break;
       case Act::Settings: open(L"ms-settings:"); break;
       case Act::Back: go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
@@ -1239,6 +1270,7 @@ class Shell {
         if (wp) s.audio->open();
         s.audio->read(s.model);
         s.volume_keys();
+        if (wp && s.flyout && s.model.page == Page::Outputs) s.size_flyout();
         if (!wp && had && before != std::pair{percent(s.model.volume), s.model.muted}) s.show_volume();
         s.redraw();
         return 0;
@@ -1247,7 +1279,19 @@ class Shell {
         std::unique_ptr<luma::Media::State> n(reinterpret_cast<luma::Media::State*>(lp));
         bool resize = n->track.empty() != s.model.track.empty();
         s.model.track = n->track; s.model.artist = n->artist; s.model.playing = n->playing;
+        s.model.cover = n->cover; s.model.song_length = n->length; s.model.song_at = s.song_at = n->at; s.song_since = now_ms();
         if (resize && s.flyout) s.size_flyout();
+        s.redraw();
+        return 0;
+      }
+      case WM_WEATHER: {
+        std::unique_ptr<Forecast::State> n(reinterpret_cast<Forecast::State*>(lp));
+        if (n->request != s.forecast) return 0;
+        bool ready = n->weather.state == Weather::Ready;
+        if (ready && !s.place.known) store(s.folder + L"\\weather.txt", winrt::to_string(n->place.name + L"\n" + std::to_wstring(n->place.lat) + L"\n" + std::to_wstring(n->place.lon) + L"\n"));
+        s.place = n->place;
+        if (ready || s.model.weather.state != Weather::Ready) s.model.weather = std::move(n->weather); // Offline for a while: the last forecast stays.
+        if (s.flyout && s.model.page == Page::Weather) s.size_flyout();
         s.redraw();
         return 0;
       }
@@ -1372,7 +1416,10 @@ class Shell {
           auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
           int bat = s.model.battery;
           s.load.read(s.model);
-          if (s.clock() | (cpu != percent(s.model.cpu)) | (mem != percent(s.model.memory)) | (bat != s.model.battery)) s.redraw();
+          if (s.model.playing) s.model.song_at = (std::min)(s.model.song_length, s.song_at + (now_ms() - s.song_since) / 1000);
+          bool failed = s.model.weather.state == Weather::Failed;
+          if (!s.place.name.empty() && s.model.weather.state != Weather::Unknown && s.ticks % (failed ? 60 : 900) == 0) s.ask_weather(s.place); // Every half hour, after a failure every two minutes.
+          if (s.clock() | (cpu != percent(s.model.cpu)) | (mem != percent(s.model.memory)) | (bat != s.model.battery) | s.graphs()) s.redraw();
         }
         return 0;
       case WM_OPEN:
@@ -1995,10 +2042,16 @@ void preview(std::wstring const& dir, Theme const& t) {
   m.today = 20261227; m.minute = 19 * 60 + 42;
   for (int i = 0; i < 7; i++) m.weekday[i] = std::wstring(L"MoTuWeThFrSaSu").substr(i * 2, 2);
   m.events = {{20261227, 19 * 60 + 30, L"Over already"}, {20261228, 9 * 60 + 5, L"Sample appointment"}, {20261228, -1, L"All day"}};
+  m.gpu = .31f; m.down = 3.4e6f; m.song_at = 84; m.song_length = 230;
+  for (int j = 0; j < 4; j++) for (int i = 0; i < int(Model::Past); i++) m.past[j].push_back((j == 3 ? 3e6f : 1.f) * (.35f + .25f * std::sin(i * (.4f + j * .2f))));
+  m.outputs = {{L"a", L"Speakers (Sample audio)", true}, {L"b", L"Headphones (Sample headset)"}};
+  m.weather.state = Weather::Ready; m.weather.place = L"Sample town"; m.weather.now = {-1, 12, 2};
+  for (int i = 0; i < 8; i++) m.weather.hours.push_back({(20 + i) % 24, 11 - i / 2, i < 3 ? 3 : 61, i * 9, false});
   for (float w : {5120.f, 3440.f, 2293.f}) save((L"bar-wide-" + std::to_wstring(int(w))).c_str(), w, BarHeight, 1, [&](Painter p) { p.bar(m, w, true); });
   m.events.clear();
   save(L"bar-media-1024", 1024, BarHeight, 1, [&](Painter p) { p.bar(m, 1024, true); });
   panel(L"flyout-overview-lights");
+  m.page = Page::Outputs; panel(L"flyout-outputs"); m.page = Page::Weather; panel(L"flyout-weather");
   m.page = Page::Lights; panel(L"flyout-lights-sample");
   m.page = Page::Device; m.device = 0; m.hue = .02f; m.sat = .88f; panel(L"flyout-device-sample");
   m.device = 4; panel(L"flyout-device-dream");

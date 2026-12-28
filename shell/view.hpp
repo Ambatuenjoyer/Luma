@@ -13,7 +13,7 @@ enum class Act {
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
-  Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
@@ -46,14 +46,29 @@ struct Event { int day = 0, minute = -1; std::wstring text; bool told = false; }
 struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph = nullptr; com_ptr<IWICBitmap> icon; std::wstring symbol; };
 struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false; };
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
+struct Output { std::wstring id, name; bool on = false; };
+struct Weather {
+  enum { None, Loading, Ready, Failed, Unknown } state = None; // Unknown: no such place
+  struct Hour { int hour = 0, temp = 0, code = 0, rain = 0; bool day = true; };
+  std::wstring place;
+  Hour now;
+  std::vector<Hour> hours;
+};
 enum class Net { None, Wired, Wifi };
-enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match };
+enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match, Outputs, Weather };
 struct Model {
   std::wstring title, time, date, network = L"Offline";
   Net net = Net::None;
   int desktops = 1, current = 0;
   bool audio = false, muted = false;
   float volume = 0, cpu = 0, memory = 0, disk = 0;
+  static constexpr size_t Past = 30;
+  float gpu = -1, down = 0, up = 0; // gpu -1: Windows does not tell. down, up: bytes a second.
+  std::vector<float> past[4];       // Processor, graphics card, memory, network. The newest is last.
+  std::vector<Output> outputs;
+  luma::Weather weather;
+  com_ptr<IWICBitmap> cover;
+  double song_at = 0, song_length = 0; // Seconds
   int battery = -1;
   int bluetooth = -1; // -1 no radio or off, 1 on.
   std::wstring track, artist; // What is playing, from Windows' media controls. Empty when nothing is.
@@ -258,21 +273,15 @@ class Painter {
       }
       x += k * 34 + 16;
     }
-    // What is playing. A click plays or pauses; a wide bar has room for back and next.
+    // What is playing. A click plays or pauses.
+    if (wide_bar) x += music(m, x, (middle - x) * .6f);
     auto song = m.artist.empty() ? m.track : m.track + L" \u00B7 " + m.artist;
-    float skip = wide_bar ? 32.f : 0, p = (std::min)({c.measure(song, false, -1) + 48 + 2 * skip, wide_bar ? 460.f : 300.f, middle - 20 - x});
-    if (primary && !m.track.empty() && p > 90 + 2 * skip) {
+    float p = (std::min)({c.measure(song, false, -1) + 48, 300.f, middle - 20 - x});
+    if (primary && !wide_bar && !m.track.empty() && p > 90) {
       pill(x, x + p);
-      if (wide_bar) {
-        control({x + 2, Top, x + 32, Bottom}, Act::MediaBack, 0, 0, 14);
-        c.glyph(icon::Previous, {x + 2, Top, x + 32, Bottom}, c.theme.text, .8f, 12);
-        control({x + p - 32, Top, x + p - 2, Bottom}, Act::MediaSkip, 0, 0, 14);
-        c.glyph(icon::Skip, {x + p - 32, Top, x + p - 2, Bottom}, c.theme.text, .8f, 12);
-      }
-      control({x + skip, Top, x + p - skip, Bottom}, Act::MediaPlay, 0, 0, 14);
-      c.glyph(m.playing ? icon::Pause : icon::Play, {x + skip + 6, Top, x + skip + 32, Bottom}, c.theme.accent, 1, 12);
-      c.text(song, {x + skip + 36, Top, x + p - skip - 8, Bottom}, Align::Left, .8f, false, -1);
-      x += p + 8;
+      control({x, Top, x + p, Bottom}, Act::MediaPlay, 0, 0, 14);
+      c.glyph(m.playing ? icon::Pause : icon::Play, {x + 6, Top, x + 32, Bottom}, c.theme.accent, 1, 12);
+      c.text(song, {x + 36, Top, x + p - 12, Bottom}, Align::Left, .8f, false, -1);
     }
     if (wide_bar) open_apps(m, x + 12, middle - 8);
 
@@ -319,11 +328,113 @@ class Painter {
     for (size_t i = 0; i < lit.size(); i++) c.dot(q + 5 + i * 9.f, (Top + Bottom) / 2, 3, lit[i]);
     x -= all_w + 8;
     if (x - 236 < limit) return; // No room beside the workspaces.
+    if (wide_bar) {
+      if (float all = stats_width(m); x - all - 340 > limit) { stats(m, x - all, x); x -= all; }
+      else { pill(x - 236, x); x -= 236; meter(L"MEM", m.memory, x += 224); meter(L"CPU", m.cpu, x); x -= 12; }
+      float left = middle + w + 16;
+      left = weather_pill(m, left, x - 12);
+      next_event(m, left, x - 12);
+      return;
+    }
     pill(x - 236, x);
     x -= 12;
     meter(L"MEM", m.memory, x);
     meter(L"CPU", m.cpu, x);
-    if (wide_bar) next_event(m, middle + w + 16, x - 12);
+  }
+  static std::wstring clock(double t) { wchar_t s[16]; swprintf_s(s, L"%d:%02d", int(t) / 60, int(t) % 60); return s; }
+  // Cover, buttons, title and how far the song is. Returns the width it took.
+  float music(Model const& m, float x, float room) {
+    if (m.track.empty() || room < 260) return 0;
+    float y = (Top + Bottom) / 2, name = c.measure(m.track, true, -1) + 2, by = m.artist.empty() ? 0 : c.measure(m.artist, false, -1) + 10;
+    float line = m.song_length > 0 && room > 440 ? 214.f : 0, w = (std::min)({126 + (std::max)(name + by, 180.f) + 14 + line, 680.f, room}), end = x + w - 14 - line;
+    pill(x, x + w);
+    control({x, Top, x + 34, Bottom}, Act::MediaPlay, 0, 0, 14);
+    if (m.cover) c.picture(m.cover, {x + 6, Top + 2, x + 30, Bottom - 2}, 5);
+    else { c.dot(x + 18, y, 12, c.theme.text, .16f); c.dot(x + 18, y, 8, c.theme.surface, .7f); c.dot(x + 18, y, 4.5f, c.theme.accent, .9f); c.dot(x + 18, y, 1.3f, c.theme.surface); } // A record, where the player gives no cover.
+    float b = x + 34;
+    for (auto [g, a] : {std::pair{icon::Previous, Act::MediaBack}, {m.playing ? icon::Pause : icon::Play, Act::MediaPlay}, {icon::Skip, Act::MediaSkip}}) {
+      control({b, Top + 2, b + 28, Bottom - 2}, a, 0, 0, 12);
+      c.glyph(g, {b, Top, b + 28, Bottom}, a == Act::MediaPlay ? c.theme.accent : c.theme.text, .95f, 12);
+      b += 28;
+    }
+    b += 6;
+    float cut = (std::min)(b + name, end);
+    c.text(m.track, {b, Top, cut, Bottom}, Align::Left, 1, true, -1);
+    if (by && end - cut > 40) c.text(m.artist, {cut + 8, Top, end, Bottom}, Align::Left, .6f, false, -1);
+    if (line) {
+      float l = end + 52, r = x + w - 52;
+      c.text(clock(m.song_at), {end + 6, Top, l - 8, Bottom}, Align::Right, .7f, false, -2);
+      c.layer({l, y - 1.5f, r, y + 1.5f}, 2, .16f);
+      c.fill({l, y - 1.5f, l + (r - l) * float(std::clamp(m.song_at / m.song_length, 0., 1.)), y + 1.5f}, 2, c.theme.accent);
+      c.text(clock(m.song_length), {r + 8, Top, x + w - 8, Bottom}, Align::Left, .7f, false, -2);
+    }
+    return w + 8;
+  }
+  // Small live graphs. Each bar is one reading, two seconds apart; the network's height goes by its own busiest moment.
+  static constexpr float Cell = 142, NetCell = 172;
+  static float stats_width(Model const& m) { return Cell * (m.gpu < 0 ? 2 : 3) + NetCell + 12; }
+  static std::wstring speed(float bytes) {
+    wchar_t s[32];
+    float k = bytes / 1024;
+    if (k < 1000) swprintf_s(s, L"%.0f KB/s", k); else swprintf_s(s, k < 102400 ? L"%.1f MB/s" : L"%.0f MB/s", k / 1024);
+    return s;
+  }
+  void stats(Model const& m, float x, float right) {
+    pill(x, right);
+    x += 12;
+    float busiest = 128 * 1024;
+    for (float v : m.past[3]) busiest = (std::max)(busiest, v);
+    struct Part { wchar_t const* name; int i; float now; unsigned color; } const parts[] = {{L"CPU", 0, m.cpu, 0x2FB4C6}, {L"GPU", 1, m.gpu, 0xF2A65A}, {L"MEM", 2, m.memory, c.theme.inactive}, {L"NET", 3, 0, 0xB9A3EB}};
+    for (auto& p : parts) {
+      if (p.now < 0) continue;
+      c.text(p.name, {x, Top, x + 28, Bottom}, Align::Left, .5f, false, -2);
+      float l = x + 30, low = Bottom - 7, high = low - Top - 7;
+      auto& past = m.past[p.i];
+      c.layer({l, low, l + Model::Past * 2.f, low + 1}, 0, .14f);
+      for (size_t k = 0; k < past.size(); k++) {
+        float v = std::clamp(p.i == 3 ? past[k] / busiest : past[k], 0.f, 1.f), at = l + (Model::Past - past.size() + k) * 2.f;
+        c.fill({at, low - (std::max)(1.f, high * v), at + 1.5f, low}, 0, p.i != 3 && v > .9f ? 0xFF6B5E : p.color, .9f);
+      }
+      l += Model::Past * 2.f;
+      c.text(p.i == 3 ? speed(m.down + m.up) : percent(p.now), {l + 6, Top, x + (p.i == 3 ? NetCell : Cell) - 8, Bottom}, Align::Left, .85f, false, -1);
+      x += p.i == 3 ? NetCell : Cell;
+    }
+  }
+  // WMO weather codes, as Open-Meteo gives them. Tabler icons; without that font there are only words.
+  static wchar_t const* sky(Weather::Hour const& h) {
+    if (h.code <= 1) return h.day ? L"\x1\xEB30" : L"\x1\xEAF8";
+    if (h.code <= 3) return L"\x1\xEA76";
+    if (h.code <= 48) return L"\x1\xECD9";
+    if (h.code >= 95) return L"\x1\xEA74";
+    return (h.code >= 71 && h.code <= 77) || h.code == 85 || h.code == 86 ? L"\x1\xEA73" : L"\x1\xEA72";
+  }
+  static wchar_t const* words(int code) {
+    return code == 0 ? L"Clear" : code == 1 ? L"Mostly clear" : code == 2 ? L"Partly cloudy" : code == 3 ? L"Cloudy" : code <= 48 ? L"Fog" : code <= 57 ? L"Drizzle" : code <= 67 ? L"Rain" :
+      code <= 77 ? L"Snow" : code <= 82 ? L"Showers" : code <= 86 ? L"Snow showers" : L"Thunderstorm";
+  }
+  static std::wstring degrees(int t) { return std::to_wstring(t) + L"\u00B0"; }
+  static std::wstring hour(int h) { wchar_t s[8]; swprintf_s(s, L"%02d:00", h); return s; }
+  // Now and, with room, every third hour. Returns where the next pill may begin.
+  float weather_pill(Model const& m, float left, float right) {
+    auto& f = m.weather;
+    bool ready = f.state == Weather::Ready;
+    auto now = ready ? degrees(f.now.temp) : f.state == Weather::None ? std::wstring(L"Set weather") : std::wstring(L"Weather");
+    float text = c.measure(now, true, -1) + 2, w = 46 + text;
+    if (right - left < w) return left;
+    std::vector<Weather::Hour> later;
+    if (ready) for (size_t i = 2; i < f.hours.size() && right - left - w - 84 > 290; i += 3) { later.push_back(f.hours[i]); w += 84; }
+    pill(left, left + w);
+    control({left, Top, left + w, Bottom}, Act::WeatherOpen, 0, 0, 14);
+    c.glyph(sky(ready ? f.now : Weather::Hour{0, 0, 3}), {left + 6, Top, left + 32, Bottom}, c.theme.accent, 1, 16);
+    c.text(now, {left + 35, Top, left + 36 + text, Bottom}, Align::Left, 1, true, -1);
+    float x = left + 46 + text;
+    for (auto& h : later) {
+      c.text(std::to_wstring(h.hour) + L"h", {x - 2, Top, x + 24, Bottom}, Align::Right, .5f, false, -2);
+      c.glyph(sky(h), {x + 25, Top, x + 47, Bottom}, c.theme.text, .8f, 14);
+      c.text(degrees(h.temp), {x + 48, Top, x + 82, Bottom}, Align::Left, .8f, false, -1);
+      x += 84;
+    }
+    return left + w + 8;
   }
   // The programs with a window, beside the workspaces. Without room for every name only the active one keeps its own.
   void open_apps(Model const& m, float left, float right) {
@@ -607,6 +718,8 @@ class Painter {
       case Page::Downloads: return (m.downloads.empty() ? 120.f : 56 + (std::min)(DownloadRows, int(m.downloads.size())) * 50.f) + 54;
       case Page::Tray: return drawer(m).empty() ? 116.f : 56 + tray_rows(m) * TrayCell + 40;
       case Page::Plugin: return 58 + (has_plugin(m) ? (std::min)(PluginRows, int(m.plugins[m.plugin].items.size())) : 0) * 46.f + 8;
+      case Page::Outputs: return 56 + (std::max)(size_t(1), m.outputs.size()) * 46.f + 52;
+      case Page::Weather: return 56 + (m.weather.state == Weather::Ready ? 72 + m.weather.hours.size() * 32.f : 44) + 74;
       default: return (m.track.empty() ? 428.f : 494.f) + (m.confirm == Act::None ? 0 : 42);
     }
   }
@@ -636,6 +749,8 @@ class Painter {
       case Page::Downloads: return downloads(m);
       case Page::Tray: return tray(m);
       case Page::Plugin: if (has_plugin(m)) plugin(m); return;
+      case Page::Outputs: return outputs(m);
+      case Page::Weather: return weather(m);
       default: return lights(m);
     }
   }
@@ -797,6 +912,46 @@ class Painter {
     if (page) c.glyph(icon::Next, {r.right - 24, y, r.right - 6, y + 52}, c.theme.text, .5f, 10);
   }
   // Separate floating cards rather than one box: controls, room, load, session.
+  static std::wstring output_name(Model const& m) {
+    for (auto& o : m.outputs) if (o.on) return o.name;
+    return L"None";
+  }
+  void outputs(Model const& m) {
+    header(L"Sound output");
+    float y = 56;
+    if (m.outputs.empty()) { c.text(L"No output device found", {Pad, y, FlyoutWidth - Pad, y + 42}, Align::Center, .6f); y += 46; }
+    for (int i = 0; i < int(m.outputs.size()); i++, y += 46) {
+      auto& o = m.outputs[i];
+      control({Pad, y, FlyoutWidth - Pad, y + 42}, Act::OutputPick, i, o.on ? .1f : 0);
+      c.glyph(icon::Vol3, {Pad + 6, y, Pad + 36, y + 42}, o.on ? c.theme.accent : c.theme.text, o.on ? 1 : .6f, 15);
+      c.text(o.name, {Pad + 44, y, FlyoutWidth - Pad - 38, y + 42}, Align::Left, o.on ? 1 : .8f, o.on, -1);
+      if (o.on) c.glyph(icon::Check, {FlyoutWidth - Pad - 34, y, FlyoutWidth - Pad - 6, y + 42}, c.theme.accent, 1, 13);
+    }
+    control({Pad, y + 4, FlyoutWidth - Pad, y + 40}, Act::OutputPick, -1, .06f);
+    c.text(L"Windows sound settings", {Pad, y + 4, FlyoutWidth - Pad, y + 40}, Align::Center, .8f, false, -1);
+  }
+  void weather(Model const& m) {
+    auto& f = m.weather;
+    float y = 56, bottom = flyout_height(m);
+    title(f.place.empty() ? L"Weather" : f.place);
+    if (f.state == Weather::Ready) {
+      c.glyph(sky(f.now), {Pad, y - 4, Pad + 60, y + 60}, c.theme.accent, 1, 38);
+      c.draw(degrees(f.now.temp), {Pad + 72, y - 4, Pad + 172, y + 60}, Align::Left, c.theme.text, 1, 30, true, false);
+      c.text(words(f.now.code), {Pad + 150, y - 4, FlyoutWidth - Pad, y + 60}, Align::Right, .7f);
+      y += 72;
+      for (auto& h : f.hours) {
+        c.text(hour(h.hour), {Pad + 4, y, Pad + 60, y + 32}, Align::Left, .6f, false, -1);
+        c.glyph(sky(h), {Pad + 66, y, Pad + 96, y + 32}, c.theme.text, .9f, 18);
+        c.text(degrees(h.temp), {Pad + 108, y, Pad + 160, y + 32}, Align::Left, 1, true, -1);
+        c.text(h.rain >= 10 ? std::to_wstring(h.rain) + L"% rain" : L"", {Pad + 160, y, FlyoutWidth - Pad, y + 32}, Align::Right, .6f, false, -1);
+        y += 32;
+      }
+    } else c.text(f.state == Weather::Loading ? L"Loading" : f.state == Weather::Unknown ? L"No such place found" : f.state == Weather::Failed ? L"Could not be loaded. Luma tries again." : L"Type a place to see its weather",
+      {Pad, y - 6, FlyoutWidth - Pad, y + 34}, Align::Center, .6f, false, -1);
+    entry(m, L"", bottom - 68);
+    if (!m.typing) c.text(f.place.empty() ? L"Your town" : L"Another place", {Pad + 12, bottom - 68, FlyoutWidth - 50, bottom - 32}, Align::Left, .45f, false, -1);
+    c.text(L"Weather data by Open-Meteo.com", {Pad, bottom - 28, FlyoutWidth - Pad, bottom - 6}, Align::Center, .4f, false, -3);
+  }
   void overview(Model const& m) {
     plate({0, 0, FlyoutWidth, 178});
     control({Pad - 4, 10, Pad + 32, 46}, Act::Mute);
@@ -805,7 +960,7 @@ class Painter {
     c.text(m.audio ? percent(m.volume) : L"None", {FlyoutWidth - Pad - 42, 10, FlyoutWidth - Pad, 46}, Align::Right, .8f);
     tile(0, 56, network_icon(m), L"Network", m.network, m.net != Net::None, Act::Network, false);
     tile(1, 56, icon::Bluetooth, L"Bluetooth", L"Open settings", false, Act::Bluetooth, false);
-    tile(0, 114, icon::Vol3, L"Sound output", L"Open settings", false, Act::Sound, false);
+    tile(0, 114, icon::Vol3, L"Sound output", output_name(m), false, Act::Sound, true);
     tile(1, 114, icon::Gear, L"Settings", L"Windows", false, Act::Settings, false);
 
     plate({0, 186, FlyoutWidth, 242});

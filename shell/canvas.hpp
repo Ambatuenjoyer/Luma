@@ -207,6 +207,16 @@ class Canvas {
     if (!i.second) { i.first = src; if (FAILED(rt->CreateBitmapFromWicBitmap(src.get(), nullptr, i.second.put()))) return; }
     rt->DrawBitmap(i.second.get(), r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
   }
+  void picture(com_ptr<IWICBitmap> const& src, Rect r, float radius) { // Like image, with round corners.
+    com_ptr<ID2D1Layer> layer;
+    com_ptr<ID2D1Factory> f;
+    com_ptr<ID2D1RoundedRectangleGeometry> shape;
+    rt->GetFactory(f.put());
+    if (FAILED(f->CreateRoundedRectangleGeometry(D2D1_ROUNDED_RECT{r, radius, radius}, shape.put())) || FAILED(rt->CreateLayer(nullptr, layer.put()))) return image(src, r);
+    rt->PushLayer(D2D1::LayerParameters(r, shape.get()), layer.get());
+    image(src, r);
+    rt->PopLayer();
+  }
   void text(std::wstring const& s, Rect r, Align a = Align::Left, float alpha = 1, bool bold = false, float delta = 0) {
     draw(s, r, a, theme.text, alpha, theme.size + delta, bold, false);
   }
