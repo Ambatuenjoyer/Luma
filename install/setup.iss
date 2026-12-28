@@ -89,6 +89,7 @@ procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Problem: String;
 begin
+  if Step = usDone then RemoveDir(ExpandConstant('{app}')); // Only if empty. Inno Setup leaves it, because install.ps1 made it.
   if (Step <> usUninstall) or not FileExists(ExpandConstant('{app}\install.ps1')) then exit;
   // From a copy, because install.ps1 removes itself.
   FileCopy(ExpandConstant('{app}\install.ps1'), ExpandConstant('{tmp}\install.ps1'), False);
