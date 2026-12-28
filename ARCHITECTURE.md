@@ -65,7 +65,7 @@ DreamView works for every light. The bars Light Control is set up for (`tuned`) 
 
 ### HTML effects
 
-`ScriptHost.cs` runs effects written for SignalRGB (one HTML file with a canvas and `<meta property>` settings) in hidden WebView2 pages, using the Edge runtime that is part of Windows. Files come from `%LOCALAPPDATA%\GoveeDreamView\effects` and `Documents\WhirlwindFX\Effects`. A page gets no network, no files and no way into Light Control. It draws about 32 pictures a second, shrunk to 64x40, and `RoomStream.cs` lays the lights over that picture. At most four effects run at once. A page closes a few seconds after the last light leaves it, and one that hangs is closed on its own.
+`ScriptHost.cs` runs effects written for SignalRGB (one HTML file with a canvas and `<meta property>` settings) in hidden WebView2 pages, using the Edge runtime that is part of Windows. Files come from `%LOCALAPPDATA%\GoveeDreamView\effects` and `Documents\WhirlwindFX\Effects`. A page gets no network, no files and no way into Light Control. It draws about 32 pictures a second, shrunk to 64x40, and `RoomStream.cs` lays the lights over that picture. At most four effects run at once. Lights go on with their effect after a restart. A page closes a few seconds after the last light leaves it, and one that hangs is closed on its own.
 
 Available to an effect: its settings, live changes, screen colours (`engine.zone`), sound level (`engine.audio.level`) and events. Not available: the sound spectrum (`engine.audio.freq`, `density`, `width`), `engine.vision` and sensor values. `effect.info` names what a file asks for and does not get, and Luma shows it.
 
@@ -81,7 +81,7 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 ### Lights on USB
 
-`UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. **Not yet tried on the real devices**; only the shared path is tested, with a pretend one.
+`UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. All three real devices accept every command; which LEDs light up has only been judged by eye.
 
 Home Assistant would belong behind the same protocol.
 

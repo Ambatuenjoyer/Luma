@@ -32,7 +32,7 @@ namespace GoveeDreamView
                 using (var stream = new RoomStream(() => plain, _ => new TestScreen(), int.Parse(args[3]), usb, scripts))
                 using (var hub = new LightHub(args[2], null, int.Parse(args[3]), int.Parse(args[4]), ips, stream, usb, scripts))
                 using (new GameWatch(hub.Game, args[2] + ".game"))
-                using (new LumaPipe(hub, args[1])) Thread.Sleep(Timeout.Infinite);
+                using (new LumaPipe(hub, args[1])) { hub.Resume(); Thread.Sleep(Timeout.Infinite); }
                 return;
             }
 
@@ -159,9 +159,11 @@ namespace GoveeDreamView
         private readonly UsbLights _usb;
         private readonly ScriptHost _scripts;
         private readonly GameWatch _games;
+        private readonly System.Threading.Timer _rearm;
 
         // --- IAmbient: called from the pipe thread. Streaming state belongs to the UI thread. ---
         string IAmbient.ActiveIp => _running ? _lastIp : null;
+        bool IAmbient.Pending => _retryTimer != null;
         bool IAmbient.Supports(string ip, string sku) => _cfg.DeviceIp == ip || (string.IsNullOrEmpty(_cfg.DeviceIp) && sku == "H6047");
         void IAmbient.Start(string ip) => _ui.Post(_ => { CancelRetry(); Start(); }, null);
         void IAmbient.Stop() => _ui.Send(_ => { CancelRetry(); Stop(); }, null);
@@ -225,6 +227,7 @@ namespace GoveeDreamView
             _scripts = new ScriptHost(Config.DataDirectory, new[] { System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WhirlwindFX", "Effects") },
                 () => ScreenCapture.Open(_cfg.MonitorIndex, _cfg.HdrWhiteNits), EventServer.Port);
             _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.MonitorIndex, c.HdrWhiteNits), usb: _usb, scripts: _scripts);
+            _rearm = new System.Threading.Timer(_ => _stream.Rearm());
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream, usb: _usb, scripts: _scripts);
             _pipe = new LumaPipe(_hub);
             _games = new GameWatch(_hub.Game);
@@ -236,7 +239,7 @@ namespace GoveeDreamView
 
             _steel.SetEnabled(_cfg.SteelSeriesProtection);
             _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-            _startupTimer.Tick += (s,e) => { _startupTimer.Stop(); StartOled(false); StartWithRetry(); };
+            _startupTimer.Tick += (s,e) => { _startupTimer.Stop(); StartOled(false); if (!_hub.Resume()) StartWithRetry(); };
             _startupTimer.Start();
             if (!background) ShowControlWindow();
         }
@@ -296,6 +299,7 @@ namespace GoveeDreamView
             }
             if (e.Mode != PowerModes.Resume) return;
             _usb.Reset();
+            _stream.Rearm(); _rearm.Change(15000, Timeout.Infinite); // again once the network is back
             StartOled(false);
             if (!_running && (_pausedByLock || _pausedByDisplay))
             {
@@ -1001,6 +1005,7 @@ namespace GoveeDreamView
             _startupTimer?.Dispose();
             _launcherTimer.Dispose();
             _pipe.Dispose();
+            _rearm.Dispose();
             _games.Dispose();
             _hub.Dispose();
             _stream.Dispose();

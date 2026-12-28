@@ -71,6 +71,9 @@ namespace GoveeDreamView
             }
         }
 
+        // After sleep a light has left the stream mode, without saying so.
+        public void Rearm() { lock (_gate) foreach (var t in _targets.Values) { t.Armed = 0; t.Started = _clock.ElapsedMilliseconds; } }
+
         public void Remove(string id)
         {
             lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); Leave(t); }

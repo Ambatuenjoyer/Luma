@@ -88,6 +88,8 @@ try:
     os.remove(store + '.game'); check('it closes: back to before', soon(lambda: a.rgb == (0x10, 0x20, 0x30) and not a.stream) and look(A)['look']['color'] == '#102030', a.rgb)
     ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, effect='html:plain.html')
     time.sleep(3); check('the others go on after it was closed', near(at(frame('plain.html'), .2), (0, 255, 0)))
+    ask(op='set', id=B, color='#102030'); time.sleep(3); p.kill(); p.wait(); a.seg = [(0, 0, 0)]; p = start()
+    check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0))) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '')
     ask(op='set', id=A, color='#FFFFFF'); ask(op='set', id=B, color='#FFFFFF'); ask(op='release', id='usb:test')
     check('USB light goes back to its own lighting', not look('usb:test')['own']); time.sleep(6)
     check('nothing runs when no light shows it', not ask(op='effect.info', id='plain.html')['running'])

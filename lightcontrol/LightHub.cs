@@ -55,6 +55,7 @@ namespace GoveeDreamView
     internal interface IAmbient
     {
         string ActiveIp { get; }                 // null when nothing streams
+        bool Pending { get; }                    // not streaming yet, but about to
         bool Supports(string ip, string sku);
         void Start(string ip);
         void Stop();
@@ -90,6 +91,7 @@ namespace GoveeDreamView
         private readonly UsbLights _usb;
         private readonly ScriptHost _scripts;
         private readonly Timer _later;
+        private readonly Dictionary<string, LightLook> _again = new Dictionary<string, LightLook>(); // what moved when the program closed
         private string _open = ""; // scene whose lights are part of the answers, while it is being edited
         private bool _dirty;
         private int _refreshing;
@@ -101,6 +103,11 @@ namespace GoveeDreamView
             _later = new Timer(_ => { lock (_gate) Save(); });
             _file = file; _ambient = ambient; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
             _store = Load(file);
+            foreach (var d in _store.Devices.Where(d => !d.Usb))
+            {
+                var look = _store.Before != null && _store.Before.TryGetValue(d.Id, out var before) ? before : d.Look; // closed during a game
+                if (look.On && (look.Ambient || !string.IsNullOrEmpty(look.Effect))) _again[d.Id] = look.Copy();
+            }
             // Nothing streams yet, so do not claim that a light still moves.
             foreach (var d in _store.Devices.Where(d => !d.Usb)) { d.Look.Ambient = false; d.Look.Effect = ""; }
             foreach (var ip in fixedIps ?? new string[0])
@@ -206,6 +213,29 @@ namespace GoveeDreamView
                 }
                 if (DateTime.UtcNow - _lastRefresh > TimeSpan.FromSeconds(2)) Refresh();
                 return Describe();
+            }
+        }
+
+        // Once at the start: lights that showed an effect go on with it. True when the light bars got one, so the
+        // screen stream must not start over it.
+        public bool Resume()
+        {
+            lock (_gate)
+            {
+                bool bars = false;
+                foreach (var d in _store.Devices)
+                {
+                    if (!_again.TryGetValue(d.Id, out var look)) continue;
+                    bool effect = !string.IsNullOrEmpty(look.Effect);
+                    if (effect && look.Effect.StartsWith(RoomStream.ScriptMark) && (_scripts == null || !_scripts.Has(look.Effect.Substring(RoomStream.ScriptMark.Length)))) continue;
+                    bool tuned = _ambient != null && _ambient.Supports(d.Ip, d.Sku);
+                    if (tuned && !effect) continue; // TrayApp starts that one itself
+                    Log.Write(d.Sku + ": goes on with " + (effect ? look.Effect : "the screen"));
+                    Apply(d, look);
+                    bars |= tuned;
+                }
+                _again.Clear();
+                return bars;
             }
         }
 
@@ -326,7 +356,7 @@ namespace GoveeDreamView
             if (want.Ambient && !tray && _stream == null) want.Ambient = false;
             bool move = _stream != null && want.On && !tray && (want.Ambient || !string.IsNullOrEmpty(want.Effect));
             bool moved = _stream != null && _stream.Has(d.Id);
-            if (streaming && !tray) _ambient.Stop();
+            if (!tray && _ambient != null && (streaming || _ambient.Pending && _ambient.Supports(d.Ip, d.Sku))) _ambient.Stop();
             if (moved && !move) _stream.Remove(d.Id);
             if (move) _stream.Set(d, want);
             else if (tray)
@@ -348,6 +378,7 @@ namespace GoveeDreamView
             }
             d.Look = want;
             d.Touched = DateTime.UtcNow;
+            _later.Change(2000, Timeout.Infinite);
         }
 
         private void Snapshot(RoomScene s)
@@ -485,7 +516,7 @@ namespace GoveeDreamView
                         Log.Write("Found light " + sku);
                         Save();
                     }
-                    else if (d.Ip != ip) { d.Ip = ip; Save(); }
+                    else if (d.Ip != ip) { d.Ip = ip; if (Moving(d)) _stream.Set(d, d.Look); Save(); }
                     return true;
                 }
                 if (Str(msg, "cmd") != "devStatus") return false;
