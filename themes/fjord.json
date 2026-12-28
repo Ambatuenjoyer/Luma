@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "Fjord",
+  "surface": "#0C1621",
+  "text": "#E5F0FA",
+  "accent": "#25B7EF",
+  "inactive": "#465366",
+  "wallpaper_accent": false,
+  "opacity": 88,
+  "blur": 22,
+  "radius": 12,
+  "border": 2,
+  "gap": 12,
+  "padding": 10,
+  "font": "Segoe UI Variable",
+  "font_size": 13,
+  "animation_ms": 150
+}

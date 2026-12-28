@@ -1,0 +1,300 @@
+// Where the Model's data comes from. Documented, event-driven APIs unless marked.
+#pragma once
+#include "view.hpp"
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <winrt/Windows.Networking.Connectivity.h>
+#include <winrt/Windows.Media.Control.h>
+#include <bluetoothapis.h>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+namespace luma {
+constexpr UINT WM_AUDIO = WM_APP + 1, WM_NETWORK = WM_APP + 2, WM_DESKTOPS = WM_APP + 3, WM_LIGHTS = WM_APP + 4, WM_MEDIA = WM_APP + 5;
+
+class Audio {
+  HWND owner;
+  com_ptr<IMMDeviceEnumerator> devices;
+  com_ptr<IAudioEndpointVolume> endpoint;
+  struct Events : winrt::implements<Events, IAudioEndpointVolumeCallback, IMMNotificationClient> {
+    HWND wnd;
+    explicit Events(HWND w) : wnd(w) {}
+    HRESULT __stdcall OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) noexcept override { PostMessageW(wnd, WM_AUDIO, 0, 0); return S_OK; }
+    HRESULT __stdcall OnDefaultDeviceChanged(EDataFlow f, ERole r, LPCWSTR) noexcept override {
+      if (f == eRender && r == eConsole) PostMessageW(wnd, WM_AUDIO, 1, 0);
+      return S_OK;
+    }
+    HRESULT __stdcall OnDeviceStateChanged(LPCWSTR, DWORD) noexcept override { return S_OK; }
+    HRESULT __stdcall OnDeviceAdded(LPCWSTR) noexcept override { return S_OK; }
+    HRESULT __stdcall OnDeviceRemoved(LPCWSTR) noexcept override { return S_OK; }
+    HRESULT __stdcall OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) noexcept override { return S_OK; }
+  };
+  com_ptr<Events> events;
+ public:
+  explicit Audio(HWND w) : owner(w), events(winrt::make_self<Events>(w)) {
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))))
+      devices->RegisterEndpointNotificationCallback(events.get());
+    open();
+  }
+  ~Audio() {
+    if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
+    if (devices) devices->UnregisterEndpointNotificationCallback(events.get());
+  }
+  void open() {
+    if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
+    endpoint = nullptr;
+    com_ptr<IMMDevice> d;
+    if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, d.put())) &&
+        SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, endpoint.put_void())))
+      endpoint->RegisterControlChangeNotify(events.get());
+  }
+  void read(Model& m) {
+    BOOL mute = FALSE;
+    m.audio = endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&m.volume)) && SUCCEEDED(endpoint->GetMute(&mute));
+    m.muted = mute;
+  }
+  void set(float v) {
+    if (!endpoint) return;
+    endpoint->SetMasterVolumeLevelScalar(std::clamp(v, 0.f, 1.f), nullptr);
+    endpoint->SetMute(FALSE, nullptr);
+  }
+  void mute(bool on) { if (endpoint) endpoint->SetMute(on, nullptr); }
+};
+
+class Network {
+  using Info = winrt::Windows::Networking::Connectivity::NetworkInformation;
+  winrt::event_token token;
+ public:
+  explicit Network(HWND w) { token = Info::NetworkStatusChanged([w](auto&&) { PostMessageW(w, WM_NETWORK, 0, 0); }); }
+  ~Network() { Info::NetworkStatusChanged(token); }
+  static void read(Model& m) {
+    m.net = Net::None; m.network = L"Offline";
+    try {
+      if (auto p = Info::GetInternetConnectionProfile()) {
+        m.net = p.IsWlanConnectionProfile() ? Net::Wifi : Net::Wired;
+        m.network = p.ProfileName();
+      }
+    } catch (...) {}
+  }
+};
+
+class Load {
+  ULONGLONG idle = 0, total = 0;
+ public:
+  void read(Model& m) {
+    auto n = [](FILETIME f) { return ULONGLONG(f.dwHighDateTime) << 32 | f.dwLowDateTime; };
+    FILETIME i, k, u;
+    if (GetSystemTimes(&i, &k, &u)) {
+      ULONGLONG t = n(k) + n(u); // Kernel time already includes idle time.
+      if (total && t > total) m.cpu = std::clamp(1 - float(n(i) - idle) / float(t - total), 0.f, 1.f);
+      idle = n(i); total = t;
+    }
+    MEMORYSTATUSEX s{sizeof s};
+    if (GlobalMemoryStatusEx(&s)) m.memory = s.dwMemoryLoad / 100.f;
+    ULARGE_INTEGER room{}, size{};
+    if (GetDiskFreeSpaceExW(nullptr, nullptr, &size, &room) && size.QuadPart) m.disk = 1 - float(double(room.QuadPart) / double(size.QuadPart));
+    SYSTEM_POWER_STATUS p{};
+    m.battery = GetSystemPowerStatus(&p) && !(p.BatteryFlag & 128) && p.BatteryLifePercent <= 100 ? p.BatteryLifePercent : -1;
+  }
+};
+
+inline void key_chord(std::initializer_list<WORD> keys) {
+  std::vector<INPUT> in;
+  auto add = [&](WORD vk, DWORD up) {
+    INPUT i{INPUT_KEYBOARD};
+    i.ki.wVk = vk;
+    i.ki.dwFlags = up | (vk == VK_LWIN || vk == VK_LEFT || vk == VK_RIGHT ? KEYEVENTF_EXTENDEDKEY : 0);
+    in.push_back(i);
+  };
+  for (auto k : keys) add(k, 0);
+  for (auto i = keys.end(); i != keys.begin();) add(*--i, KEYEVENTF_KEYUP);
+  SendInput(UINT(in.size()), in.data(), sizeof(INPUT));
+}
+
+// UNDOCUMENTED, replaceable: Windows has no public API to list or switch virtual
+// desktops. This reads Explorer's registry state and switches with its own
+// Ctrl+Win+Arrow shortcut. If the layout changes, the bar shows one desktop.
+class Desktops {
+  HKEY key = nullptr;
+  HANDLE changed = nullptr, wait = nullptr;
+  HWND owner;
+  void arm() { if (key) RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC, changed, TRUE); }
+ public:
+  explicit Desktops(HWND w) : owner(w) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops", 0, KEY_READ, &key)) { key = nullptr; return; }
+    changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    arm();
+    RegisterWaitForSingleObject(&wait, changed, [](void* p, BOOLEAN) {
+      auto self = static_cast<Desktops*>(p);
+      self->arm();
+      PostMessageW(self->owner, WM_DESKTOPS, 0, 0);
+    }, this, INFINITE, WT_EXECUTEDEFAULT);
+  }
+  ~Desktops() {
+    if (wait) UnregisterWaitEx(wait, INVALID_HANDLE_VALUE);
+    if (key) RegCloseKey(key);
+    if (changed) CloseHandle(changed);
+  }
+  void read(Model& m) {
+    m.desktops = 1; m.current = 0;
+    if (!key) return;
+    GUID now{}, ids[64]{};
+    DWORD a = sizeof now, b = sizeof ids;
+    if (RegGetValueW(key, nullptr, L"VirtualDesktopIDs", RRF_RT_REG_BINARY, nullptr, ids, &b) || b < sizeof(GUID)) return;
+    m.desktops = int(b / sizeof(GUID));
+    if (RegGetValueW(key, nullptr, L"CurrentVirtualDesktop", RRF_RT_REG_BINARY, nullptr, &now, &a)) return;
+    for (int i = 0; i < m.desktops; i++) if (ids[i] == now) m.current = i;
+  }
+  static void go(Model const& m, int target) {
+    for (int i = m.current; i != target; i += target > i ? 1 : -1)
+      key_chord({VK_CONTROL, VK_LWIN, WORD(target > i ? VK_RIGHT : VK_LEFT)});
+  }
+};
+
+// What is playing, from the same documented source as Windows' own media controls. Works with any
+// player or browser that reports to it. One worker thread does all the talking and waiting: a player
+// that does not answer can hold that thread up, but never Luma's windows.
+class Media {
+ public:
+  struct State { std::wstring track, artist; bool playing = false; };
+  explicit Media(HWND w) : d(std::make_shared<Data>()) { d->wnd = w; std::thread([d = d] { work(d); }).detach(); }
+  ~Media() { { std::scoped_lock l(d->lock); d->wnd = nullptr; } d->wake.notify_all(); }
+  void toggle() { send(0); }
+  void back() { send(-1); }
+  void skip() { send(1); }
+ private:
+  using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+  using Session = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
+  struct Data { std::mutex lock; std::condition_variable wake; HWND wnd = nullptr; bool changed = true; std::vector<int> presses; };
+  std::shared_ptr<Data> d;
+  void send(int press) { { std::scoped_lock l(d->lock); if (d->presses.size() < 8) d->presses.push_back(press); } d->wake.notify_all(); }
+  static void work(std::shared_ptr<Data> d) {
+    auto changed = [weak = std::weak_ptr(d)](auto&&, auto&&) { if (auto d = weak.lock()) { { std::scoped_lock l(d->lock); d->changed = true; } d->wake.notify_all(); } };
+    Manager manager{nullptr};
+    Session session{nullptr};
+    winrt::event_token props, play;
+    for (;;) {
+      std::vector<int> presses;
+      HWND w;
+      {
+        std::unique_lock l(d->lock);
+        d->wake.wait(l, [&] { return !d->wnd || d->changed || !d->presses.empty(); });
+        if (!d->wnd) return;
+        w = d->wnd; d->changed = false; presses.swap(d->presses);
+      }
+      try {
+        if (!manager) { manager = Manager::RequestAsync().get(); manager.CurrentSessionChanged(changed); }
+        for (int p : presses) if (session) { if (!p) session.TryTogglePlayPauseAsync(); else if (p < 0) session.TrySkipPreviousAsync(); else session.TrySkipNextAsync(); }
+        auto now = manager.GetCurrentSession();
+        if (now != session) {
+          try { if (session) { session.MediaPropertiesChanged(props); session.PlaybackInfoChanged(play); } } catch (...) {}
+          session = now;
+          if (now) { props = now.MediaPropertiesChanged(changed); play = now.PlaybackInfoChanged(changed); }
+        }
+        auto s = std::make_unique<State>();
+        if (now) {
+          auto ask = now.TryGetMediaPropertiesAsync();
+          if (ask.wait_for(std::chrono::seconds(3)) != winrt::Windows::Foundation::AsyncStatus::Completed) continue;
+          auto p = ask.GetResults();
+          s->track = p.Title(); s->artist = p.Artist();
+          s->playing = now.GetPlaybackInfo().PlaybackStatus() == winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        }
+        if (PostMessageW(w, WM_MEDIA, 0, LPARAM(s.get()))) s.release();
+      } catch (...) { session = nullptr; } // A player that just closed, or a Windows edition without media features.
+      Sleep(60); // Players report one change in several pieces.
+    }
+  }
+};
+inline int bluetooth_on() {
+  BLUETOOTH_FIND_RADIO_PARAMS p{sizeof p};
+  HANDLE radio = nullptr;
+  auto find = BluetoothFindFirstRadio(&p, &radio);
+  if (!find) return -1;
+  CloseHandle(radio);
+  BluetoothFindRadioClose(find);
+  return 1;
+}
+
+// Lighting stays in Light Control, the only program that talks to the lights. Luma sends it one JSON
+// request at a time over a local pipe and gets the whole state back. See lightcontrol/LightHub.cs.
+class Lights {
+ public:
+  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes; std::wstring scene; };
+  static inline std::wstring pipe = L"\\\\.\\pipe\\LightControl.v1";
+  using Json = winrt::Windows::Data::Json::JsonValue;
+  static void send(HWND w, std::wstring request) {
+    std::thread([w, request] {
+      auto r = new Reply(call(request));
+      if (!PostMessageW(w, WM_LIGHTS, 0, LPARAM(r))) delete r;
+    }).detach();
+  }
+  static std::wstring make(wchar_t const* op, std::wstring const& id = L"", wchar_t const* field = nullptr, winrt::Windows::Data::Json::IJsonValue const& value = nullptr) {
+    winrt::Windows::Data::Json::JsonObject o;
+    o.Insert(L"op", Json::CreateStringValue(op));
+    if (!id.empty()) o.Insert(L"id", Json::CreateStringValue(id));
+    if (field) o.Insert(field, value);
+    return std::wstring(o.Stringify());
+  }
+  static std::wstring make_in(std::wstring const& scene, std::wstring const& light, wchar_t const* field, winrt::Windows::Data::Json::IJsonValue const& value) {
+    auto o = winrt::Windows::Data::Json::JsonObject::Parse(make(L"scene.light", scene, field, value));
+    o.Insert(L"light", text(light));
+    return std::wstring(o.Stringify());
+  }
+  static winrt::Windows::Data::Json::IJsonValue colors(std::vector<unsigned> const& all) {
+    winrt::Windows::Data::Json::JsonArray a;
+    for (auto c : all) a.Append(rgb(c));
+    return a;
+  }
+  static Json text(std::wstring const& s) { return Json::CreateStringValue(s); }
+  static Json number(double n) { return Json::CreateNumberValue(n); }
+  static Json flag(bool b) { return Json::CreateBooleanValue(b); }
+  static Json rgb(unsigned c) { wchar_t hex[8]; swprintf_s(hex, L"#%06X", c & 0xffffff); return text(hex); }
+ private:
+  static unsigned hex(winrt::hstring const& s) { return unsigned(std::stoul(std::wstring(s).substr(1), nullptr, 16)) & 0xffffff; }
+  static void look(Light& l, winrt::Windows::Data::Json::JsonObject const& o) {
+    l.on = o.GetNamedBoolean(L"on"); l.color = hex(o.GetNamedString(L"color"));
+    l.brightness = std::clamp(int(o.GetNamedNumber(L"brightness")), 0, 100);
+    l.kelvin = int(o.GetNamedNumber(L"kelvin", 0));
+    if (l.kelvin) l.kelvin = std::clamp(l.kelvin, KelvinLow, KelvinHigh);
+    l.follow = o.GetNamedBoolean(L"ambient", false); l.effect = o.GetNamedString(L"effect", L"");
+    l.speed = std::clamp(int(o.GetNamedNumber(L"speed", 40)), 1, 100);
+    l.palette.clear();
+    for (auto v : o.GetNamedArray(L"palette", {})) l.palette.push_back(hex(v.GetString()));
+  }
+  static Reply call(std::wstring const& request) {
+    using namespace winrt::Windows::Data::Json;
+    Reply r;
+    auto in = winrt::to_string(request);
+    std::string out(65536, 0);
+    DWORD n = 0;
+    if (!CallNamedPipeW(pipe.c_str(), in.data(), DWORD(in.size()), out.data(), DWORD(out.size()), &n, 1000)) return r;
+    out.resize(n);
+    try {
+      auto all = JsonObject::Parse(winrt::to_hstring(out));
+      if (all.HasKey(L"error")) { r.online = r.refused = true; return r; }
+      for (auto v : all.GetNamedArray(L"devices")) {
+        auto o = v.GetObject();
+        Light l;
+        l.id = o.GetNamedString(L"id"); l.name = o.GetNamedString(L"name");
+        l.online = o.GetNamedBoolean(L"online", true); l.icon = o.GetNamedString(L"icon", L"bulb");
+        l.area = o.GetNamedString(L"area", L"all"); l.split = o.GetNamedBoolean(L"split", false); l.flip = o.GetNamedBoolean(L"flip", false);
+        l.tuned = o.GetNamedBoolean(L"tuned", false);
+        look(l, o.GetNamedObject(L"look"));
+        r.lights.push_back(l);
+      }
+      for (auto v : all.GetNamedArray(L"scenes")) r.scenes.push_back({std::wstring(v.GetObject().GetNamedString(L"id")), std::wstring(v.GetObject().GetNamedString(L"name"))});
+      auto open = all.GetNamedObject(L"open", JsonObject());
+      for (auto l : r.lights) {
+        l.in = open.HasKey(l.id);
+        if (l.in) look(l, open.GetNamedObject(l.id));
+        r.open.push_back(l);
+      }
+      r.scene = all.GetNamedString(L"scene", L""); r.dirty = all.GetNamedBoolean(L"dirty", false);
+      r.online = true;
+    } catch (...) { r = {}; }
+    return r;
+  }
+};
+
+}

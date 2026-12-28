@@ -1,0 +1,1953 @@
+// Luma shell: top bar and quick settings. Own windows, no code in Explorer.
+//   luma-shell              run
+//   luma-shell --dock       hide the Windows taskbar and use Luma's own dock instead
+//   luma-shell --restore-taskbar  bring the Windows taskbar back by hand
+//   luma-shell --exit       close a running instance and release its screen space
+//   luma-shell --open [lights|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
+//   luma-shell --keep-windows-key  leave the Windows key to Windows
+//   luma-shell --lights NAME  use another local pipe for lighting, for tests
+//   luma-shell --preview D  render PNGs to folder D without opening a window
+//   luma-shell --log F    append window and input events to file F, for diagnosis
+//   luma-shell --smoke [S]  open real windows off-screen for 6 s or more, reserve nothing
+#include "system.hpp"
+#include "apps.hpp"
+#include "search.hpp"
+#include "panels.hpp"
+#include "tray.hpp"
+#include "../menu/skin.hpp"
+#include <d3d11.h>
+#include <dxgi1_3.h>
+#include <dcomp.h>
+#include <dwmapi.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <shellscalingapi.h>
+#include <wincodec.h>
+#include <windowsx.h>
+#include <powrprof.h>
+#include <psapi.h>
+#include <atomic>
+#include <cstdio>
+#include <share.h>
+#include <thread>
+#include <memory>
+#undef GetObject
+using namespace luma;
+constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13;
+
+// Off unless --log is given. Never records window titles.
+FILE* trace_file = nullptr;
+template <class... A> void trace(char const* f, A... a) {
+  if (!trace_file) return;
+  fprintf(trace_file, "%llu ", GetTickCount64());
+  fprintf(trace_file, f, a...);
+  fputc('\n', trace_file);
+  fflush(trace_file);
+}
+
+struct Graphics {
+  com_ptr<ID3D11Device> d3d;
+  com_ptr<ID2D1Factory1> d2d;
+  com_ptr<ID2D1Device> device;
+  com_ptr<IDWriteFactory> write;
+  com_ptr<IDCompositionDevice> comp;
+  bool software() const { // Microsoft Basic Render Driver: no GPU, as in the lab guest.
+    com_ptr<IDXGIAdapter> a;
+    DXGI_ADAPTER_DESC d{};
+    return SUCCEEDED(d3d.as<IDXGIDevice>()->GetAdapter(a.put())) && SUCCEEDED(a->GetDesc(&d)) && d.VendorId == 0x1414 && d.DeviceId == 0x8c;
+  }
+  Graphics() {
+    for (auto type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP})
+      if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED,
+          nullptr, 0, D3D11_SDK_VERSION, d3d.put(), nullptr, nullptr))) break;
+    winrt::check_pointer(d3d.get());
+    auto dxgi = d3d.as<IDXGIDevice>();
+    check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()));
+    check_hresult(d2d->CreateDevice(dxgi.get(), device.put()));
+    check_hresult(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<::IUnknown**>(write.put())));
+    check_hresult(DCompositionCreateDevice(dxgi.get(), IID_PPV_ARGS(comp.put())));
+  }
+};
+
+// One window's GPU surface. Draws only when something changed.
+class Surface {
+  Graphics& g;
+  com_ptr<IDXGISwapChain1> chain;
+  com_ptr<ID2D1DeviceContext> ctx;
+  com_ptr<IDCompositionTarget> target;
+  com_ptr<IDCompositionVisual> visual;
+  UINT w = 0, h = 0;
+ public:
+  std::unique_ptr<Canvas> canvas;
+  Surface(Graphics& graphics, HWND wnd, Theme const& t) : g(graphics) {
+    check_hresult(g.device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ctx.put()));
+    check_hresult(g.comp->CreateTargetForHwnd(wnd, TRUE, target.put()));
+    check_hresult(g.comp->CreateVisual(visual.put()));
+    check_hresult(target->SetRoot(visual.get()));
+    canvas = std::make_unique<Canvas>(ctx.as<ID2D1RenderTarget>(), g.write, t);
+  }
+  template <class F> void draw(UINT width, UINT height, UINT dpi, F&& paint) {
+    if (!width || !height) return;
+    if (!chain || w != width || h != height) {
+      ctx->SetTarget(nullptr);
+      if (chain) check_hresult(chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0));
+      else {
+        com_ptr<IDXGIAdapter> adapter;
+        com_ptr<IDXGIFactory2> factory;
+        check_hresult(g.d3d.as<IDXGIDevice>()->GetAdapter(adapter.put()));
+        check_hresult(adapter->GetParent(IID_PPV_ARGS(factory.put())));
+        DXGI_SWAP_CHAIN_DESC1 d{width, height, DXGI_FORMAT_B8G8R8A8_UNORM, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT, 2,
+          DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED, 0};
+        check_hresult(factory->CreateSwapChainForComposition(g.d3d.get(), &d, nullptr, chain.put()));
+        check_hresult(visual->SetContent(chain.get()));
+      }
+      w = width; h = height;
+    }
+    com_ptr<IDXGISurface> back;
+    check_hresult(chain->GetBuffer(0, IID_PPV_ARGS(back.put())));
+    com_ptr<ID2D1Bitmap1> bitmap;
+    auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+      {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, float(dpi), float(dpi));
+    check_hresult(ctx->CreateBitmapFromDxgiSurface(back.get(), &props, bitmap.put()));
+    ctx->SetTarget(bitmap.get());
+    ctx->SetDpi(float(dpi), float(dpi));
+    ctx->BeginDraw();
+    paint(*canvas);
+    HRESULT hr = ctx->EndDraw();
+    ctx->SetTarget(nullptr);
+    check_hresult(hr);
+    check_hresult(chain->Present(1, 0));
+    check_hresult(g.comp->Commit());
+  }
+  // Ease-out slide, run by the compositor: no redraws and no timer here.
+  void slide(float x, float y, int ms) {
+    BOOL on = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+    if (!on || ms <= 0) return;
+    auto curve = [&](float from) {
+      com_ptr<IDCompositionAnimation> a;
+      check_hresult(g.comp->CreateAnimation(a.put()));
+      float d = ms / 1000.f;
+      a->AddCubic(0, from, -3 * from / d, 3 * from / (d * d), -from / (d * d * d));
+      a->End(d, 0);
+      return a;
+    };
+    if (x) visual->SetOffsetX(curve(x).get()); else visual->SetOffsetX(0.f);
+    if (y) visual->SetOffsetY(curve(y).get()); else visual->SetOffsetY(0.f);
+    com_ptr<IDCompositionEffectGroup> group;
+    com_ptr<IDCompositionAnimation> in;
+    if (SUCCEEDED(g.comp->CreateEffectGroup(group.put())) && SUCCEEDED(g.comp->CreateAnimation(in.put()))) {
+      float d = ms / 1000.f;
+      in->AddCubic(0, 0, 2 / d, -1 / (d * d), 0);
+      in->End(d, 1);
+      group->SetOpacity(in.get());
+      visual->SetEffect(group.get());
+    }
+    g.comp->Commit();
+  }
+};
+
+bool transparency() {
+  DWORD on = 0, n = sizeof on;
+  HIGHCONTRASTW hc{sizeof hc};
+  SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0);
+  return !(hc.dwFlags & HCF_HIGHCONTRASTON) && !RegGetValueW(HKEY_CURRENT_USER,
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &on, &n) && on;
+}
+// Windows draws its documented acrylic only behind the active window, and the bar and dock never are.
+// This older call blurs behind any window but is not documented, so it stays in this one place:
+// where it is missing, material() below falls back to the documented one.
+bool blur(HWND w, Theme const& t) {
+  struct Policy { int state, flags; unsigned color; int animation; } p{4 /*acrylic*/, 0, 0x20000000u | (t.surface & 255) << 16 | (t.surface & 0xFF00) | (t.surface >> 16 & 255), 0};
+  struct Data { int attribute; void* data; SIZE_T size; } d{19 /*accent policy*/, &p, sizeof p};
+  static auto set = (BOOL(WINAPI*)(HWND, Data*))GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute");
+  return set && set(w, &d);
+}
+// Glass behind our own translucent pixels.
+void material(HWND w, Theme const& t, bool round) {
+  MARGINS all{-1, -1, -1, -1};
+  DwmExtendFrameIntoClientArea(w, &all);
+  int backdrop = blur(w, t) ? 1 /*none, the blur is there already*/ : 3 /*DWMSBT_TRANSIENTWINDOW*/, corner = round ? 2 : 1;
+  BOOL dark = t.dark();
+  DwmSetWindowAttribute(w, 20 /*USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof dark);
+  DwmSetWindowAttribute(w, 38 /*SYSTEMBACKDROP_TYPE*/, &backdrop, sizeof backdrop);
+  DwmSetWindowAttribute(w, 33 /*WINDOW_CORNER_PREFERENCE*/, &corner, sizeof corner);
+}
+
+double now_ms() { // GetTickCount64 moves in 16 ms jumps, which shows on a fast monitor.
+  static LARGE_INTEGER const f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return q; }();
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return t.QuadPart * 1000. / f.QuadPart;
+}
+bool animations() { BOOL on = TRUE; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0); return on; }
+// Moves whole windows, because the glass belongs to the window: moving only the content leaves it standing.
+// A helper thread waits for each screen refresh while something moves; the moving happens on the UI thread.
+class Glides {
+  struct One { HWND w; POINT rest; double from, to, start, ms; bool hide, fade = false; std::shared_ptr<void> keep; }; // keep: drawing of a closed panel, until it is gone.
+  std::vector<One> all;
+  std::thread beat;
+  std::atomic<bool> run = false, pending = false;
+  static double at(One const& o, double now) {
+    double t = std::clamp((now - o.start) / o.ms, 0., 1.), u = 1 - t;
+    return o.from + (o.to - o.from) * (o.hide ? t * t : 1 - u * u * u);
+  }
+  static void show(One const& o, double now) {
+    if (!o.fade) return;
+    double t = std::clamp((now - o.start) / (o.ms * (o.hide ? 1 : .8)), 0., 1.);
+    SetLayeredWindowAttributes(o.w, 0, BYTE(255 * (o.hide ? 1 - t : t)), LWA_ALPHA);
+  }
+  static void end(One& o) { if (o.keep) { o.keep.reset(); DestroyWindow(o.w); } else ShowWindow(o.w, SW_HIDE); }
+  static void put(One const& o, double y) { SetWindowPos(o.w, nullptr, o.rest.x, o.rest.y + int(std::lround(y)), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+  auto find(HWND w) { return std::find_if(all.begin(), all.end(), [&](One& o) { return o.w == w; }); }
+ public:
+  HWND hub = nullptr;
+  ~Glides() { run = false; if (beat.joinable()) beat.join(); }
+  // From `from` pixels below its place to `to`. Call before showing the window.
+  // `fade` needs a layered window. With `keep` the window is closed at the end, not only hidden.
+  void start(HWND w, double from, double to, int ms, bool hide = false, bool fade = false, std::shared_ptr<void> keep = nullptr) {
+    double now = now_ms();
+    RECT r;
+    GetWindowRect(w, &r);
+    POINT rest{r.left, r.top};
+    if (auto i = find(w); i != all.end()) { from = at(*i, now); rest = i->rest; all.erase(i); }
+    One o{w, rest, from, to, now, double((std::max)(ms, 1)), hide, fade, std::move(keep)};
+    if (ms <= 0 || !animations()) { if (fade) SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA); if (hide) end(o); put(o, 0); return; }
+    show(o, now);
+    all.push_back(o);
+    put(o, from);
+    if (run) return;
+    if (beat.joinable()) beat.join();
+    run = true; pending = false;
+    beat = std::thread([this] { while (run) { if (FAILED(DwmFlush())) Sleep(8); if (run && !pending.exchange(true)) PostMessageW(hub, WM_GLIDE, 0, 0); } });
+  }
+  double last = 0, worst = 0;
+  int frames = 0;
+  void frame() {
+    pending = false;
+    double now = now_ms();
+    if (frames++) worst = (std::max)(worst, now - last);
+    last = now;
+    for (auto& o : std::vector<One>(all)) {
+      bool done = now - o.start >= o.ms;
+      if (IsWindow(o.w)) show(o, now);
+      if (done && o.hide) end(o);
+      if (IsWindow(o.w)) put(o, done ? 0 : at(o, now));
+      if (done || !IsWindow(o.w)) if (auto i = find(o.w); i != all.end()) all.erase(i);
+    }
+    if (all.empty()) { run = false; trace("glide: %d frames, longest gap %.1f ms", frames, worst); frames = 0; worst = 0; }
+  }
+  // Panels still fading out go at once, so a new one never lies on top of them.
+  void clear() { for (auto& o : std::vector<One>(all)) if (o.keep) { std::erase_if(all, [&](One& x) { return x.w == o.w; }); end(o); } }
+  // The window's place changed. True while it is moving: then the glide takes it there.
+  bool rest(HWND w, int x, int y) { auto i = find(w); if (i == all.end()) return false; i->rest = {x, y}; return true; }
+};
+
+class Shell;
+// One floating dock on the primary monitor. Takes no space: it leaves while a window is open there and
+// comes back when the pointer touches the bottom edge of the screen.
+struct Dock {
+  Shell& shell;
+  HWND wnd = nullptr, tip = nullptr, edge = nullptr;
+  bool registered = false, covered = false, placing = false, away = false, menu = false;
+  RECT zone{}; // From the dock down to the edge: the pointer in here keeps it.
+  float room = 0;
+  std::unique_ptr<Surface> surface;
+  View view;
+  explicit Dock(Shell& s) : shell(s) {}
+  ~Dock();
+  void create();
+  int press = -1, from = 0; // App under the pressed button, and where the press began.
+  bool moving = false, peek = false;
+  void place();
+  void paint();
+  void label();
+  void show();
+  void hide();
+  bool crowded() const;
+  void settle();
+  static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
+  static LRESULT CALLBACK edge_proc(HWND, UINT, WPARAM, LPARAM);
+};
+// Search apps, settings and files. Opened from the bar or with Alt+Space.
+struct Search {
+  Shell& shell;
+  HWND wnd = nullptr;
+  std::unique_ptr<Surface> surface;
+  View view;
+  Query query;
+  Finder finder;
+  bool asked = false; // For a fresh list, since it opened.
+  int request = 0;
+  explicit Search(Shell& s) : shell(s) {}
+  ~Search() { close(); }
+  void toggle(bool start = false);
+  void close();
+  void home();
+  void session(Act);
+  void menu(Found const&, POINT);
+  void save_pins();
+  ULONGLONG closed = 0;
+  bool was_start = false;
+  void changed();
+  void size();
+  void paint();
+  void open(int i, bool folder);
+  static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
+};
+struct Bar {
+  Shell& shell;
+  HMONITOR monitor;
+  bool primary, reserved = false, covered = false, placing = false;
+  HWND wnd = nullptr;
+  std::unique_ptr<Surface> surface;
+  View view;
+  Bar(Shell& s, HMONITOR m, bool p) : shell(s), monitor(m), primary(p) {}
+  ~Bar();
+  void create();
+  void place();
+  void paint();
+  static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
+};
+
+class Shell {
+ public:
+  HINSTANCE inst;
+  bool smoke, takeover;
+  Theme theme;
+  Model model;
+  Graphics graphics;
+  HWND hub = nullptr, flyout = nullptr;
+  UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+  std::vector<std::unique_ptr<Bar>> bars;
+  std::unique_ptr<Surface> panel;
+  View view;
+  POINT anchor{};
+  int drag = -1;
+  com_ptr<IWICImagingFactory> wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
+  std::vector<std::wstring> requests; // Waiting for Light Control: one request at a time, in order.
+  Glides glides;
+  std::unique_ptr<Tray> tray;
+  ULONGLONG announced = 0, tray_time = 0, replaced = 0, waiting = 0;
+  int tray_last = -1; // The icon clicked before.
+  std::wstring carried; // Key of the icon under the pressed button.
+  POINT carried_from{};
+  bool carrying = false;
+  Skin* skin = nullptr;
+  std::wstring live;                  // Newest value of a light slider that is being dragged.
+  bool asking = false, naming_new = false;
+  int ticks = 0;
+  ULONGLONG closed = 0;
+  std::unique_ptr<luma::Audio> audio;
+  std::unique_ptr<luma::Network> network;
+  std::unique_ptr<luma::Desktops> desktops;
+  Load load;
+  Apps apps;
+  std::unique_ptr<Dock> dock;
+  std::unique_ptr<Search> search;
+  std::unique_ptr<luma::Media> media;
+  std::unique_ptr<DownloadFolder> downloads;
+  std::unique_ptr<Agenda> agenda;
+  std::unique_ptr<WinKey> winkey;
+  Plugins plugins;
+  std::map<std::wstring, com_ptr<IWICBitmap>> note_icons;
+  long long seen = 0; // Newest notification the person has looked at.
+  std::wstring folder;
+  bool wide = false; // The pop-up is a reminder, not the volume.
+  HWND popup = nullptr;
+  std::unique_ptr<Surface> popup_surface;
+  UINT shellHook = RegisterWindowMessageW(L"SHELLHOOK");
+  HWINEVENTHOOK foreground = nullptr, naming = nullptr;
+  static inline Shell* self = nullptr;
+
+  Shell(HINSTANCE i, Theme t, bool s, bool hide, bool win) : inst(i), smoke(s), takeover(hide && !s), theme(std::move(t)) {
+    self = this;
+    if (!transparency()) theme.opacity = 1;
+    theme.drawn_glass = graphics.software();
+    auto reg = [&](wchar_t const* name, WNDPROC p) {
+      WNDCLASSW c{};
+      c.lpfnWndProc = p; c.hInstance = inst; c.lpszClassName = name; c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+      RegisterClassW(&c);
+    };
+    reg(BarClass, Bar::proc); reg(FlyoutClass, flyout_proc); reg(HubClass, hub_proc); reg(DockClass, Dock::proc); reg(SearchClass, Search::proc); reg(PopupClass, DefWindowProcW); reg(EdgeClass, Dock::edge_proc);
+    // Hidden top-level window: message-only windows miss display and shell broadcasts.
+    hub = CreateWindowExW(WS_EX_TOOLWINDOW, HubClass, L"Luma", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    winrt::check_pointer(hub);
+    glides.hub = hub;
+    audio = std::make_unique<Audio>(hub);
+    network = std::make_unique<luma::Network>(hub);
+    desktops = std::make_unique<Desktops>(hub);
+    audio->read(model); luma::Network::read(model); desktops->read(model); load.read(model); clock();
+    foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, on_window, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    track(GetForegroundWindow());
+    if (!smoke) folder = own_folder();
+    apps.pinned(model.apps, smoke ? "" : slurp(folder + L"\\dock.txt"));
+    apps.refresh(model.apps);
+    RegisterShellHookWindow(hub);
+    if (takeover) { NativeTaskbar::hide(); NativeTaskbar::spawn_guard(); }
+    if (!smoke) { // A test run reads and writes none of the person's own things.
+      agenda = std::make_unique<Agenda>(folder + L"\\calendar.json");
+      agenda->load(model);
+      downloads = std::make_unique<DownloadFolder>(hub);
+      downloads->read(model);
+      seen = std::time(nullptr);
+      Notes::request();
+    }
+    names();
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    auto home = std::filesystem::path(exe).parent_path();
+    std::vector<std::wstring> from{home / L"plugins", home.parent_path().parent_path() / L"plugins"};
+    if (!smoke) from.push_back(folder + L"\\plugins");
+    model.plugins = plugins.load(from);
+    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
+    if (model.shelf.empty()) { model.shelf.push_back(L"tray"); for (int i = 0; i < int(model.plugins.size()); i++) model.shelf.push_back(Painter::key(model, Act::Plugin, i)); }
+    build();
+    search = std::make_unique<Search>(*this);
+    if (!smoke) search->finder.refresh();
+    media = std::make_unique<luma::Media>(hub);
+    model.bluetooth = bluetooth_on();
+    SetTimer(hub, TimerTick, 2000, nullptr);
+    if (!smoke) {
+      // While Luma holds the volume keys Windows does not show its own volume pop-up. Released when Luma exits.
+      trace("alt+space %d", RegisterHotKey(hub, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE));
+      if (takeover && win) { winkey = std::make_unique<WinKey>(hub); trace("windows key %d", winkey->on()); }
+      if (model.audio) for (int k : {VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE}) RegisterHotKey(hub, k, 0, k);
+    }
+    if (takeover) {
+      auto read = [&](wchar_t const* name, std::vector<std::wstring>& to) {
+        std::wistringstream lines(std::wstring(winrt::to_hstring(slurp(folder + name))));
+        for (std::wstring l; std::getline(lines, l);) if (!l.empty()) to.push_back(l);
+      };
+      read(L"\\tray.txt", model.tray_order);
+      read(L"\\shelf.txt", model.shelf);
+      announced = GetTickCount64();
+      tray = std::make_unique<Tray>(hub);
+    }
+    ask(Lights::make(L"list"));
+  }
+  ~Shell() {
+    winkey.reset();
+    tray.reset(); // Before the Windows taskbar comes back.
+    downloads.reset();
+    search.reset();
+    media.reset();
+    hide_popup();
+    if (flyout) DestroyWindow(flyout);
+    bars.clear();
+    dock.reset();
+    if (takeover) NativeTaskbar::restore();
+    if (foreground) UnhookWinEvent(foreground);
+    if (naming) UnhookWinEvent(naming);
+    if (hub) DestroyWindow(hub);
+    self = nullptr;
+  }
+
+  void build() {
+    bars.clear();
+    dock.reset();
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
+      auto& s = *reinterpret_cast<Shell*>(p);
+      MONITORINFO i{sizeof i};
+      if (GetMonitorInfoW(m, &i)) s.bars.push_back(std::make_unique<Bar>(s, m, (i.dwFlags & MONITORINFOF_PRIMARY) != 0));
+      return TRUE;
+    }, LPARAM(this));
+    for (auto& b : bars) b->create();
+    if (takeover || smoke) { dock = std::make_unique<Dock>(*this); dock->create(); }
+  }
+  void redraw() {
+    for (auto& b : bars) if (!b->covered) InvalidateRect(b->wnd, nullptr, FALSE);
+    if (flyout) InvalidateRect(flyout, nullptr, FALSE);
+  }
+  void save_dock() { if (!smoke) store(folder + L"\\dock.txt", Apps::pins(model.apps)); }
+  void move_app(int from, int to) {
+    int n = int(model.apps.size());
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    App a = std::move(model.apps[from]);
+    model.apps.erase(model.apps.begin() + from);
+    model.apps.insert(model.apps.begin() + to, std::move(a));
+  }
+  // A menu in Luma's look. The owner's window procedure passes its messages to `skin`.
+  int popup_menu(HMENU m, HWND owner, POINT at, UINT flags, std::function<wchar_t(UINT, std::wstring const&)> glyph) {
+    Skin look(int(GetDpiForWindow(owner)));
+    look.glyph = std::move(glyph);
+    skin = &look;
+    int pick = int(TrackPopupMenu(m, flags | TPM_RETURNCMD, at.x, at.y, 0, owner, nullptr));
+    skin = nullptr;
+    return pick;
+  }
+  // Start over a fullscreen program brings the bar and the taskbar along.
+  void peek(bool on);
+  void cover();
+  // The person's order first, new icons behind.
+  void read_tray() {
+    if (!tray) return;
+    auto all = tray->list();
+    for (auto& t : all) {
+      auto exe = t.key.substr(0, t.key.find(L'|'));
+      if (!simple_icons().fonts || exe == L"explorer.exe") continue; // Windows' own are plain already and show a state.
+      t.glyph = Apps::symbol(L"\\" + exe);
+      if (!t.glyph) t.glyph = !exe.empty() && exe[0] >= L'a' && exe[0] <= L'z' ? LetterIcons[exe[0] - L'a'] : AnyApp;
+    }
+    bool resize = all.size() != model.tray.size();
+    if (resize) for (auto& t : all) trace("tray %ls", t.key.c_str());
+    model.tray = std::move(all);
+    for (auto& b : bars) if (b->primary) InvalidateRect(b->wnd, nullptr, FALSE);
+    if (!flyout || model.page != Page::Tray) return;
+    if (resize) size_flyout();
+    InvalidateRect(flyout, nullptr, FALSE);
+  }
+  void save_tray() {
+    auto write = [&](wchar_t const* name, std::vector<std::wstring> const& all) {
+      std::wstring out;
+      for (auto& k : all) out += k + L"\n";
+      if (!smoke) store(folder + name, winrt::to_string(out));
+    };
+    write(L"\\tray.txt", model.tray_order); write(L"\\shelf.txt", model.shelf);
+  }
+  // While an icon is dragged it already lies where it would be dropped: on the bar or in the tray panel.
+  void press_slot(HWND w, Hit const& h, LPARAM lp) {
+    carried = Painter::key(model, h.act, h.arg);
+    if (carried.empty()) return;
+    carrying = false;
+    carried_from = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    ClientToScreen(w, &carried_from);
+    SetCapture(w);
+  }
+  bool carry(HWND w, LPARAM lp) {
+    if (carried.empty()) return false;
+    POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+    ClientToScreen(w, &p);
+    if (!carrying && std::abs(p.x - carried_from.x) + std::abs(p.y - carried_from.y) < 8) return true;
+    carrying = true;
+    auto& shelf = model.shelf;
+    auto before = shelf;
+    auto order = model.tray_order;
+    RECT r{};
+    for (auto& b : bars) if (b->primary && GetWindowRect(b->wnd, &r) && PtInRect(&r, p)) {
+      float x = (p.x - r.left) * 96.f / GetDpiForWindow(b->wnd);
+      std::wstring next; // The icon to the right of the pointer.
+      for (auto& h : b->view.hits) if (h.act == Act::Tray || h.act == Act::Plugin || h.act == Act::TrayItem)
+        if (auto k = Painter::key(model, h.act, h.arg); k != carried && (h.rect.left + h.rect.right) / 2 > x) { next = k; break; }
+      std::erase(shelf, carried);
+      shelf.insert(next.empty() ? shelf.end() : std::find(shelf.begin(), shelf.end(), next), carried);
+    }
+    if (flyout && model.page == Page::Tray && carried != L"tray" && GetWindowRect(flyout, &r) && PtInRect(&r, p)) {
+      std::erase(shelf, carried);
+      std::vector<std::wstring> all;
+      for (auto s : Painter::drawer(model)) all.push_back(Painter::key(model, s.act, s.arg));
+      ScreenToClient(flyout, &p);
+      int i = find(view, flyout, MAKELPARAM(p.x, p.y));
+      auto over = i < 0 ? L"" : Painter::key(model, view.hits[i].act, view.hits[i].arg);
+      auto from = std::find(all.begin(), all.end(), carried) - all.begin(), to = std::find(all.begin(), all.end(), over) - all.begin();
+      if (from < int(all.size()) && to < int(all.size()) && from != to) { all.erase(all.begin() + from); all.insert(all.begin() + to, carried); }
+      for (auto& k : model.tray_order) if (std::find(all.begin(), all.end(), k) == all.end() && all.size() < 200) all.push_back(k); // Closed programs keep their place.
+      model.tray_order = all;
+    }
+    if (before != shelf || order != model.tray_order) { if (flyout && model.page == Page::Tray) size_flyout(); redraw(); }
+    return true;
+  }
+  // True when something was dragged, so the release is not a click.
+  bool release() {
+    if (carried.empty()) return false;
+    carried.clear();
+    bool moved = std::exchange(carrying, false);
+    ReleaseCapture();
+    if (moved) save_tray();
+    return moved;
+  }
+  void refresh_apps() {
+    apps.refresh(model.apps);
+    if (dock) { dock->place(); dock->settle(); }
+  }
+  bool clock() {
+    wchar_t t[80]{}, d[80]{};
+    GetTimeFormatEx(nullptr, TIME_NOSECONDS, nullptr, nullptr, t, 80);
+    GetDateFormatEx(nullptr, 0, nullptr, L"ddd d MMM", d, 80, nullptr);
+    bool changed = model.time != t || model.date != d;
+    if (model.date != d) day();
+    model.time = t; model.date = d;
+    return changed;
+  }
+  static int number(SYSTEMTIME const& t) { return t.wYear * 10000 + t.wMonth * 100 + t.wDay; }
+  static std::wstring date(int day, wchar_t const* format) {
+    SYSTEMTIME t{WORD(day / 10000), WORD(day / 100 % 100), 0, WORD(day % 100)};
+    wchar_t s[80]{};
+    GetDateFormatEx(nullptr, 0, &t, format, s, 80, nullptr);
+    return s;
+  }
+  void names() {
+    DWORD first = 0;
+    GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER, reinterpret_cast<wchar_t*>(&first), sizeof first / sizeof(wchar_t));
+    model.first = first % 7;
+    for (int i = 0; i < 7; i++) {
+      wchar_t s[16]{};
+      GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTESTDAYNAME1 + i, s, 16);
+      model.weekday[i] = s;
+    }
+  }
+  void day() { // A new day began, or Luma just started.
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    bool on_today = model.day == model.today;
+    model.today = number(t);
+    model.long_date = date(model.today, L"dddd, d MMMM");
+    if (on_today) pick_day(model.today);
+  }
+  void pick_day(int d) {
+    model.day = d; model.year = d / 10000; model.month = d / 100 % 100;
+    model.day_name = d == model.today ? L"Today" : date(d, L"dddd, d MMMM");
+    model.month_name = date(d / 100 * 100 + 1, L"MMMM yyyy");
+  }
+  void remind() {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    int now = t.wHour * 60 + t.wMinute, today = number(t);
+    for (auto& e : model.events) if (!e.told && e.minute >= 0 && e.day == today && e.minute <= now) {
+      e.told = true;
+      agenda->save(model);
+      if (now - e.minute < 30) { wchar_t s[8]; swprintf_s(s, L"%02d:%02d", e.minute / 60, e.minute % 60); notice(e.text, s); }
+    }
+  }
+  void track(HWND w) {
+    if (naming) UnhookWinEvent(naming);
+    naming = nullptr;
+    wchar_t s[256]{}, cls[64]{};
+    if (w) {
+      GetClassNameW(w, cls, 64);
+      DWORD pid = 0, tid = GetWindowThreadProcessId(w, &pid);
+      // Title changes are only watched on the active window's thread, not system-wide.
+      naming = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, nullptr, on_window, pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+      if (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Shell_TrayWnd")) InternalGetWindowText(w, s, 256);
+    }
+    // Start, Search and the notification panel are shell surfaces, not apps.
+    model.title = wcscmp(cls, L"Windows.UI.Core.CoreWindow") && wcscmp(cls, L"XamlExplorerHostIslandWindow") && wcscmp(cls, L"ControlCenterWindow") ? s : L"";
+  }
+  static bool windows_start(HWND w) {
+    DWORD pid = 0;
+    wchar_t s[1024]{};
+    DWORD n = 1024;
+    GetWindowThreadProcessId(w, &pid);
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { if (!QueryFullProcessImageNameW(p, 0, s, &n)) s[0] = 0; CloseHandle(p); }
+    if (auto l = lower(s); l.ends_with(L"\\startmenuexperiencehost.exe") || l.ends_with(L"\\searchhost.exe")) return true; // The second one since 26300.
+    GetClassNameW(w, s, 64);
+    return !wcscmp(s, L"DV2ControlHost");
+  }
+  static void CALLBACK on_window(HWINEVENTHOOK, DWORD event, HWND w, LONG object, LONG, DWORD, DWORD) {
+    if (!self || object != OBJID_WINDOW || w != GetForegroundWindow()) return;
+    if (event == EVENT_SYSTEM_FOREGROUND) {
+      if (trace_file) { wchar_t c[64]{}; GetClassNameW(w, c, 64); trace("foreground %ls start %d", c, windows_start(w)); }
+      // Windows' own Start still opens where Luma does not get the key, as in front of programs run as
+      // administrator, and by Ctrl+Esc. Luma's shortcut then puts its Start in that place.
+      if (self->winkey && !self->search->wnd && windows_start(w) && GetTickCount64() - self->replaced > 1500 && GetTickCount64() - self->search->closed > 500) SetTimer(self->hub, TimerStart, 60, nullptr);
+      self->track(w); if (!self->smoke) self->close_flyout("foreground"); SetTimer(self->hub, TimerApps, 120, nullptr);
+    } else {
+      wchar_t s[256]{};
+      InternalGetWindowText(w, s, 256);
+      if (self->model.title == s) return;
+      self->model.title = s;
+    }
+    self->redraw();
+  }
+
+  // Opens under the button that was pressed. A second press closes it; another button switches over.
+  void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0) {
+    bool same = model.root == (page == Page::Lights ? Page::Overview : page) && (page != Page::Plugin || model.plugin == plugin);
+    if (flyout) { close_flyout(); if (same) return; }
+    else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
+    search->close();
+    auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : Act::Quick;
+    float k = GetDpiForWindow(b.wnd) / 96.f;
+    RECT r;
+    GetWindowRect(b.wnd, &r);
+    anchor = {r.right, r.bottom};
+    if (page == Page::Plugin) { auto k = Painter::key(model, Act::Plugin, plugin); if (std::find(model.shelf.begin(), model.shelf.end(), k) == model.shelf.end()) button = Act::Tray; }
+    for (auto& h : b.view.hits) if (h.act == button && (button != Act::Plugin || h.arg == plugin)) {
+      LONG half = LONG((FlyoutWidth / 2 + Painter::Glass) * k), gap = LONG(8 * k);
+      anchor.x = std::clamp(r.left + LONG((h.rect.left + h.rect.right) / 2 * k) + half, r.left + 2 * half + gap, (std::max)(r.left + 2 * half + gap, r.right - gap));
+    }
+    model.root = page == Page::Lights ? Page::Overview : page;
+    model.plugin = plugin; model.in_scene = false;
+    if (page == Page::Notes) { model.unseen = 0; if (!model.notes.empty()) seen = (std::max)(seen, model.notes[0].at); if (!smoke) Notes::read(hub); }
+    if (page == Page::Calendar) pick_day(model.today);
+    if (page == Page::Tray) read_tray();
+    if (page == Page::Downloads) { model.downloaded = false; if (downloads) downloads->read(model); }
+    if (page == Page::Plugin && Painter::has_plugin(model) && model.plugins[plugin].source == L"steam") plugins.steam(model.plugins[plugin]);
+    model.page = page; model.confirm = Act::None; model.scroll = 0; model.typing = naming_new = false;
+    view = {};
+    glides.clear();
+    flyout = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, FlyoutClass, L"Luma quick settings",
+      WS_POPUP, anchor.x, anchor.y, 1, 1, nullptr, nullptr, inst, nullptr);
+    if (!flyout) return;
+    sheet(flyout);
+    panel = std::make_unique<Surface>(graphics, flyout, theme);
+    size_flyout();
+    paint_flyout();
+    glides.start(flyout, -26, 0, theme.motion + 60, false, true);
+    ShowWindow(flyout, smoke ? SW_SHOWNOACTIVATE : SW_SHOW);
+    BOOL front = smoke || SetForegroundWindow(flyout);
+    trace("flyout opened, foreground %d", front);
+    redraw();
+    ask(Lights::make(L"list"));
+  }
+  void close_flyout(char const* why = "action") {
+    if (!flyout) return;
+    commit();
+    trace("flyout closed by %s", why);
+    auto w = std::exchange(flyout, nullptr);
+    closed = GetTickCount64();
+    drag = -1;
+    leave(w, std::move(panel), -18);
+  }
+  // A panel that closes: it no longer reacts, fades and moves back to where it came from.
+  void leave(HWND w, std::shared_ptr<Surface> surface, double to) {
+    SetWindowLongPtrW(w, GWL_EXSTYLE, GetWindowLongPtrW(w, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
+    glides.start(w, 0, to, smoke ? 0 : theme.motion * 3 / 4, true, true, std::move(surface));
+  }
+  void size_flyout() {
+    float s = GetDpiForWindow(flyout) / 96.f;
+    int w = int((FlyoutWidth + 2 * Painter::Glass) * s), h = int((Painter::flyout_height(model) + 2 * Painter::Glass) * s);
+    SetWindowPos(flyout, HWND_TOPMOST, anchor.x - w, anchor.y + int(8 * s), w, h, SWP_NOACTIVATE);
+  }
+  void paint_flyout() {
+    RECT r;
+    GetClientRect(flyout, &r);
+    animate(view, flyout);
+    panel->draw(r.right, r.bottom, GetDpiForWindow(flyout), [&](Canvas& c) { Painter(c, view).flyout(model); });
+  }
+  void go(Page p, bool forward) {
+    if (!flyout) return;
+    commit();
+    if (p != Page::Device) model.in_scene = false;
+    model.page = p; model.confirm = Act::None; model.scroll = 0; naming_new = false;
+    view.hover = view.focus = view.last = -1;
+    size_flyout(); paint_flyout();
+    panel->slide(forward ? 40.f : -40.f, 0, theme.motion + 60);
+  }
+  // The glass behind every panel that opens. New panels use this and Painter::on_glass.
+  void sheet(HWND w) { if (transparency() && !theme.drawn_glass) material(w, theme, true); }
+  void hide_popup() {
+    if (!popup) return;
+    KillTimer(hub, TimerPopup);
+    leave(std::exchange(popup, nullptr), std::move(popup_surface), wide ? -10 : 10);
+    wide = false;
+  }
+  void show_volume() {
+    if (flyout || std::any_of(bars.begin(), bars.end(), [](auto& b) { return b->primary && b->covered; })) return;
+    MONITORINFO i{sizeof i};
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    GetMonitorInfoW(mon, &i);
+    UINT x = 96, y = 96;
+    GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y);
+    float k = y / 96.f;
+    int w = int(Painter::PopupWidth * k), h = int(Painter::PopupHeight * k);
+    if (wide) hide_popup();
+    bool fresh = !popup;
+    if (fresh) {
+      popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_LAYERED, PopupClass, L"Luma volume", WS_POPUP,
+        (i.rcMonitor.left + i.rcMonitor.right - w) / 2, smoke ? -29500 : i.rcMonitor.bottom - h - int(104 * k), w, h, nullptr, nullptr, inst, nullptr);
+      if (!popup) return;
+      popup_surface = std::make_unique<Surface>(graphics, popup, theme);
+    }
+    View none;
+    popup_surface->draw(w, h, y, [&](Canvas& c) { Painter(c, none).popup(volume_icon(model), model.volume, model.muted); });
+    if (fresh) { glides.start(popup, 14, 0, theme.motion + 50, false, true); ShowWindow(popup, SW_SHOWNOACTIVATE); }
+    SetTimer(hub, TimerPopup, 1500, nullptr);
+  }
+  // A reminder, under the bar on the right.
+  void notice(std::wstring const& title, std::wstring const& text) {
+    hide_popup();
+    MONITORINFO i{sizeof i};
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    GetMonitorInfoW(mon, &i);
+    UINT x = 96, y = 96;
+    GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y);
+    float k = y / 96.f;
+    int w = int(Painter::NoticeWidth * k), h = int(Painter::NoticeHeight * k);
+    popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_LAYERED, PopupClass, L"Luma reminder", WS_POPUP,
+      (i.rcMonitor.left + i.rcMonitor.right - w) / 2, smoke ? -29500 : i.rcMonitor.top + int((BarHeight + 12) * k), w, h, nullptr, nullptr, inst, nullptr);
+    if (!popup) return;
+    wide = true;
+    popup_surface = std::make_unique<Surface>(graphics, popup, theme);
+    View none;
+    popup_surface->draw(w, h, y, [&](Canvas& c) { Painter(c, none).notice(title, text); });
+    glides.start(popup, -14, 0, theme.motion + 50, false, true);
+    ShowWindow(popup, SW_SHOWNOACTIVATE);
+    if (!smoke) MessageBeep(MB_ICONINFORMATION);
+    SetTimer(hub, TimerPopup, 10000, nullptr);
+  }
+  void ask(std::wstring request) {
+    if (asking) { if (requests.size() < 32) requests.push_back(std::move(request)); return; }
+    asking = true;
+    Lights::send(hub, std::move(request));
+  }
+  // The same change, in the room or in the scene that is being edited.
+  std::wstring change(int i, wchar_t const* field, winrt::Windows::Data::Json::IJsonValue const& value) {
+    auto& id = model.set()[i].id;
+    return model.in_scene ? Lights::make_in(model.editing, id, field, value) : Lights::make(L"set", id, field, value);
+  }
+  void light(int i, wchar_t const* field, winrt::Windows::Data::Json::IJsonValue const& value) { ask(change(i, field, value)); }
+  void open_device(int i, bool scene = false) {
+    model.device = i; model.in_scene = scene;
+    sync_color();
+    go(Page::Device, true);
+  }
+  void sync_color() {
+    if (!Painter::has_device(model)) return;
+    auto c = model.set()[model.device].color;
+    if (hsv(model.hue, model.sat, 1) == c) return;
+    float v = 0;
+    to_hsv(c, model.hue, model.sat, v);
+  }
+  // Ends typing and stores the name if it changed.
+  void commit(bool keep = true, bool enter = false) {
+    if (!std::exchange(model.typing, false) || !keep) return;
+    auto s = model.field;
+    while (!s.empty() && s.back() == L' ') s.pop_back();
+    if (s.empty()) return;
+    if (model.page == Page::Calendar) {
+      if (!enter || model.events.size() >= 500) return; // Half-typed entries are dropped.
+      model.events.push_back(Agenda::parse(model.day, s));
+      if (agenda) agenda->save(model);
+      if (flyout) size_flyout();
+    } else if (model.page == Page::Device && Painter::has_device(model)) {
+      auto& l = model.lights[model.device];
+      if (l.name != s) { l.name = s; light(model.device, L"name", Lights::text(s)); }
+    } else if (model.page == Page::SceneEdit) for (auto& c : model.scenes) if (c.id == model.editing && c.name != s) {
+      c.name = s;
+      ask(Lights::make(L"scene.rename", c.id, L"name", Lights::text(s)));
+    }
+  }
+  void type() {
+    model.field.clear();
+    if (model.page == Page::Device && Painter::has_device(model)) model.field = model.lights[model.device].name;
+    for (auto& c : model.scenes) if (model.page == Page::SceneEdit && c.id == model.editing) model.field = c.name;
+    model.typing = true;
+  }
+
+  void edit_scene(std::wstring const& id) {
+    model.editing = id;
+    model.open = model.lights;
+    ask(Lights::make(L"scene.open", id));
+    go(Page::SceneEdit, true);
+  }
+  void press_tray(int i, bool right) {
+    auto now = GetTickCount64();
+    bool twice = !right && tray_last == i && now - tray_time < GetDoubleClickTime();
+    tray_last = twice || right ? -1 : i; tray_time = now;
+    Tray::press(model.tray[i], right, twice);
+  }
+  void act(Hit h, Bar* bar = nullptr) {
+    trace("act %d arg %d", int(h.act), h.arg);
+    auto open = [&](wchar_t const* uri) { close_flyout(); ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOW); };
+    auto confirmed = [&] {
+      if (model.confirm == h.act) return true;
+      model.confirm = h.act;
+      size_flyout(); redraw();
+      return false;
+    };
+    bool here = Painter::has_device(model);
+    if (h.act != Act::Field) commit();
+    auto& set = model.set();
+    bool light_ok = h.arg >= 0 && h.arg < int(set.size());
+    auto ok = [&](auto& list) { return h.arg >= 0 && h.arg < int(list.size()); };
+    auto run = [&](std::wstring const& what, std::wstring const& args = L"") { close_flyout(); ShellExecuteW(nullptr, L"open", what.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNORMAL); };
+    auto drop = [&](Page p, int plugin = 0) { for (auto& b : bars) if (bar ? b.get() == bar : b->primary) { toggle_flyout(*b, p, plugin); break; } };
+    switch (h.act) {
+      case Act::App: if (h.arg < int(model.apps.size())) Apps::click(model.apps[h.arg]); break;
+      case Act::Launcher: search->toggle(true); break;
+      case Act::Desktop: Desktops::go(model, h.arg); break;
+      case Act::Clock: drop(Page::Calendar); break;
+      case Act::Notifications: drop(Page::Notes); break;
+      case Act::Downloads: drop(Page::Downloads); break;
+      case Act::Tray: drop(Page::Tray); break;
+      case Act::TrayItem: if (ok(model.tray)) press_tray(h.arg, false); break;
+      case Act::Plugin: if (ok(model.plugins)) drop(Page::Plugin, h.arg); break;
+      case Act::PluginItem: if (Painter::has_plugin(model) && ok(model.plugins[model.plugin].items)) { auto t = model.plugins[model.plugin].items[h.arg]; run(t.open, t.args); } break;
+      case Act::NoteOpen: if (ok(model.notes)) { auto n = model.notes[h.arg]; Notes::drop(n.id); run(L"shell:AppsFolder\\" + n.aumid); } break;
+      case Act::NoteDrop: if (ok(model.notes)) { Notes::drop(model.notes[h.arg].id); model.notes.erase(model.notes.begin() + h.arg); model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); size_flyout(); redraw(); } break;
+      case Act::NoteClear: Notes::clear(); model.notes.clear(); model.scroll = 0; size_flyout(); redraw(); break;
+      case Act::NoteSettings: open(L"ms-settings:notifications"); break;
+      case Act::NoteAllow: open(L"ms-settings:privacy-notifications"); break;
+      case Act::DownloadOpen: if (ok(model.downloads) && !model.downloads[h.arg].busy) { auto f = model.downloads[h.arg].path; run(f); } break;
+      case Act::DownloadShow: if (ok(model.downloads)) { auto f = model.downloads[h.arg].path; run(L"explorer.exe", L"/select,\"" + f + L"\""); } break;
+      case Act::DownloadFolder: if (downloads) run(downloads->path); break;
+      case Act::Month: {
+        int m = model.year * 12 + model.month - 1 + h.arg, d = m / 12 * 10000 + (m % 12 + 1) * 100 + 1;
+        pick_day(d / 100 == model.today / 100 ? model.today : d);
+        size_flyout(); redraw();
+        break;
+      }
+      case Act::Today: pick_day(model.today); size_flyout(); redraw(); break;
+      case Act::Day: pick_day(h.arg); size_flyout(); redraw(); break;
+      case Act::EventDrop: if (ok(model.events)) { model.events.erase(model.events.begin() + h.arg); if (agenda) agenda->save(model); size_flyout(); redraw(); } break;
+      case Act::Quick: if (bar) toggle_flyout(*bar); break;
+      case Act::DesktopAdd: if (model.desktops < 10) key_chord({VK_CONTROL, VK_LWIN, 'D'}); break;
+      case Act::Clipboard: key_chord({VK_LWIN, 'V'}); break;
+      case Act::Snip: close_flyout(); key_chord({VK_LWIN, VK_SHIFT, 'S'}); break;
+      case Act::MediaPlay: media->toggle(); break;
+      case Act::MediaBack: media->back(); break;
+      case Act::MediaSkip: media->skip(); break;
+      case Act::Search: search->toggle(); break;
+      case Act::Mute: audio->mute(!model.muted); break;
+      case Act::Network: open(L"ms-settings:network-status"); break;
+      case Act::Bluetooth: open(L"ms-settings:bluetooth"); break;
+      case Act::Sound: open(L"ms-settings:sound"); break;
+      case Act::Settings: open(L"ms-settings:"); break;
+      case Act::Back: go(model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
+      case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
+      case Act::LightOpen: if (light_ok) open_device(h.arg); break;
+      case Act::LightToggle: if (light_ok) { auto& l = set[h.arg]; l.on = !l.on; if (!l.on) l.follow = false; light(h.arg, L"on", Lights::flag(l.on)); redraw(); } break;
+      case Act::LightsAll: {
+        bool on = std::none_of(model.lights.begin(), model.lights.end(), [](auto& l) { return l.on && l.online; });
+        for (auto& l : model.lights) if (l.online) { l.on = on; if (!on) l.follow = false; }
+        ask(Lights::make(L"all", L"", L"on", Lights::flag(on))); redraw();
+        break;
+      }
+      case Act::LightColor: if (here) {
+        auto& l = set[model.device];
+        l.color = Swatches[h.arg]; l.kelvin = 0; l.on = true; l.follow = false; l.effect.clear();
+        sync_color(); light(model.device, L"color", Lights::rgb(l.color)); redraw();
+      } break;
+      case Act::LightMode: if (here) {
+        auto& l = set[model.device];
+        l.on = true; l.follow = h.arg == 1; l.effect = h.arg > 1 ? LightModes[h.arg].id : L"";
+        if (l.follow) light(model.device, L"ambient", Lights::flag(true)); else light(model.device, L"effect", Lights::text(l.effect));
+        redraw();
+      } break;
+      case Act::LightPalette: if (here) {
+        auto& p = set[model.device].palette;
+        if (auto i = std::find(p.begin(), p.end(), Paints[h.arg]); i != p.end()) p.erase(i); else if (p.size() < 8) p.push_back(Paints[h.arg]);
+        light(model.device, L"palette", Lights::colors(p)); redraw();
+      } break;
+      // How a light is mounted belongs to the light, not to a scene.
+      case Act::LightArea: if (here) { set[model.device].area = Areas[h.arg].id; ask(Lights::make(L"set", set[model.device].id, L"area", Lights::text(Areas[h.arg].id))); redraw(); } break;
+      case Act::LightSplit: if (here) { auto& l = set[model.device]; l.split = !l.split; ask(Lights::make(L"set", l.id, L"split", Lights::flag(l.split))); redraw(); } break;
+      case Act::LightFlip: if (here) { auto& l = set[model.device]; l.flip = !l.flip; ask(Lights::make(L"set", l.id, L"flip", Lights::flag(l.flip))); redraw(); } break;
+      case Act::SceneLight: if (ok(model.open)) { auto& l = model.open[h.arg]; l.in = !l.in; ask(Lights::make_in(model.editing, l.id, L"in", Lights::flag(l.in))); redraw(); } break;
+      case Act::SceneLightOpen: if (ok(model.open)) { if (!model.open[h.arg].in) { model.open[h.arg].in = true; ask(Lights::make_in(model.editing, model.open[h.arg].id, L"in", Lights::flag(true))); } open_device(h.arg, true); } break;
+      case Act::SceneShow: model.scene = model.editing; model.dirty = false; ask(Lights::make(L"scene.apply", model.editing)); redraw(); break;
+      case Act::LightIcon: if (here) { model.lights[model.device].icon = LightIcons[h.arg].id; light(model.device, L"icon", Lights::text(LightIcons[h.arg].id)); redraw(); } break;
+      case Act::Field: if (model.typing) commit(true, true); else type(); redraw(); break;
+      case Act::ScenesPage: go(Page::Scenes, true); break;
+      case Act::SceneApply: if (h.arg < int(model.scenes.size())) { model.scene = model.scenes[h.arg].id; model.dirty = false; ask(Lights::make(L"scene.apply", model.scene)); redraw(); } break;
+      case Act::SceneOpen: if (h.arg < int(model.scenes.size())) edit_scene(model.scenes[h.arg].id); break;
+      case Act::SceneNew: naming_new = true; ask(Lights::make(L"scene.save")); break; // The reply opens it for naming.
+      case Act::SceneUpdate: ask(Lights::make(L"scene.update", model.editing)); model.confirm = h.act; redraw(); break;
+      case Act::SceneDelete: if (confirmed()) { ask(Lights::make(L"scene.delete", model.editing)); std::erase_if(model.scenes, [&](auto& c) { return c.id == model.editing; }); go(Page::Scenes, false); } break;
+      case Act::Lock: close_flyout(); LockWorkStation(); break;
+      case Act::Sleep: close_flyout(); SetSuspendState(FALSE, FALSE, FALSE); break;
+      case Act::SignOut: if (confirmed()) ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED); break;
+      case Act::Restart: if (confirmed()) shutdown(EWX_REBOOT); break;
+      case Act::Shutdown: if (confirmed()) shutdown(EWX_POWEROFF); break;
+      default: break;
+    }
+  }
+  static void shutdown(UINT how) {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) return;
+    TOKEN_PRIVILEGES p{1, {{{}, SE_PRIVILEGE_ENABLED}}};
+    LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME, &p.Privileges[0].Luid);
+    AdjustTokenPrivileges(token, FALSE, &p, 0, nullptr, nullptr);
+    CloseHandle(token);
+    ExitWindowsEx(how, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED); // Not forced: apps can still ask to save.
+  }
+  void slide_to(Hit const& h, float x, bool done) {
+    float v = std::clamp((x - h.rect.left) / (h.rect.right - h.rect.left), 0.f, 1.f);
+    if (h.act == Act::Volume) { model.volume = v; model.muted = false; audio->set(v); }
+    if (h.act != Act::Volume && Painter::has_device(model)) {
+      auto& l = model.set()[model.device];
+      wchar_t const* field = L"color";
+      Lights::Json value = nullptr;
+      l.on = true;
+      if (h.act == Act::LightBrightness) { l.brightness = (std::max)(1, int(v * 100 + .5f)); field = L"brightness"; value = Lights::number(l.brightness); }
+      else if (h.act == Act::LightSpeed) { l.speed = (std::max)(1, int(v * 100 + .5f)); field = L"speed"; value = Lights::number(l.speed); }
+      else if (h.act == Act::LightKelvin) { l.kelvin = KelvinLow + int(v * (KelvinHigh - KelvinLow) / 100 + .5f) * 100; l.follow = false; l.effect.clear(); field = L"kelvin"; value = Lights::number(l.kelvin); }
+      else { (h.act == Act::LightHue ? model.hue : model.sat) = v; l.color = hsv(model.hue, model.sat, 1); l.kelvin = 0; l.follow = false; l.effect.clear(); value = Lights::rgb(l.color); }
+      // The light follows the drag, but gets about ten commands a second, not one per pixel.
+      auto r = change(model.device, field, value);
+      if (done) { live.clear(); KillTimer(hub, TimerLive); ask(r); }
+      else { if (live.empty()) SetTimer(hub, TimerLive, 100, nullptr); live = r; }
+    }
+    redraw();
+  }
+  // Call before drawing. Asks for the next frame only while something is still moving.
+  void animate(View& v, HWND w) {
+    if (v.step(now_ms(), float(model.current), theme.motion > 0 && animations())) InvalidateRect(w, nullptr, FALSE);
+  }
+  static bool slider(Hit const& h) { return h.act == Act::Volume || h.act == Act::LightBrightness || h.act == Act::LightSpeed || h.act == Act::LightHue || h.act == Act::LightSat || h.act == Act::LightKelvin; }
+  float value(Act a) const {
+    if (a == Act::Volume) return model.volume;
+    if (!Painter::has_device(model)) return 0;
+    auto& l = model.set()[model.device];
+    return a == Act::LightBrightness ? l.brightness / 100.f : a == Act::LightSpeed ? l.speed / 100.f : a == Act::LightHue ? model.hue : a == Act::LightSat ? model.sat : float(l.kelvin - KelvinLow) / (KelvinHigh - KelvinLow);
+  }
+  static int find(View const& v, HWND w, LPARAM lp, float* px = nullptr) {
+    float s = GetDpiForWindow(w) / 96.f, x = GET_X_LPARAM(lp) / s, y = GET_Y_LPARAM(lp) / s;
+    if (px) *px = x;
+    for (int i = int(v.hits.size()); i--;) { // Later controls sit on top.
+      auto& r = v.hits[i].rect;
+      if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
+    }
+    return -1;
+  }
+  static void hover(View& v, HWND w, int now, bool leaving = false) {
+    // Re-arming from WM_MOUSELEAVE itself makes Windows post it again, forever.
+    TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, w, 0};
+    if (!leaving) TrackMouseEvent(&t);
+    if (v.hover != now) { v.point(now); InvalidateRect(w, nullptr, FALSE); }
+  }
+
+  static LRESULT CALLBACK flyout_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    auto& s = *self;
+    if (!self || w != s.flyout) return DefWindowProcW(w, m, wp, lp);
+    float x = 0;
+    switch (m) {
+      case WM_PAINT: ValidateRect(w, nullptr); s.paint_flyout(); return 0;
+      case WM_ERASEBKGND: return 1;
+      case WM_NCACTIVATE: return DefWindowProcW(w, m, TRUE, -1);
+      case WM_ACTIVATE: trace("flyout activate %d", LOWORD(wp)); if (LOWORD(wp) == WA_INACTIVE && !s.smoke) s.close_flyout("deactivation"); return 0;
+      case WM_MOUSELEAVE: hover(s.view, w, -1, true); return 0;
+      case WM_MOUSEMOVE: {
+        int i = find(s.view, w, lp, &x);
+        if (s.carry(w, lp)) return 0;
+        if (s.drag >= 0 && s.drag < int(s.view.hits.size())) s.slide_to(s.view.hits[s.drag], x, false);
+        else hover(s.view, w, i);
+        return 0;
+      }
+      case WM_LBUTTONDOWN: {
+        int i = find(s.view, w, lp, &x);
+        trace("flyout down hit %d", i);
+        s.view.focus = -1;
+        if (i >= 0 && s.model.page == Page::Tray) s.press_slot(w, s.view.hits[i], lp);
+        if (i >= 0 && slider(s.view.hits[i])) { s.drag = i; SetCapture(w); s.slide_to(s.view.hits[i], x, false); }
+        return 0;
+      }
+      case WM_RBUTTONUP: if (int i = find(s.view, w, lp); i >= 0 && s.view.hits[i].act == Act::TrayItem && s.view.hits[i].arg < int(s.model.tray.size())) s.press_tray(s.view.hits[i].arg, true); return 0;
+      case WM_LBUTTONUP: {
+        int i = find(s.view, w, lp, &x);
+        if (s.release()) return 0;
+        if (s.drag >= 0) {
+          int d = std::exchange(s.drag, -1);
+          ReleaseCapture();
+          if (d < int(s.view.hits.size())) s.slide_to(s.view.hits[d], x, true);
+        } else if (i >= 0) s.act(s.view.hits[i]);
+        return 0;
+      }
+      case WM_CAPTURECHANGED: s.drag = -1; s.release(); return 0;
+      case WM_MOUSEWHEEL: {
+        int to = std::clamp(s.model.scroll - GET_WHEEL_DELTA_WPARAM(wp) / 120, 0, Painter::max_scroll(s.model));
+        if (to != s.model.scroll) { s.model.scroll = to; s.view.hover = s.view.focus = s.view.last = -1; s.redraw(); }
+        return 0;
+      }
+      case WM_CHAR:
+        if (!s.model.typing) return 0;
+        if (wp == VK_BACK) { if (!s.model.field.empty()) s.model.field.pop_back(); }
+        else if (wp >= 32 && s.model.field.size() < (s.model.page == Page::Calendar ? 80u : 32u)) s.model.field += wchar_t(wp);
+        s.redraw();
+        return 0;
+      case WM_KEYDOWN: {
+        int n = int(s.view.hits.size()), &f = s.view.focus;
+        if (s.model.typing) {
+          if (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_TAB) { s.commit(wp != VK_ESCAPE, wp == VK_RETURN); s.redraw(); }
+          return 0;
+        }
+        if (wp == VK_ESCAPE) { if (s.model.page == s.model.root) s.close_flyout(); else s.act({{}, Act::Back}); return 0; }
+        if (!n) return 0;
+        if (wp == VK_TAB || wp == VK_DOWN || wp == VK_UP) {
+          bool back = wp == VK_UP || (wp == VK_TAB && GetKeyState(VK_SHIFT) < 0);
+          f = f < 0 ? (back ? n - 1 : 0) : (f + (back ? n - 1 : 1)) % n;
+        } else if (f >= 0 && f < n && (wp == VK_RETURN || wp == VK_SPACE)) { s.act(s.view.hits[f]); return 0; }
+        else if (f >= 0 && f < n && slider(s.view.hits[f]) && (wp == VK_LEFT || wp == VK_RIGHT)) {
+          auto h = s.view.hits[f];
+          float now = std::clamp(s.value(h.act) + (wp == VK_LEFT ? -.05f : .05f), 0.f, 1.f);
+          s.slide_to(h, h.rect.left + now * (h.rect.right - h.rect.left), true);
+        }
+        InvalidateRect(w, nullptr, FALSE);
+        return 0;
+      }
+    }
+    return DefWindowProcW(w, m, wp, lp);
+  }
+  static LRESULT CALLBACK hub_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (!self) return DefWindowProcW(w, m, wp, lp);
+    auto& s = *self;
+    if (LRESULT r = 0; s.skin && s.skin->message(w, m, wp, lp, &r)) return r;
+    if (m == s.shellHook) {
+      auto code = wp & 0x7fff;
+      if (code == HSHELL_WINDOWCREATED || code == HSHELL_WINDOWDESTROYED || code == HSHELL_WINDOWACTIVATED || code == HSHELL_WINDOWREPLACED || code == HSHELL_GETMINRECT)
+        SetTimer(w, TimerApps, 120, nullptr);
+      return 0;
+    }
+    if (m == s.taskbarCreated && GetTickCount64() - s.announced < 4000) return 0; // Our own request to the tray programs.
+    if (m == s.taskbarCreated) {
+      SetTimer(w, TimerTray, 3000, nullptr); SetTimer(w, TimerRebuild, 500, nullptr); return 0; } // Explorer restarted: reservations are gone.
+    switch (m) {
+      case WM_AUDIO: {
+        auto before = std::pair{percent(s.model.volume), s.model.muted};
+        bool had = s.model.audio;
+        if (wp) s.audio->open();
+        s.audio->read(s.model);
+        if (!wp && had && before != std::pair{percent(s.model.volume), s.model.muted}) s.show_volume();
+        s.redraw();
+        return 0;
+      }
+      case WM_MEDIA: {
+        std::unique_ptr<luma::Media::State> n(reinterpret_cast<luma::Media::State*>(lp));
+        bool resize = n->track.empty() != s.model.track.empty();
+        s.model.track = n->track; s.model.artist = n->artist; s.model.playing = n->playing;
+        if (resize && s.flyout) s.size_flyout();
+        s.redraw();
+        return 0;
+      }
+      case WM_NOTES: {
+        std::unique_ptr<Notes::State> n(reinterpret_cast<Notes::State*>(lp));
+        bool same = n->access == s.model.access && n->notes.size() == s.model.notes.size() && std::equal(n->notes.begin(), n->notes.end(), s.model.notes.begin(), [](auto& a, auto& b) { return a.id == b.id && a.at == b.at; });
+        auto now = std::time(nullptr);
+        bool open = s.flyout && s.model.page == Page::Notes;
+        for (auto& o : n->notes) {
+          o.when = ago(now - o.at);
+          if (o.glyph = Apps::symbol(o.aumid + L" " + o.app); o.glyph) continue;
+          auto i = s.note_icons.find(o.aumid);
+          if (i == s.note_icons.end()) i = s.note_icons.emplace(o.aumid, Apps::image(s.wic.get(), L"shell:AppsFolder\\" + o.aumid)).first;
+          o.icon = i->second;
+          if (!o.icon) o.glyph = icon::Bell;
+        }
+        s.model.access = n->access; s.model.notes = std::move(n->notes);
+        if (open && !s.model.notes.empty()) s.seen = (std::max)(s.seen, s.model.notes[0].at);
+        s.model.unseen = int(std::count_if(s.model.notes.begin(), s.model.notes.end(), [&](auto& o) { return o.at > s.seen; }));
+        s.model.scroll = (std::min)(s.model.scroll, open ? Painter::max_scroll(s.model) : s.model.scroll);
+        if (same) { if (open) InvalidateRect(s.flyout, nullptr, FALSE); return 0; }
+        trace("notifications access %d count %zu", s.model.access, s.model.notes.size());
+        if (open) s.size_flyout();
+        s.redraw();
+        return 0;
+      }
+      case WM_DOWNLOADS:
+        if (!s.downloads) return 0;
+        s.downloads->read(s.model);
+        if (s.flyout && s.model.page == Page::Downloads) { s.model.scroll = (std::min)(s.model.scroll, Painter::max_scroll(s.model)); s.size_flyout(); }
+        s.redraw();
+        return 0;
+      case WM_HOTKEY:
+        if (wp == 1 || wp == WinKey::Find) s.search->toggle();
+        else if (wp == WinKey::Start) { if (!s.search->wnd && windows_start(GetForegroundWindow())) { s.waiting = GetTickCount64(); SetTimer(w, TimerStart, 15, nullptr); } else s.search->toggle(true); }
+        else if (wp == WinKey::Bell) s.act({{}, Act::Notifications});
+        else if (wp == WinKey::Panel) { for (auto& b : s.bars) if (b->primary) { s.toggle_flyout(*b); break; } }
+        else if (wp == VK_VOLUME_MUTE) s.audio->mute(!s.model.muted);
+        else {
+          s.model.volume = std::clamp(s.model.volume + (wp == VK_VOLUME_UP ? .02f : -.02f), 0.f, 1.f);
+          s.audio->set(s.model.volume);
+          s.show_volume(); // Also at the ends of the range, where nothing changes.
+        }
+        return 0;
+      case WM_NETWORK: luma::Network::read(s.model); s.redraw(); return 0;
+      case WM_DESKTOPS: s.desktops->read(s.model); s.redraw(); SetTimer(w, TimerApps, 120, nullptr); return 0;
+      case WM_LIGHTS: {
+        std::unique_ptr<Lights::Reply> r(reinterpret_cast<Lights::Reply*>(lp));
+        s.asking = false;
+        if (!r->online) { s.requests.clear(); s.naming_new = false; }
+        // An answer is stale while newer requests or a drag are on their way.
+        if (!s.requests.empty()) { auto next = s.requests.front(); s.requests.erase(s.requests.begin()); s.ask(next); return 0; }
+        if (r->refused) { s.naming_new = false; s.ask(Lights::make(L"list")); return 0; }
+        if (s.drag >= 0) return 0;
+        bool named = s.naming_new && r->online;
+        s.naming_new = false;
+        auto& d = s.model;
+        d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty;
+        d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
+        if (d.page == Page::Device && !Painter::has_device(d)) { d.page = Page::Lights; d.in_scene = false; }
+        if (d.page == Page::SceneEdit && std::none_of(d.scenes.begin(), d.scenes.end(), [&](auto& c) { return c.id == d.editing; })) d.page = Page::Scenes;
+        s.sync_color();
+        if (s.flyout && named) { s.edit_scene(d.scene); s.type(); }
+        if (s.flyout) s.size_flyout();
+        s.redraw();
+        return 0;
+      }
+      case WM_TRAY: if (s.carried.empty()) s.read_tray(); return 0;
+      case WM_GLIDE: s.glides.frame(); return 0;
+      case WM_DISPLAYCHANGE: SetTimer(w, TimerRebuild, 500, nullptr); return 0;
+      case WM_TIMER:
+        if (wp == TimerRebuild) { KillTimer(w, TimerRebuild); s.close_flyout(); if (s.takeover) NativeTaskbar::hide(); s.build(); return 0; }
+        if (wp == TimerApps) { KillTimer(w, TimerApps); s.refresh_apps(); s.cover(); return 0; }
+        if (wp == TimerDock) { KillTimer(w, wp); if (s.dock) s.dock->settle(); return 0; }
+        if (wp == TimerStart && s.waiting) { // Windows lets nothing in front of its Start until that has closed.
+          if (windows_start(GetForegroundWindow()) && GetTickCount64() - s.waiting < 800) return 0;
+          KillTimer(w, wp);
+          s.waiting = 0;
+          if (!s.search->wnd) s.search->toggle(true);
+          return 0;
+        }
+        if (wp == TimerStart) { // Once the keys that opened it are up again, or they would mix with the shortcut.
+          for (int k : {VK_LWIN, VK_RWIN, VK_CONTROL, VK_SHIFT, VK_MENU, VK_ESCAPE}) if (GetAsyncKeyState(k) < 0) return 0;
+          KillTimer(w, wp);
+          if (s.search->wnd || !windows_start(GetForegroundWindow())) return 0;
+          s.replaced = GetTickCount64();
+          trace("windows start");
+          WinKey::open_start();
+          return 0;
+        }
+        if (wp == TimerTray) { KillTimer(w, wp); if (s.tray) { s.announced = GetTickCount64(); s.tray->announce(); } return 0; }
+        if (wp == TimerPopup) { s.hide_popup(); return 0; }
+        if (wp == TimerLive) { KillTimer(w, TimerLive); if (!s.live.empty()) s.ask(std::exchange(s.live, L"")); return 0; }
+        if (wp == TimerTick) {
+          if (s.agenda) s.remind();
+          bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
+          if (!visible) return 0; // Nothing to update behind a fullscreen game.
+          if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
+          if (s.dock && !s.dock->away) s.dock->settle();
+          if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
+          // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
+          if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(Lights::make(L"list"));
+          auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
+          int bat = s.model.battery;
+          s.load.read(s.model);
+          if (s.clock() | (cpu != percent(s.model.cpu)) | (mem != percent(s.model.memory)) | (bat != s.model.battery)) s.redraw();
+        }
+        return 0;
+      case WM_OPEN:
+        if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
+        for (auto& b : s.bars) if (b->primary) {
+          s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : Page::Overview);
+          break;
+        }
+        return 0;
+      case WM_CLOSE: PostQuitMessage(0); return 0;
+      case WM_ENDSESSION: if (wp) { s.tray.reset(); s.bars.clear(); s.dock.reset(); if (s.takeover) NativeTaskbar::restore(); } return 0;
+    }
+    return DefWindowProcW(w, m, wp, lp);
+  }
+};
+
+// Windows tells an appbar when a fullscreen window comes and goes, but not reliably after its Start was open.
+void Shell::cover() {
+  HWND f = GetForegroundWindow();
+  DWORD pid = 0;
+  RECT r{};
+  wchar_t c[64]{};
+  if (smoke || !f || !GetWindowThreadProcessId(f, &pid) || pid == GetCurrentProcessId() || !GetWindowRect(f, &r)) return;
+  GetClassNameW(f, c, 64);
+  if (!wcscmp(c, L"Windows.UI.Core.CoreWindow") || !wcscmp(c, L"XamlExplorerHostIslandWindow") || !wcscmp(c, L"Shell_TrayWnd")) return;
+  HMONITOR mon = MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO i{sizeof i};
+  GetMonitorInfoW(mon, &i);
+  bool full = wcscmp(c, L"Progman") && wcscmp(c, L"WorkerW") && IsWindowVisible(f) && !IsIconic(f) && r.left <= i.rcMonitor.left && r.top <= i.rcMonitor.top && r.right >= i.rcMonitor.right && r.bottom >= i.rcMonitor.bottom;
+  for (auto& b : bars) if (b->covered != full && MonitorFromWindow(b->wnd, MONITOR_DEFAULTTONEAREST) == mon) SendMessageW(b->wnd, WM_APPBAR, ABN_FULLSCREENAPP, full);
+  if (dock && dock->wnd && dock->covered != full && mon == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)) SendMessageW(dock->wnd, WM_APPBAR, ABN_FULLSCREENAPP, full);
+}
+void Shell::peek(bool on) {
+  for (auto& b : bars) if (b->covered) {
+    SetWindowPos(b->wnd, on ? HWND_TOPMOST : HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    InvalidateRect(b->wnd, nullptr, FALSE);
+  }
+  if (dock && dock->peek != on) { dock->peek = on; if (dock->covered) dock->place(); }
+}
+void Search::toggle(bool start) {
+  if (wnd) { bool same = query.start == start; close(); if (same) return; }
+  else if (start && was_start && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
+  double began = now_ms();
+  shell.close_flyout("search");
+  POINT p{};
+  if (!shell.smoke && !(start && shell.dock)) GetCursorPos(&p);
+  MONITORINFO i{sizeof i};
+  GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &i);
+  shell.glides.clear();
+  view = {}; query = {}; query.start = start; asked = false;
+  wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, SearchClass, start ? L"Luma start" : L"Luma search", WS_POPUP,
+    i.rcMonitor.left, i.rcMonitor.top + (i.rcMonitor.bottom - i.rcMonitor.top) / 5 - (shell.smoke ? 30000 : 0), 1, 1, nullptr, nullptr, shell.inst, nullptr);
+  if (!wnd) return;
+  SetWindowLongPtrW(wnd, GWLP_USERDATA, LONG_PTR(this));
+  int dpi = GetDpiForWindow(wnd), w = MulDiv(int(Painter::search_width(query) + 2 * Painter::Glass), dpi, 96), h = MulDiv(int(Painter::search_height(query) + 2 * Painter::Glass), dpi, 96);
+  RECT r;
+  GetWindowRect(wnd, &r);
+  int left = (i.rcMonitor.left + i.rcMonitor.right - w) / 2;
+  if (start && !shell.smoke) { // Above the dock, or under the bar's button where there is no dock.
+    if (shell.dock) r.top = i.rcMonitor.bottom - MulDiv(int(DockHeight + 2 * DockGap), dpi, 96) - h;
+    else {
+      r.top = i.rcMonitor.top + MulDiv(int(BarHeight + 8), dpi, 96);
+      for (auto& b : shell.bars) if (b->primary) for (auto& hit : b->view.hits) if (hit.act == Act::Launcher) left = i.rcMonitor.left + MulDiv(int(hit.rect.left), dpi, 96);
+    }
+  }
+  SetWindowPos(wnd, nullptr, left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+  shell.sheet(wnd);
+  surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
+  if (start && !shell.smoke) { home(); auto left = StartRows; for (auto* l : {&query.pins, &query.all}) for (auto& f : *l) if (left-- > 0) finder.dress_ready(f); }
+  paint();
+  trace("start drawn after %.0f ms", now_ms() - began);
+  shell.glides.start(wnd, start && shell.dock ? 30 : -22, 0, shell.theme.motion + 60, false, true);
+  ShowWindow(wnd, shell.smoke ? SW_SHOWNOACTIVATE : SW_SHOW);
+  bool front = shell.smoke || SetForegroundWindow(wnd);
+  trace("search opened, start %d foreground %d", start, front);
+  if (start) shell.peek(true);
+  if (start && shell.dock) shell.dock->show();
+  if (!shell.smoke) SetTimer(wnd, TimerFresh, 600, nullptr);
+  if (start) SetTimer(wnd, TimerIcons, shell.smoke ? 1 : shell.theme.motion + 100, nullptr); // Missing icons follow once it stands still.
+  else finder.load(); // After the window is up, so opening feels instant. Typed keys wait in the queue meanwhile.
+}
+void Search::close() {
+  if (!wnd) return;
+  trace("search closed");
+  finder.cancel();
+  closed = GetTickCount64(); was_start = query.start;
+  auto w = std::exchange(wnd, nullptr);
+  shell.leave(w, std::move(surface), was_start && shell.dock ? 22 : -16);
+  if (was_start) shell.peek(false);
+  if (shell.dock) SetTimer(shell.hub, TimerDock, 300, nullptr);
+}
+// Fills Start's home page: pinned, every app, recent files.
+void Search::home() {
+  finder.load();
+  query.all = finder.every();
+  if (!shell.smoke) query.recent = finder.latest_files;
+  wchar_t name[256]{};
+  DWORD n = 256;
+  if (GetUserNameW(name, &n)) query.user = name;
+  query.pins.clear();
+  auto text = shell.folder.empty() ? std::string() : slurp(shell.folder + L"\\start.txt");
+  std::istringstream lines(text);
+  for (std::string l; std::getline(lines, l);) for (auto& a : query.all) if (a.target == std::wstring(winrt::to_hstring(l))) { query.pins.push_back(a); break; }
+  if (text.empty()) query.pins = finder.usual();
+  query.pick = -1;
+}
+void Search::save_pins() {
+  std::string out = "\n"; // Never empty, so removing the last pin does not bring the usual ones back.
+  for (auto& p : query.pins) out += winrt::to_string(p.target) + "\n";
+  if (!shell.folder.empty()) store(shell.folder + L"\\start.txt", out);
+}
+void Search::session(Act a) {
+  bool asks = a == Act::Restart || a == Act::Shutdown || a == Act::SignOut;
+  if (asks && query.confirm != a) { query.confirm = a; InvalidateRect(wnd, nullptr, FALSE); return; }
+  close();
+  if (a == Act::Lock) LockWorkStation();
+  if (a == Act::Sleep) SetSuspendState(FALSE, FALSE, FALSE);
+  if (a == Act::SignOut) ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED);
+  if (a == Act::Restart) Shell::shutdown(EWX_REBOOT);
+  if (a == Act::Shutdown) Shell::shutdown(EWX_POWEROFF);
+}
+void Search::menu(Found const& f, POINT at) {
+  Found it = f;
+  if (it.target.rfind(L"shell:AppsFolder", 0)) return;
+  auto pinned = [&] { return std::find_if(query.pins.begin(), query.pins.end(), [&](auto& p) { return p.target == it.target; }); };
+  bool has = pinned() != query.pins.end();
+  HMENU m = CreatePopupMenu();
+  AppendMenuW(m, MF_STRING, 1, L"Open");
+  AppendMenuW(m, MF_STRING, 2, L"Run as administrator");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING | (!has && query.pins.size() >= 16 ? MF_GRAYED : 0), 3, has ? L"Unpin from Start" : L"Pin to Start");
+  App app = shell.apps.from_start(it.name, it.target);
+  auto on_dock = [&] { return std::find_if(shell.model.apps.begin(), shell.model.apps.end(), [&](App& a) { return Apps::same(a, app.id, app.path) || a.launch == app.launch; }); };
+  bool kept = on_dock() != shell.model.apps.end() && on_dock()->pinned;
+  if (shell.dock) AppendMenuW(m, MF_STRING, 4, kept ? L"Remove from taskbar" : L"Add to taskbar");
+  int pick = shell.popup_menu(m, wnd, at, 0, [&](UINT id, std::wstring const&) -> wchar_t { return id == 1 ? 0xE8A7 : id == 2 ? 0xE7EF : (id == 3 ? has : kept) ? 0xE77A : 0xE718; });
+  DestroyMenu(m);
+  if (!wnd) return;
+  if (pick == 1 || pick == 2) { close(); ShellExecuteW(nullptr, pick == 2 ? L"runas" : L"open", it.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+  if (pick == 4) {
+    auto a = on_dock();
+    if (kept) a->pinned = false; else if (a != shell.model.apps.end()) a->pinned = true; else shell.model.apps.push_back(app);
+    shell.save_dock(); shell.refresh_apps();
+  }
+  if (pick == 3) { if (has) query.pins.erase(pinned()); else query.pins.push_back(it); save_pins(); SetTimer(wnd, TimerIcons, 1, nullptr); InvalidateRect(wnd, nullptr, FALSE); }
+}
+void Search::changed() {
+  query.pick = query.start && query.text.empty() ? -1 : 0; query.scroll = 0; query.confirm = Act::None;
+  query.found = query.text.empty() ? std::vector<Found>{} : finder.quick(query.text);
+  finder.cancel();
+  SetTimer(wnd, TimerFiles, 120, nullptr);
+  size();
+}
+void Search::size() {
+  RECT r;
+  GetWindowRect(wnd, &r);
+  view.hover = view.last = -1;
+  if (query.start) { InvalidateRect(wnd, nullptr, FALSE); return; }
+  SetWindowPos(wnd, nullptr, 0, 0, r.right - r.left, MulDiv(int(Painter::search_height(query) + 2 * Painter::Glass), GetDpiForWindow(wnd), 96), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  InvalidateRect(wnd, nullptr, FALSE);
+}
+void Search::paint() {
+  RECT r;
+  GetClientRect(wnd, &r);
+  shell.animate(view, wnd);
+  surface->draw(r.right, r.bottom, GetDpiForWindow(wnd), [&](Canvas& c) { Painter(c, view).search(query); });
+}
+void Search::open(int i, bool folder) {
+  auto& all = query.start ? query.list() : query.found;
+  if (i < 0 || i >= int(all.size())) return;
+  auto f = all[i];
+  close();
+  if (folder && f.file) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + f.target + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+  else ShellExecuteW(nullptr, L"open", f.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+  auto s = reinterpret_cast<Search*>(GetWindowLongPtrW(w, GWLP_USERDATA));
+  if (m == WM_FOUND) { // Owned here even when the window is on its way out.
+    std::unique_ptr<std::vector<Found>> r(reinterpret_cast<std::vector<Found>*>(lp));
+    if (s && s->wnd == w && int(wp) == s->request) {
+      auto& all = s->query.found;
+      std::erase_if(all, [](auto& f) { return f.file; });
+      for (auto& f : *r) if (all.size() < 9) all.push_back(f);
+      s->query.pick = std::clamp(s->query.pick, 0, (std::max)(0, int(all.size()) - 1));
+      s->size();
+    }
+    return 0;
+  }
+  if (!s || s->wnd != w) return DefWindowProcW(w, m, wp, lp);
+  if (LRESULT r = 0; s->shell.skin && s->shell.skin->message(w, m, wp, lp, &r)) return r;
+  auto& q = s->query;
+  int n = int(q.start ? q.list().size() : q.found.size());
+  switch (m) {
+    case WM_PAINT: ValidateRect(w, nullptr); s->paint(); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_NCACTIVATE: return DefWindowProcW(w, m, TRUE, -1);
+    case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE && !s->shell.smoke) s->close(); return 0;
+    case WM_MOUSELEAVE: Shell::hover(s->view, w, -1, true); return 0;
+    case WM_MOUSEMOVE: Shell::hover(s->view, w, Shell::find(s->view, w, lp)); return 0;
+    case WM_LBUTTONUP: { int i = Shell::find(s->view, w, lp);
+      if (i < 0) return 0;
+      auto h = s->view.hits[i];
+      switch (h.act) {
+        case Act::StartTab: q.tab = h.arg; q.scroll = 0; q.pick = -1; SetTimer(w, TimerIcons, 1, nullptr); InvalidateRect(w, nullptr, FALSE); break;
+        case Act::StartPin: if (h.arg < int(q.pins.size())) { auto t = q.pins[h.arg].target; s->close(); ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL); } break;
+        case Act::Folder: { auto t = h.arg == 3 ? std::wstring(L"ms-settings:") : known(h.arg == 0 ? FOLDERID_Documents : h.arg == 1 ? FOLDERID_Downloads : FOLDERID_Pictures); s->close(); ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL); break; }
+        case Act::Shutdown: case Act::Restart: case Act::Lock: case Act::Sleep: case Act::SignOut: s->session(h.act); break;
+        default: s->open(h.arg, wp & MK_CONTROL);
+      }
+      return 0;
+    }
+    case WM_RBUTTONUP: {
+      int i = Shell::find(s->view, w, lp);
+      if (i < 0) return 0;
+      auto h = s->view.hits[i];
+      POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ClientToScreen(w, &p);
+      if (h.act == Act::StartPin && h.arg < int(q.pins.size())) s->menu(q.pins[h.arg], p);
+      else if ((h.act == Act::StartItem || h.act == Act::Result) && h.arg < n) s->menu(q.start ? q.list()[h.arg] : q.found[h.arg], p);
+      return 0;
+    }
+    case WM_MOUSEWHEEL: if (q.start) {
+      int to = std::clamp(q.scroll - GET_WHEEL_DELTA_WPARAM(wp) / 40, 0, (std::max)(0, n - StartRows));
+      if (to != q.scroll) { q.scroll = to; s->view.hover = s->view.last = -1; SetTimer(w, TimerIcons, 1, nullptr); InvalidateRect(w, nullptr, FALSE); }
+    }
+    return 0;
+    case WM_TIMER:
+      if (wp == TimerFresh) { // Newly installed apps and recent files show up while it is open.
+        if (!std::exchange(s->asked, true)) { s->finder.refresh(); return 0; }
+        if (!s->finder.take()) return 0;
+        KillTimer(w, wp);
+        if (q.start && q.text.empty() && !q.scroll && q.confirm == Act::None) { s->home(); SetTimer(w, TimerIcons, 1, nullptr); }
+        return 0;
+      }
+      if (wp == TimerIcons) {
+        KillTimer(w, TimerIcons);
+        if (q.all.empty()) s->home();
+        // A few at a time, so typing and drawing stay smooth.
+        int left = 4;
+        auto dress = [&](Found& f) { if (left && !f.icon && !f.glyph && s->finder.dress(f)) { left--; if (!f.icon && !f.glyph) f.glyph = icon::Box; } };
+        for (auto& f : q.pins) dress(f);
+        auto& all = q.list();
+        for (int i = q.scroll; i < (std::min)(int(all.size()), q.scroll + StartRows); i++) dress(all[i]);
+        if (!left) SetTimer(w, TimerIcons, 1, nullptr);
+        InvalidateRect(w, nullptr, FALSE);
+        return 0;
+      }
+      KillTimer(w, TimerFiles); s->request = s->finder.files(w, q.text); return 0;
+    case WM_CHAR:
+      if (wp == VK_BACK) { if (q.text.empty()) return 0; q.text.pop_back(); }
+      else if (wp == 127) q.text.clear(); // Ctrl+Backspace
+      else if (wp >= 32 && q.text.size() < 100) q.text += wchar_t(wp);
+      else return 0;
+      s->changed();
+      return 0;
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE) { s->close(); return 0; }
+      if (wp == VK_RETURN) { s->open(q.pick, GetKeyState(VK_CONTROL) < 0); return 0; }
+      if (wp == VK_F4 || (q.start && q.pick < 0 && (wp == VK_LEFT || wp == VK_RIGHT))) return 0;
+      if (n && (wp == VK_DOWN || wp == VK_TAB)) q.pick = (q.pick + 1) % n;
+      else if (n && wp == VK_UP) q.pick = q.pick < 0 ? n - 1 : (q.pick + n - 1) % n;
+      else return 0;
+      if (q.start) {
+        int to = std::clamp(q.scroll, (std::max)(0, q.pick - StartRows + 1), q.pick);
+        if (to != q.scroll) { q.scroll = to; SetTimer(w, TimerIcons, 1, nullptr); }
+      }
+      InvalidateRect(w, nullptr, FALSE);
+      return 0;
+  }
+  return DefWindowProcW(w, m, wp, lp);
+}
+
+Bar::~Bar() {
+  if (!wnd) return;
+  if (reserved) { APPBARDATA a{sizeof a, wnd}; SHAppBarMessage(ABM_REMOVE, &a); }
+  SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
+  surface.reset();
+  DestroyWindow(wnd);
+}
+void Bar::create() {
+  MONITORINFO i{sizeof i};
+  GetMonitorInfoW(monitor, &i);
+  auto r = i.rcMonitor;
+  if (shell.smoke) OffsetRect(&r, 0, -30000);
+  wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, BarClass, L"Luma top bar",
+    WS_POPUP, r.left, r.top, r.right - r.left, 1, nullptr, nullptr, shell.inst, nullptr);
+  winrt::check_pointer(wnd);
+  SetWindowLongPtrW(wnd, GWLP_USERDATA, LONG_PTR(this));
+  if (transparency()) material(wnd, shell.theme, false);
+  surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
+  if (!shell.smoke) { APPBARDATA a{sizeof a, wnd, WM_APPBAR}; reserved = SHAppBarMessage(ABM_NEW, &a) != 0; }
+  place();
+  ShowWindow(wnd, SW_SHOWNOACTIVATE);
+}
+void Bar::place() {
+  if (placing || !wnd) return;
+  placing = true;
+  UINT x = 96, y = 96;
+  GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y);
+  int h = MulDiv(int(BarHeight), int(y), 96);
+  RECT r;
+  if (reserved) {
+    MONITORINFO i{sizeof i};
+    GetMonitorInfoW(monitor, &i);
+    APPBARDATA a{sizeof a, wnd, WM_APPBAR, ABE_TOP, i.rcMonitor};
+    a.rc.bottom = a.rc.top + h;
+    SHAppBarMessage(ABM_QUERYPOS, &a);
+    a.rc.bottom = a.rc.top + h;
+    SHAppBarMessage(ABM_SETPOS, &a);
+    r = a.rc;
+  } else { GetWindowRect(wnd, &r); r.bottom = r.top + h; }
+  SetWindowPos(wnd, covered ? HWND_BOTTOM : HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+  InvalidateRect(wnd, nullptr, FALSE);
+  placing = false;
+}
+void Bar::paint() {
+  RECT r;
+  GetClientRect(wnd, &r);
+  UINT dpi = GetDpiForWindow(wnd);
+  shell.animate(view, wnd);
+  surface->draw(r.right, r.bottom, dpi, [&](Canvas& c) { Painter(c, view).bar(shell.model, r.right * 96.f / dpi, primary); });
+}
+LRESULT CALLBACK Bar::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+  auto b = reinterpret_cast<Bar*>(GetWindowLongPtrW(w, GWLP_USERDATA));
+  if (!b) return DefWindowProcW(w, m, wp, lp);
+  switch (m) {
+    case WM_APPBAR:
+      if (wp == ABN_POSCHANGED) b->place();
+      if (wp == ABN_FULLSCREENAPP) {
+        b->covered = lp != 0;
+        SetWindowPos(w, b->covered ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (!b->covered) InvalidateRect(w, nullptr, FALSE);
+      }
+      return 0;
+    case WM_PAINT: ValidateRect(w, nullptr); b->paint(); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_NCACTIVATE: return DefWindowProcW(w, m, TRUE, -1); // Keep acrylic active though the bar never takes focus.
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_DPICHANGED: b->place(); return 0;
+    case WM_WINDOWPOSCHANGED: if (b->reserved) { APPBARDATA a{sizeof a, w}; SHAppBarMessage(ABM_WINDOWPOSCHANGED, &a); } break;
+    case WM_MOUSELEAVE: Shell::hover(b->view, w, -1, true); return 0;
+    case WM_MOUSEMOVE: if (!b->shell.carry(w, lp)) Shell::hover(b->view, w, Shell::find(b->view, w, lp)); return 0;
+    case WM_LBUTTONDOWN: if (int i = Shell::find(b->view, w, lp); i >= 0) if (auto h = b->view.hits[i]; h.act == Act::Tray || h.act == Act::Plugin || h.act == Act::TrayItem) b->shell.press_slot(w, h, lp); return 0;
+    case WM_CAPTURECHANGED: b->shell.release(); return 0;
+    case WM_RBUTTONUP: if (int i = Shell::find(b->view, w, lp); i >= 0 && b->view.hits[i].act == Act::TrayItem && b->view.hits[i].arg < int(b->shell.model.tray.size())) b->shell.press_tray(b->view.hits[i].arg, true); return 0;
+    case WM_LBUTTONUP: { if (b->shell.release()) return 0; int i = Shell::find(b->view, w, lp); if (i >= 0) b->shell.act(b->view.hits[i], b); return 0; }
+    case WM_MOUSEWHEEL: {
+      POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ScreenToClient(w, &p);
+      int i = Shell::find(b->view, w, MAKELPARAM(p.x, p.y));
+      if (i >= 0 && b->view.hits[i].act == Act::Quick) b->shell.audio->set(b->shell.model.volume + GET_WHEEL_DELTA_WPARAM(wp) / 120 * .02f);
+      return 0;
+    }
+  }
+  return DefWindowProcW(w, m, wp, lp);
+}
+
+Dock::~Dock() {
+  if (tip) DestroyWindow(tip);
+  if (edge) DestroyWindow(edge);
+  if (!wnd) return;
+  if (registered) { APPBARDATA a{sizeof a, wnd}; SHAppBarMessage(ABM_REMOVE, &a); }
+  SetWindowLongPtrW(wnd, GWLP_USERDATA, 0);
+  surface.reset();
+  DestroyWindow(wnd);
+}
+void Dock::create() {
+  wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, DockClass, L"Luma dock",
+    WS_POPUP, 0, -30000, 1, 1, nullptr, nullptr, shell.inst, nullptr);
+  winrt::check_pointer(wnd);
+  SetWindowLongPtrW(wnd, GWLP_USERDATA, LONG_PTR(this));
+  surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
+  // Registered to hear about fullscreen programs. It never asks for space.
+  if (!shell.smoke) { APPBARDATA a{sizeof a, wnd, WM_APPBAR}; registered = SHAppBarMessage(ABM_NEW, &a) != 0; }
+  // Two almost invisible pixel rows at the bottom of the screen that notice the pointer. No polling.
+  edge = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, EdgeClass, L"Luma dock edge", WS_POPUP, 0, -30000, 1, 1, nullptr, nullptr, shell.inst, nullptr);
+  SetLayeredWindowAttributes(edge, 0, 1, LWA_ALPHA);
+  tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, 0, 0, 0, 0, wnd, nullptr, shell.inst, nullptr);
+  TOOLINFOW t{sizeof t, TTF_SUBCLASS | TTF_IDISHWND, wnd, UINT_PTR(wnd)};
+  t.lpszText = const_cast<wchar_t*>(L"");
+  SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&t));
+  place();
+  ShowWindow(wnd, SW_SHOWNOACTIVATE);
+  settle();
+}
+// Is a window open on the dock's monitor and workspace?
+bool Dock::crowded() const {
+  if (shell.smoke) return false;
+  HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  for (auto& a : shell.model.apps) for (HWND w : a.windows) if (!IsIconic(w) && MonitorFromWindow(w, MONITOR_DEFAULTTONULL) == mon) return true;
+  return false;
+}
+void Dock::show() {
+  trace("dock show, away %d covered %d peek %d", away, covered, peek);
+  if (!wnd || (covered && !peek) || !std::exchange(away, false)) return; // Behind a fullscreen window it stays away.
+  shell.glides.start(wnd, zone.bottom - zone.top, 0, shell.theme.motion + 90);
+  ShowWindow(wnd, SW_SHOWNOACTIVATE);
+  InvalidateRect(wnd, nullptr, FALSE);
+}
+void Dock::hide() {
+  trace("dock hide, away %d", away);
+  if (!wnd || std::exchange(away, true)) return;
+  SendMessageW(tip, TTM_POP, 0, 0);
+  shell.glides.start(wnd, 0, zone.bottom - zone.top, shell.theme.motion + 50, true);
+}
+// Decides between the two. While the pointer rests on the dock this looks again a little later.
+void Dock::settle() {
+  if (!wnd || shell.smoke) return;
+  if (!crowded()) return show();
+  if (away) return;
+  POINT p;
+  bool near_it = GetCursorPos(&p) && PtInRect(&zone, p);
+  if (near_it || menu || (shell.search && shell.search->wnd && shell.search->query.start)) { SetTimer(shell.hub, TimerDock, 400, nullptr); return; }
+  hide();
+}
+LRESULT CALLBACK Dock::edge_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+  if (Shell::self && Shell::self->dock && m == WM_MOUSEMOVE) {
+    Shell::self->dock->show();
+    SetTimer(Shell::self->hub, TimerDock, 700, nullptr);
+    return 0;
+  }
+  if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+  return DefWindowProcW(w, m, wp, lp);
+}
+void Dock::place() {
+  if (placing || !wnd) return;
+  placing = true;
+  HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO i{sizeof i};
+  GetMonitorInfoW(mon, &i);
+  UINT x = 96, y = 96;
+  GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y);
+  float s = y / 96.f;
+  RECT r = i.rcMonitor;
+  room = (r.right - r.left) / s - 32;
+  int w = int(Painter::dock_width(shell.model, room) * s), h = int(DockHeight * s);
+  int top = shell.smoke ? -29000 : r.bottom - h - int(DockGap * s);
+  zone = {(r.left + r.right - w) / 2 - int(24 * s), top - int(6 * s), (r.left + r.right + w) / 2 + int(24 * s), r.bottom};
+  if (edge && !shell.smoke) {
+    // Only as wide as the dock and a bit, so corners and side panels keep their own edge.
+    int half = (std::max)(w, int(600 * s)) / 2, mid = (r.left + r.right) / 2;
+    SetWindowPos(edge, HWND_TOPMOST, mid - half, r.bottom - 2, 2 * half, 2, SWP_NOACTIVATE | (covered && !peek ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+  }
+  int left = (r.left + r.right - w) / 2;
+  SetWindowPos(wnd, covered && !peek ? HWND_BOTTOM : HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE | (shell.glides.rest(wnd, left, top) ? SWP_NOMOVE : 0));
+  InvalidateRect(wnd, nullptr, FALSE);
+  placing = false;
+}
+void Dock::paint() {
+  RECT r;
+  GetClientRect(wnd, &r);
+  shell.animate(view, wnd);
+  surface->draw(r.right, r.bottom, GetDpiForWindow(wnd), [&](Canvas& c) { Painter(c, view).dock(shell.model, room); });
+}
+void Dock::label() {
+  std::wstring s;
+  if (view.hover >= 0 && view.hover < int(view.hits.size())) {
+    auto& h = view.hits[view.hover];
+    s = h.act == Act::App && h.arg < int(shell.model.apps.size()) ? shell.model.apps[h.arg].name : L"Start";
+  }
+  TOOLINFOW t{sizeof t, TTF_SUBCLASS | TTF_IDISHWND, wnd, UINT_PTR(wnd)};
+  t.lpszText = s.data();
+  SendMessageW(tip, TTM_POP, 0, 0);
+  SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, LPARAM(&t));
+}
+LRESULT CALLBACK Dock::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+  auto d = reinterpret_cast<Dock*>(GetWindowLongPtrW(w, GWLP_USERDATA));
+  if (!d) return DefWindowProcW(w, m, wp, lp);
+  auto hit = [&]() -> Hit { int i = Shell::find(d->view, w, lp); return i < 0 ? Hit{} : d->view.hits[i]; };
+  switch (m) {
+    case WM_APPBAR:
+      if (wp == ABN_POSCHANGED) d->place();
+      if (wp == ABN_FULLSCREENAPP) {
+        d->covered = lp != 0;
+        trace("dock covered %d", d->covered);
+        d->place();
+      }
+      return 0;
+    case WM_PAINT: ValidateRect(w, nullptr); d->paint(); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_NCACTIVATE: return DefWindowProcW(w, m, TRUE, -1);
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_DPICHANGED: d->place(); return 0;
+    case WM_MOUSELEAVE: Shell::hover(d->view, w, -1, true); SetTimer(d->shell.hub, TimerDock, 400, nullptr); return 0;
+    case WM_LBUTTONDOWN: if (auto h = hit(); h.act == Act::App) { d->press = h.arg; d->from = GET_X_LPARAM(lp); d->moving = false; SetCapture(w); } return 0;
+    case WM_CAPTURECHANGED: d->press = -1; if (std::exchange(d->moving, false)) d->shell.save_dock(); return 0;
+    case WM_MOUSEMOVE: {
+      if (d->press >= 0) { // Dragging an icon to another place.
+        if (!d->moving && std::abs(GET_X_LPARAM(lp) - d->from) < MulDiv(8, GetDpiForWindow(w), 96)) return 0;
+        if (!d->moving) { d->moving = true; SetCursor(LoadCursorW(nullptr, IDC_SIZEWE)); }
+        auto h = hit();
+        if (h.act == Act::App && h.arg != d->press) { d->shell.move_app(d->press, h.arg); d->press = h.arg; InvalidateRect(w, nullptr, FALSE); }
+        Shell::hover(d->view, w, Shell::find(d->view, w, lp));
+        return 0;
+      }
+      int before = d->view.hover;
+      Shell::hover(d->view, w, Shell::find(d->view, w, lp));
+      if (before != d->view.hover) d->label();
+      return 0;
+    }
+    case WM_LBUTTONUP: { bool moved = d->moving; ReleaseCapture(); if (!moved) d->shell.act(hit()); return 0; }
+    case WM_MBUTTONUP: if (auto h = hit(); h.act == Act::App && h.arg < int(d->shell.model.apps.size())) Apps::launch(d->shell.model.apps[h.arg]); return 0;
+    case WM_RBUTTONUP: if (auto h = hit(); h.act == Act::App && h.arg < int(d->shell.model.apps.size())) {
+      float s = GetDpiForWindow(w) / 96.f;
+      POINT p{LONG((h.rect.left + h.rect.right) / 2 * s), -4};
+      ClientToScreen(w, &p);
+      App a = d->shell.model.apps[h.arg];
+      d->menu = true;
+      auto& sh = d->shell;
+      SetForegroundWindow(sh.hub);
+      int pick = Apps::menu(a, h.arg == 0, h.arg + 1 == int(sh.model.apps.size()), [&](HMENU m) {
+        return sh.popup_menu(m, sh.hub, p, TPM_CENTERALIGN | TPM_BOTTOMALIGN, [&](UINT id, std::wstring const&) -> wchar_t {
+          return id == Apps::Launch ? 0xE8A7 : id == Apps::Pin ? (a.pinned ? 0xE77A : 0xE718) : id == Apps::Left ? 0xE72B : id == Apps::Right ? 0xE72A : id == Apps::Close ? 0xE8BB : 0xE737; });
+      });
+      // The list may have changed meanwhile, so the app is looked up again.
+      auto i = std::find_if(sh.model.apps.begin(), sh.model.apps.end(), [&](App& b) { return b.launch == a.launch && b.id == a.id && b.path == a.path; });
+      if (i != sh.model.apps.end() && (pick == Apps::Pin || pick == Apps::Left || pick == Apps::Right)) {
+        int at = int(i - sh.model.apps.begin());
+        if (pick == Apps::Pin) i->pinned = !i->pinned; else sh.move_app(at, pick == Apps::Left ? at - 1 : at + 1);
+        sh.save_dock(); sh.refresh_apps();
+      }
+      d->menu = false;
+      SetTimer(d->shell.hub, TimerDock, 400, nullptr);
+    }
+    return 0;
+  }
+  return DefWindowProcW(w, m, wp, lp);
+}
+
+// Renders through the same Painter as the live windows. Lights here are sample data.
+void preview(std::wstring const& dir, Theme const& t) {
+  com_ptr<ID2D1Factory1> d2d;
+  com_ptr<IDWriteFactory> write;
+  check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()));
+  check_hresult(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<::IUnknown**>(write.put())));
+  auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
+  Model m;
+  m.time = L"19:42"; m.date = L"Sun 27 Dec"; m.network = L"Ethernet"; m.net = Net::Wired;
+  m.desktops = 4; m.current = 1; m.audio = true; m.bluetooth = 1; m.volume = .66f; m.cpu = .12f; m.memory = .47f; m.disk = .6f;
+  Apps apps;
+  apps.pinned(m.apps);
+  apps.refresh(m.apps);
+  auto save = [&](wchar_t const* name, float w, float h, float scale, auto paint) {
+    com_ptr<IWICBitmap> bmp;
+    check_hresult(wic->CreateBitmap(UINT(w * scale), UINT(h * scale), GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bmp.put()));
+    com_ptr<ID2D1RenderTarget> rt;
+    check_hresult(d2d->CreateWicBitmapRenderTarget(bmp.get(), D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+      {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96 * scale, 96 * scale), rt.put()));
+    Theme solid = t;
+    solid.opacity = 1; solid.drawn_glass = true;
+    Canvas c(rt, write, solid);
+    View v;
+    rt->BeginDraw();
+    paint(Painter(c, v));
+    check_hresult(rt->EndDraw());
+    com_ptr<IWICStream> file;
+    com_ptr<IWICBitmapEncoder> enc;
+    com_ptr<IWICBitmapFrameEncode> frame;
+    check_hresult(wic->CreateStream(file.put()));
+    check_hresult(file->InitializeFromFilename((dir + L"\\" + name + L".png").c_str(), GENERIC_WRITE));
+    check_hresult(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.put()));
+    check_hresult(enc->Initialize(file.get(), WICBitmapEncoderNoCache));
+    check_hresult(enc->CreateNewFrame(frame.put(), nullptr));
+    check_hresult(frame->Initialize(nullptr));
+    check_hresult(frame->WriteSource(bmp.get(), nullptr));
+    check_hresult(frame->Commit());
+    check_hresult(enc->Commit());
+  };
+  wchar_t exe[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  Plugins plugins;
+  m.plugins = plugins.load({std::filesystem::path(exe).parent_path().parent_path().parent_path() / L"plugins"});
+  save(L"bar-5120", 5120, BarHeight, 1, [&](Painter p) { p.bar(m, 5120, true); });
+  save(L"bar-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+  m.desktops = 1; m.current = 0;
+  save(L"bar-one-1024", 1024, BarHeight, 1, [&](Painter p) { p.bar(m, 1024, true); });
+  m.desktops = 4; m.current = 1;
+  save(L"bar-secondary-1440", 1440, BarHeight, 1, [&](Painter p) { p.bar(m, 1440, false); });
+  save(L"dock", Painter::dock_width(m, 1800), DockHeight, 2, [&](Painter p) { p.dock(m, 1800); });
+  Finder finder;
+  finder.load();
+  Query q{L"se", finder.quick(L"se")};
+  save(L"search", Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); });
+  save(L"popup", Painter::PopupWidth, Painter::PopupHeight, 2, [&](Painter p) { p.popup(icon::Vol2, .66f, false); });
+  auto panel = [&](wchar_t const* name) { save(name, FlyoutWidth + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };
+  m.page = Page::Lights; panel(L"flyout-lights-disconnected");
+  m.page = Page::Overview; panel(L"flyout-overview");
+  m.lightsOnline = true;
+  m.lights = {{L"1", L"Ceiling", true, 0xD42A1B, 60}, {L"2", L"Wardrobe", true, 0x9E1616, 35}, {L"3", L"Desk", true, 0xffffff, 55, 2700}, {L"4", L"Light bars", true, 0x5565E8, 80},
+    {L"5", L"Monitor strip", true, 0x25B7EF, 45}, {L"6", L"Shelf", false}};
+  m.lights[1].icon = L"strip"; m.lights[2].icon = L"desk"; m.lights[3].icon = L"bars"; m.lights[3].follow = m.lights[3].tuned = true; m.lights[4].follow = m.lights[4].split = true; m.lights[4].area = L"top"; m.lights[2].effect = L"wave"; m.lights[2].kelvin = 0; m.lights[2].palette = {0x25B7EF, 0xAA89EF}; m.lights[4].icon = L"monitor"; m.lights[0].icon = L"ceiling";
+  m.scenes = {{L"a", L"Evening"}, {L"b", L"Movie night"}, {L"c", L"Work"}}; m.scene = L"b"; m.dirty = true;
+  save(L"bar-lights-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+  m.track = L"Sample song"; m.artist = L"Sample artist"; m.playing = true;
+  save(L"bar-media-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+  save(L"bar-media-1024", 1024, BarHeight, 1, [&](Painter p) { p.bar(m, 1024, true); });
+  panel(L"flyout-overview-lights");
+  m.page = Page::Lights; panel(L"flyout-lights-sample");
+  m.page = Page::Device; m.device = 0; m.hue = .02f; m.sat = .88f; panel(L"flyout-device-sample");
+  m.device = 4; panel(L"flyout-device-dream");
+  m.device = 2; m.typing = true; m.field = L"Desk"; panel(L"flyout-device-effect");
+  m.typing = false; m.page = Page::Scenes; panel(L"flyout-scenes");
+  m.page = Page::SceneEdit; m.editing = L"b"; m.open = m.lights; m.open[1].in = false; panel(L"flyout-scene-edit");
+  m.page = Page::Overview; m.confirm = Act::Restart; panel(L"flyout-power");
+  m.year = 2026; m.month = 12; m.today = 20261227; m.day = 20261227; m.month_name = L"December 2026"; m.day_name = L"Today"; m.long_date = L"Sunday, 27 December";
+  for (int i = 0; i < 7; i++) m.weekday[i] = std::wstring(L"MoTuWeThFrSaSu").substr(i * 2, 2);
+  m.events = {{20261227, 19 * 60 + 30, L"Dinner"}, {20261227, -1, L"Sample entry"}, {20261231, -1, L"Party"}};
+  m.page = Page::Calendar; panel(L"flyout-calendar");
+  m.page = Page::Notes; panel(L"flyout-notes-empty");
+  m.access = 1;
+  m.notes = {{1, L"Mail", L"", L"Sample sender", L"A sample message to show the layout of this row", L"2 min", 0, nullptr, L"\xE715"}, {2, L"Calendar", L"", L"Meeting", L"Starts in 15 minutes", L"12 min", 0, nullptr, icon::Calendar}};
+  panel(L"flyout-notes");
+  m.downloads = {{L"setup-sample.exe", L"Downloading, 41 MB so far", L"", true}, {L"photo.png", L"2.1 MB \u00B7 3 h", L"", false, icon::Image}, {L"archive.zip", L"88 MB \u00B7 2 days", L"", false, icon::Zip}};
+  m.downloading = true; m.page = Page::Downloads; panel(L"flyout-downloads");
+  m.page = Page::Plugin; if (!m.plugins.empty()) { if (m.plugins[0].source == L"steam") plugins.steam(m.plugins[0]); panel(L"flyout-plugin"); }
+  Query st; st.start = true; st.user = L"You"; st.all = finder.every(); st.pins = finder.usual(); st.pick = -1;
+  for (auto& f : st.pins) finder.dress(f);
+  for (int i = 0; i < StartRows && i < int(st.all.size()); i++) finder.dress(st.all[i]);
+  save(L"start", Painter::StartWidth + 2 * Painter::Glass, Painter::StartHeight + 2 * Painter::Glass, 2, [&](Painter p) { p.search(st); });
+  { for (auto& p : st.pins) if (p.icon && m.tray.size() < 8) { TrayIcon t; t.key = p.name; t.image = p.icon; m.tray.push_back(t); }
+    m.page = Page::Tray; save(L"tray", FlyoutWidth + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); }
+  save(L"notice", Painter::NoticeWidth, Painter::NoticeHeight, 2, [&](Painter p) { p.notice(L"Dinner", L"19:30"); });
+}
+
+LONG WINAPI crashed(EXCEPTION_POINTERS* e);
+int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
+  auto has = [&](wchar_t const* f) { return std::find(args.begin(), args.end(), f) != args.end(); };
+  auto after = [&](wchar_t const* f) -> std::wstring {
+    auto i = std::find(args.begin(), args.end(), f);
+    return i == args.end() || i + 1 == args.end() ? L"" : *(i + 1);
+  };
+  if (has(L"--exit")) {
+    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_CLOSE, 0, 0);
+    return 0;
+  }
+  if (has(L"--guard")) return NativeTaskbar::guard(DWORD(_wtoi(after(L"--guard").c_str())), HubClass);
+  if (has(L"--restore-taskbar")) { NativeTaskbar::restore(); return 0; }
+  if (has(L"--open")) {
+    auto w = FindWindowW(HubClass, nullptr);
+    if (!w) return 5;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    AllowSetForegroundWindow(pid);
+    auto page = after(L"--open");
+    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : 0, 0);
+    return 0;
+  }
+  wchar_t exe[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  std::wstring here = exe;
+  here.resize(here.rfind(L'\\'));
+  auto custom = after(L"--theme");
+  auto theme = Theme::load(custom.empty() ? here + L"\\..\\state.json" : custom);
+  if (has(L"--preview")) { preview(after(L"--preview"), theme); return 0; }
+  if (auto log = after(L"--log"); !log.empty()) { trace_file = _wfsopen(log.c_str(), L"a", _SH_DENYNO); SetUnhandledExceptionFilter(crashed); }
+  if (auto p = after(L"--lights"); !p.empty()) Lights::pipe = L"\\\\.\\pipe\\" + p;
+  bool smoke = has(L"--smoke");
+  auto one = CreateMutexW(nullptr, TRUE, smoke ? L"Local\\Luma.Shell.Smoke" : L"Local\\Luma.Shell");
+  if (!one || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+  Shell shell(inst, theme, smoke, has(L"--dock"), !has(L"--keep-windows-key"));
+  if (smoke) {
+    shell.build(); // Rebuild path, as after a display change.
+    for (auto& b : shell.bars) { b->paint(); if (b->primary) shell.toggle_flyout(*b); }
+    if (!shell.flyout) return 4;
+    shell.go(Page::Lights, true); shell.go(Page::Scenes, true); shell.go(Page::Overview, false);
+    shell.show_volume();
+    shell.notice(L"Test", L"12:00");
+    for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Overview}) {
+      shell.toggle_flyout(*b, p);
+      if (!shell.flyout || shell.model.page != p) return 8;
+      if (p == Page::Calendar) { for (auto a : {Act::Month, Act::Today}) shell.act({{}, a, 1}); shell.type(); shell.model.field = L"9:05 Test"; shell.commit(true, true); if (shell.model.events.empty() || shell.model.events[0].minute != 545) return 9; }
+    }
+    shell.search->toggle(true);
+    SendMessageW(shell.search->wnd, WM_TIMER, TimerIcons, 0);
+    if (shell.search->query.all.empty()) return 10;
+    shell.search->paint();
+    for (wchar_t c : std::wstring(L"set")) SendMessageW(shell.search->wnd, WM_CHAR, c, 0);
+    if (shell.search->query.list().empty()) return 11;
+    shell.search->toggle();
+    if (!shell.search->wnd || shell.search->query.start) return 6;
+    for (wchar_t c : std::wstring(L"set")) SendMessageW(shell.search->wnd, WM_CHAR, c, 0);
+    if (shell.search->query.found.empty()) return 7;
+    SetTimer(shell.hub, 9, (std::max)(6, _wtoi(after(L"--smoke").c_str())) * 1000, [](HWND w, UINT, UINT_PTR, DWORD) { PostMessageW(w, WM_CLOSE, 0, 0); });
+  }
+  MSG m;
+  while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    double before = now_ms();
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+    // Anything that holds the bar up is written down, with the message's number and nothing else.
+    if (double took = now_ms() - before; took > 400 && !smoke && !shell.folder.empty() && m.message != WM_RBUTTONUP) {
+      FILE* f = nullptr;
+      if (!_wfopen_s(&f, (shell.folder + L"\\slow.txt").c_str(), L"a") && f) {
+        wchar_t c[64]{};
+        GetClassNameW(m.hwnd, c, 64);
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d %ls message %u/%llu took %.0f ms\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, c, m.message, ULONGLONG(m.wParam) & 0xFFFF, took);
+        fclose(f);
+      }
+    }
+  }
+  if (smoke) {
+    FILETIME c, e, k, u;
+    GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+    PROCESS_MEMORY_COUNTERS_EX p{sizeof p};
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&p), sizeof p);
+    FILE* f = nullptr;
+    if (!_wfopen_s(&f, (here + L"\\smoke.txt").c_str(), L"w") && f) {
+      fprintf(f, "bars=%zu cpu_ms=%lu private_mb=%zu working_mb=%zu\n", shell.bars.size(),
+        (k.dwLowDateTime + u.dwLowDateTime) / 10000, p.PrivateUsage >> 20, p.WorkingSetSize >> 20);
+      fclose(f);
+    }
+  }
+  return 0;
+}
+// With --log, a crash leaves its position as offsets into this exe (look them up in luma-shell.map).
+LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
+  auto base = ULONG64(GetModuleHandleW(nullptr));
+  trace("crash %lx at %llx", e->ExceptionRecord->ExceptionCode, ULONG64(e->ExceptionRecord->ExceptionAddress) - base);
+  CONTEXT c = *e->ContextRecord;
+  for (int i = 0; i < 24 && c.Rip; i++) {
+    ULONG64 image = 0, frame = 0;
+    void* data = nullptr;
+    if (auto f = RtlLookupFunctionEntry(c.Rip, &image, nullptr)) RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, f, &c, &data, &frame, nullptr);
+    else { c.Rip = *reinterpret_cast<ULONG64*>(c.Rsp); c.Rsp += 8; }
+    if (image == base || c.Rip - base < 0x1000000) trace("  from %llx", c.Rip - base);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  try {
+    winrt::init_apartment(winrt::apartment_type::single_threaded);
+    // Keeps COM up for worker threads. Without it Windows builds and drops it for each one and leaves threads behind.
+    CO_MTA_USAGE_COOKIE keep{};
+    CoIncrementMTAUsage(&keep);
+    int n = 0;
+    auto v = CommandLineToArgvW(GetCommandLineW(), &n);
+    std::vector<std::wstring> args(v + 1, v + n);
+    LocalFree(v);
+    return run(inst, args);
+  } catch (winrt::hresult_error const& e) {
+    OutputDebugStringW(e.message().c_str());
+    return e.code();
+  } catch (...) { return 1; }
+}

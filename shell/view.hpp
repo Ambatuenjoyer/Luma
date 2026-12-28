@@ -1,0 +1,952 @@
+// What Luma's surfaces look like. Pure drawing from a Model: no Windows state,
+// so --preview renders exactly the code the live windows use.
+#pragma once
+#include "canvas.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+namespace luma {
+enum class Act {
+  None, Launcher, Desktop, Clock, Quick, Mute, Volume, Network, Bluetooth, Sound, Settings, Notifications,
+  Back, LightsPage, LightsAll, LightToggle, LightOpen, LightBrightness, LightColor, LightHue, LightSat, LightKelvin,
+  LightFollow, LightIcon, Field, ScenesPage, SceneApply, SceneOpen, SceneNew, SceneUpdate, SceneDelete, Search, Result,
+  LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
+  Downloads, Plugin, PluginItem, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
+  Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, MediaBack, MediaSkip,
+  Lock, Sleep, SignOut, Restart, Shutdown, App
+};
+struct Hit { Rect rect; Act act; int arg = 0; };
+struct Light { std::wstring id, name; bool on = false; unsigned color = 0xffffff; int brightness = 100;
+  int kelvin = 0; bool online = true, follow = false, tuned = false; std::wstring icon = L"bulb";
+  std::wstring effect, area = L"all"; std::vector<unsigned> palette; int speed = 40;
+  bool split = false, flip = false, in = true; }; // in: part of the scene that is being edited
+struct Scene { std::wstring id, name; };
+struct App {
+  std::wstring id, path, name, launch;
+  bool pinned = false, active = false;
+  std::vector<HWND> windows;
+  com_ptr<IWICBitmap> icon;
+  wchar_t const* glyph = nullptr; // Drawn instead of the icon where a matching line icon exists.
+};
+struct Found { std::wstring name, note, target; wchar_t const* glyph = nullptr; com_ptr<IWICBitmap> icon; bool file = false; };
+struct Query { std::wstring text; std::vector<Found> found; int pick = 0;
+  // Only for the Start menu, which is the search window with more around it.
+  bool start = false; std::vector<Found> pins, all, recent; int tab = 0, scroll = 0; Act confirm = Act::None; std::wstring user;
+  std::vector<Found>& list() { return !text.empty() ? found : tab ? recent : all; }
+  std::vector<Found> const& list() const { return const_cast<Query*>(this)->list(); }
+};
+struct Note { unsigned id = 0; std::wstring app, aumid, title, text, when; long long at = 0; com_ptr<IWICBitmap> icon; wchar_t const* glyph = nullptr; };
+struct Download { std::wstring name, note, path; bool busy = false; wchar_t const* glyph = icon::File; };
+struct Event { int day = 0, minute = -1; std::wstring text; bool told = false; }; // day is yyyymmdd, minute -1 = all day
+struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph = nullptr; com_ptr<IWICBitmap> icon; std::wstring symbol; };
+struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false; };
+struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
+enum class Net { None, Wired, Wifi };
+enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray };
+struct Model {
+  std::wstring title, time, date, network = L"Offline";
+  Net net = Net::None;
+  int desktops = 1, current = 0;
+  bool audio = false, muted = false;
+  float volume = 0, cpu = 0, memory = 0, disk = 0;
+  int battery = -1;
+  int bluetooth = -1; // -1 no radio or off, 1 on.
+  std::wstring track, artist; // What is playing, from Windows' media controls. Empty when nothing is.
+  bool playing = false;
+  bool lightsOnline = false;
+  std::vector<Light> lights;
+  std::vector<App> apps;
+  Page page = Page::Overview;
+  int device = 0, scroll = 0;
+  std::vector<Scene> scenes;
+  std::wstring scene, editing, field; // Active scene id, scene id being edited, text being typed.
+  bool dirty = false, typing = false;
+  float hue = 0, sat = 1; // Kept apart from the colour, so grey does not lose its hue.
+  Act confirm = Act::None;
+  // While a light inside a scene is being edited, the device page shows the scene's copy of it.
+  bool in_scene = false;
+  std::vector<Light> open;
+  std::vector<Light> const& set() const { return in_scene ? open : lights; }
+  std::vector<Light>& set() { return in_scene ? open : lights; }
+  Page root = Page::Overview; // The page the panel was opened on: it has no way back.
+  std::vector<Note> notes;
+  int access = 0, unseen = 0;  // access: 0 not asked, 1 allowed, 2 refused
+  std::vector<Download> downloads;
+  bool downloading = false, downloaded = false;
+  int year = 2026, month = 1, day = 0, today = 0, first = 0; // first: weekday the week starts with, 0 = Monday
+  std::wstring month_name, day_name, long_date, weekday[7];
+  std::vector<Event> events;
+  std::vector<Plugin> plugins;
+  int plugin = 0;
+  std::vector<TrayIcon> tray;
+  // What lies on the bar beside Start, by key, and the order of the rest in the tray panel. See Painter::key.
+  std::vector<std::wstring> shelf, tray_order;
+};
+struct View {
+  std::vector<Hit> hits;
+  int hover = -1, focus = -1;
+  // Motion state: the last hovered control fades out, the new one in, and the workspace mark glides.
+  int last = -1;
+  float lit = 1, mark = -1;
+  double at = 0;
+  void point(int i) { if (i == hover) return; last = hover; hover = i; lit = 0; }
+  // Moves on to `now` (ms). Returns true while another frame is needed, so an idle bar draws nothing.
+  bool step(double now, float current, bool animate) {
+    float dt = at ? (std::min)(float(now - at), 40.f) : 16.f;
+    if (!animate || mark < 0) mark = current;
+    if (!animate) lit = 1;
+    lit = (std::min)(1.f, lit + dt / 120);
+    mark += (current - mark) * (1 - std::exp(-dt / 55));
+    if (std::abs(current - mark) < .01f) mark = current;
+    bool more = lit < 1 || mark != current;
+    at = more ? now : 0;
+    return more;
+  }
+};
+
+constexpr float BarHeight = 36, FlyoutWidth = 348, DockHeight = 58, DockGap = 8;
+// On ultrawide screens the bar spans the monitor but its content stays in a
+// centred column, so the clock is not 2500 px from the middle of the desk.
+constexpr float MaxContent = 2560;
+constexpr struct { wchar_t const *id, *glyph; } LightIcons[] = {{L"bulb", icon::Bulb}, {L"ceiling", icon::Light}, {L"desk", icon::Desk},
+  {L"bars", icon::Bars}, {L"strip", icon::Strip}, {L"monitor", icon::Monitor}};
+constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10;
+constexpr struct { wchar_t const *id, *name; } LightModes[] = {{L"", L"Color"}, {L"screen", L"DreamView"}, {L"breathe", L"Breathe"},
+  {L"cycle", L"Cycle"}, {L"wave", L"Wave"}, {L"candle", L"Candle"}};
+constexpr struct { wchar_t const *id, *name; } Areas[] = {{L"all", L"All"}, {L"left", L"Left"}, {L"right", L"Right"}, {L"top", L"Top"}, {L"bottom", L"Bottom"}};
+inline wchar_t const* light_icon(Light const& l) {
+  for (auto& i : LightIcons) if (l.icon == i.id) return i.glyph;
+  return icon::Bulb;
+}
+inline unsigned white(int k) { float t = float(k - KelvinLow) / (KelvinHigh - KelvinLow); return t < .5f ? mix(0xFFB05E, 0xFFFFFF, t * 2) : mix(0xFFFFFF, 0xBFD6FF, t * 2 - 1); }
+inline unsigned shown(Light const& l) { return l.kelvin ? white(l.kelvin) : l.color; }
+inline std::wstring mode(Light const& l) {
+  if (!l.online) return L"Not reachable";
+  if (!l.on) return L"Off";
+  if (l.follow) return L"DreamView";
+  for (auto& e : LightModes) if (!l.effect.empty() && l.effect == e.id) return e.name;
+  if (l.kelvin) return l.kelvin < 3500 ? L"Warm white" : l.kelvin < 5500 ? L"White" : L"Cool white";
+  float h = 0, s, v;
+  to_hsv(l.color, h, s, v);
+  if (s < .15f) return L"White";
+  constexpr wchar_t const* names[] = {L"Red", L"Orange", L"Yellow", L"Green", L"Green", L"Teal", L"Cyan", L"Blue", L"Blue", L"Purple", L"Pink", L"Rose"};
+  return names[int(h * 12 + .5f) % 12];
+}
+constexpr unsigned Paints[] = {0xFF3B30, 0xFF6B5E, 0xFF8A2B, 0xFFB000, 0xFFD6A5, 0xFFFFFF, 0x34C759, 0x5FD39A, 0x25B7EF, 0x3D6BFF, 0x5565E8, 0xAA89EF, 0xE05CC8, 0xF2BDB8};
+constexpr unsigned Swatches[] = {0xFFD6A5, 0xFF6B5E, 0xF2BDB8, 0xAA89EF, 0x25B7EF, 0x5FD39A, 0xFFFFFF};
+
+inline wchar_t const* volume_icon(Model const& m) {
+  return !m.audio || m.muted || m.volume <= 0 ? icon::Mute : m.volume < .34f ? icon::Vol1 : m.volume < .67f ? icon::Vol2 : icon::Vol3;
+}
+inline wchar_t const* network_icon(Model const& m) {
+  return m.net == Net::Wifi ? icon::Wifi : m.net == Net::Wired ? icon::Wired : icon::Offline;
+}
+inline std::wstring percent(float v) { return std::to_wstring(int(std::lround(v * 100))) + L"%"; }
+
+class Painter {
+  Canvas& c;
+  View& v;
+ public:
+  Painter(Canvas& canvas, View& view) : c(canvas), v(view) { v.hits.clear(); }
+  bool hot() const { return v.hover == int(v.hits.size()) - 1; }
+  float glow() const { return hot() ? v.lit : v.last == int(v.hits.size()) - 1 ? 1 - v.lit : 0; }
+  // Registers a control and draws its shared hover and keyboard focus treatment.
+  void control(Rect r, Act a, int arg = 0, float rest = 0, float radius = 8) {
+    v.hits.push_back({r, a, arg});
+    float alpha = rest + .09f * glow();
+    if (alpha > 0) c.layer(r, radius, alpha);
+    if (v.focus == int(v.hits.size()) - 1) c.outline(r, radius, c.theme.accent, 1, 2);
+  }
+  // A track that shows what each position gives, for colours.
+  void picker(Rect r, float value, Act a, std::vector<unsigned> const& colors, unsigned now, bool active) {
+    v.hits.push_back({r, a});
+    float y = (r.top + r.bottom) / 2, x = r.left + (r.right - r.left) * std::clamp(value, 0.f, 1.f);
+    c.gradient({r.left - 5, y - 5, r.right + 5, y + 5}, 5, colors);
+    if (active) { c.dot(x, y, hot() ? 10.f : 9.f, 0xFFFFFF); c.dot(x, y, 6.5f, now); }
+    if (v.focus == int(v.hits.size()) - 1) c.outline({r.left - 9, y - 10, r.right + 9, y + 10}, 10, c.theme.accent, 1, 2);
+  }
+  void slider(Rect r, float value, Act a, bool enabled) {
+    if (enabled) v.hits.push_back({r, a});
+    float y = (r.top + r.bottom) / 2, x = r.left + (r.right - r.left) * std::clamp(value, 0.f, 1.f);
+    c.layer({r.left, y - 2, r.right, y + 2}, 2, .16f);
+    c.fill({r.left, y - 2, x, y + 2}, 2, c.theme.accent, enabled ? 1 : .35f);
+    if (enabled) {
+      bool on = hot() || v.focus == int(v.hits.size()) - 1;
+      c.dot(x, y, on ? 8.f : 7.f, c.theme.accent);
+    }
+  }
+  void toggle(float right, float y, bool on, Act a, int arg) {
+    Rect r{right - 36, y - 10, right, y + 10};
+    v.hits.push_back({r, a, arg});
+    if (on) c.fill(r, 10, c.theme.accent); else c.layer(r, 10, hot() ? .26f : .18f);
+    c.dot(on ? right - 10 : right - 26, y, 6, on ? c.theme.surface : c.theme.text, on ? 1.f : .8f);
+    if (v.focus == int(v.hits.size()) - 1) c.outline({r.left - 3, r.top - 3, r.right + 3, r.bottom + 3}, 13, c.theme.accent, 1, 2);
+  }
+
+  static constexpr float Top = 4, Bottom = 32;
+  // The one surface everything floats on: near-black, a fine light edge, no box around the whole.
+  void plate(Rect r, float radius) {
+    c.fill(r, radius, c.theme.dark() ? mix(c.theme.surface, 0, .3f) : c.theme.surface, (std::max)(c.theme.opacity, .94f));
+    c.outline(r, radius, c.theme.text, .1f);
+  }
+  void pill(float x0, float x1) {
+    plate({x0, Top, x1, Bottom}, 14);
+  }
+  // DWM blurs what is behind the window; this darkens it a little, so the plates stand out on any wallpaper.
+  // With transparency off there is no sheet, only the plates.
+  void glass() { if (c.theme.drawn_glass) c.clear(.97f, mix(c.theme.surface, c.theme.text, .16f)); else if (c.theme.opacity < 1) c.clear(.28f); else c.clear_transparent(); }
+  void bar(Model const& m, float width, bool primary) {
+    glass();
+    float span = (std::min)(width, MaxContent), x = (width - span) / 2 + 8, right = (width + span) / 2 - 8;
+
+    int n = std::clamp(m.desktops, 1, 10);
+    // Numbered chips. The active one is a wide light pill that glides to the next; + adds a workspace.
+    float w = n * 25.f + 15 + 24, d = (width - w) / 2, middle = d - 4;
+    pill(d - 4, d + w + 4);
+    float at = v.mark < 0 ? float(m.current) : std::clamp(v.mark, 0.f, float(n - 1));
+    c.fill({d + at * 25, Top + 4, d + at * 25 + 37, Bottom - 4}, 10, c.theme.accent);
+    for (int i = 0; i < n; i++) {
+      float now = (std::max)(0.f, 1 - std::abs(i - at)), cell = 22 + 15 * now;
+      control({d, Top + 4, d + cell, Bottom - 4}, Act::Desktop, i, .1f * (1 - now), 10);
+      c.draw(std::to_wstring(i + 1), {d, Top, d + cell, Bottom}, Align::Center, mix(c.theme.text, c.theme.surface, now), .7f + .3f * now, c.theme.size - 2, true, false);
+      d += cell + 3;
+    }
+    control({d, Top + 4, d + 22, Bottom - 4}, Act::DesktopAdd, 0, 0, 10);
+    c.glyph(icon::Add, {d, Top, d + 22, Bottom}, c.theme.text, .6f, 9);
+    if (primary) {
+      pill(x, x + 76);
+      control({x, Top, x + 38, Bottom}, Act::Launcher, 0, 0, 14);
+      c.glyph(icon::Apps, {x, Top, x + 38, Bottom}, c.theme.accent, 1, 15);
+      control({x + 38, Top, x + 76, Bottom}, Act::Search, 0, 0, 14);
+      c.glyph(icon::Search, {x + 38, Top, x + 76, Bottom}, c.theme.text, .9f, 13);
+      x += 84;
+      // The tray first, then plugins: one icon each, with its own dropdown.
+      {
+        auto slots = shelf(m);
+        while (slots.size() > 1 && x + slots.size() * 34.f + 16 > middle) slots.pop_back();
+        int k = int(slots.size());
+        pill(x, x + k * 34 + 8);
+        for (int i = 0; i < k; i++) {
+          Rect r{x + 4 + i * 34, Top, x + 38 + i * 34, Bottom};
+          control(r, slots[i].act, slots[i].arg, 0, 14);
+          if (slots[i].act == Act::Tray) c.glyph(icon::Chevron, r, c.theme.accent, 1, 12); else slot(m, slots[i], r, 16);
+          if (slots[i].act == Act::Plugin && m.plugins[slots[i].arg].busy) c.dot(r.right - 8, Top + 7, 2.5f, c.theme.inactive);
+        }
+        x += k * 34 + 16;
+      }
+      // What is playing. A click plays or pauses.
+      auto song = m.artist.empty() ? m.track : m.track + L" \u00B7 " + m.artist;
+      float p = (std::min)({c.measure(song, false, -1) + 48, 300.f, middle - 20 - x});
+      if (!m.track.empty() && p > 90) {
+        pill(x, x + p);
+        control({x, Top, x + p, Bottom}, Act::MediaPlay, 0, 0, 14);
+        c.glyph(m.playing ? icon::Pause : icon::Play, {x + 6, Top, x + 32, Bottom}, c.theme.accent, 1, 12);
+        c.text(song, {x + 36, Top, x + p - 12, Bottom}, Align::Left, .8f, false, -1);
+      }
+    }
+
+    x = right;
+    float cw = c.measure(m.time, true), dw = c.measure(m.date), all = cw + dw + 36;
+    pill(x - all, x);
+    control({x - all, Top, x, Bottom}, Act::Clock, 0, 0, 15);
+    c.text(m.date, {x - all + 14, Top, x - cw - 14, Bottom}, Align::Left, .7f);
+    c.text(m.time, {x - cw - 14, Top, x, Bottom}, Align::Left, 1, true);
+    x -= all + 8;
+    if (!primary) return;
+
+    float limit = middle + w + 20; // Parts are left out, least important last in line, where the bar is short.
+    // Shortcuts sit bare on the glass, so the pills stay the things with a value.
+    for (auto [g, act] : {std::pair{icon::Bell, Act::Notifications}, {icon::Down, Act::Downloads}, {icon::Snip, Act::Snip}, {icon::Clipboard, Act::Clipboard}}) {
+      if (width < 1200 && act != Act::Notifications && act != Act::Downloads) continue;
+      control({x - 28, Top, x, Bottom}, act, 0, 0, 14);
+      c.glyph(g, {x - 28, Top, x, Bottom}, c.theme.text, .9f, 14);
+      if (act == Act::Notifications && m.unseen) c.dot(x - 8, Top + 7, 3, 0xFF6B5E);
+      if (act == Act::Downloads && (m.downloading || m.downloaded)) c.dot(x - 8, Top + 7, 3, m.downloading ? 0x25B7EF : 0x5FD39A);
+      x -= 30;
+    }
+    x -= 6;
+
+    // One button for everything the panel holds: connection, sound, battery, and the room's real light colours.
+    std::vector<unsigned> lit;
+    for (auto& l : m.lights) if (l.on && l.online && lit.size() < 4) lit.push_back(shown(l));
+    struct Part { wchar_t const* g; std::wstring text; bool on; };
+    std::vector<Part> parts{{network_icon(m), L"", m.net != Net::None}};
+    if (m.bluetooth > 0) parts.push_back({icon::Bluetooth, L"", true});
+    parts.push_back({volume_icon(m), m.audio && !m.muted ? percent(m.volume) : L"", m.audio && !m.muted});
+    if (m.battery >= 0) parts.push_back({icon::Battery, std::to_wstring(m.battery) + L"%", true});
+    parts.push_back({icon::Bulb, L"", !lit.empty()});
+    auto wide = [&](Part const& p) { return p.text.empty() ? 26.f : 30 + (p.g == icon::Battery ? c.measure(p.text, true, -1) : c.measure(L"100%", true, -1)); };
+    float all_w = 14 + (lit.empty() ? 0 : lit.size() * 9.f + 3);
+    for (auto& p : parts) all_w += wide(p);
+    pill(x - all_w, x);
+    control({x - all_w, Top, x, Bottom}, Act::Quick, 0, 0, 14);
+    float q = x - all_w + 7;
+    for (auto& p : parts) {
+      c.glyph(p.g, {q, Top, q + 26, Bottom}, c.theme.text, p.on ? 1 : .5f, 14);
+      if (!p.text.empty()) c.text(p.text, {q + 27, Top, q + wide(p), Bottom}, Align::Left, .9f, true, -1);
+      q += wide(p);
+    }
+    for (size_t i = 0; i < lit.size(); i++) c.dot(q + 5 + i * 9.f, (Top + Bottom) / 2, 3, lit[i]);
+    x -= all_w + 8;
+    if (x - 236 < limit) return; // No room beside the workspaces.
+    pill(x - 236, x);
+    x -= 12;
+    meter(L"MEM", m.memory, x);
+    meter(L"CPU", m.cpu, x);
+  }
+  // The movable things: the tray button, plugins and the programs' tray icons.
+  struct Slot { Act act; int arg; };
+  static std::wstring key(Model const& m, Act a, int i) {
+    if (a == Act::Tray) return L"tray";
+    if (a == Act::Plugin && i < int(m.plugins.size())) return L"plugin:" + m.plugins[i].name;
+    return a == Act::TrayItem && i < int(m.tray.size()) ? m.tray[i].key : L"";
+  }
+  static std::vector<Slot> shelf(Model const& m) { // A closed program's icon is skipped but keeps its place.
+    std::vector<Slot> out;
+    for (auto& k : m.shelf) {
+      if (k == L"tray") out.push_back({Act::Tray, 0});
+      for (int i = 0; i < int(m.plugins.size()); i++) if (key(m, Act::Plugin, i) == k) out.push_back({Act::Plugin, i});
+      for (int i = 0; i < int(m.tray.size()); i++) if (m.tray[i].key == k) out.push_back({Act::TrayItem, i});
+    }
+    return out;
+  }
+  static std::vector<Slot> drawer(Model const& m) {
+    std::vector<Slot> out;
+    auto on_bar = [&](Slot s) { return std::find(m.shelf.begin(), m.shelf.end(), key(m, s.act, s.arg)) != m.shelf.end(); };
+    auto rank = [&](Slot s) { return std::find(m.tray_order.begin(), m.tray_order.end(), key(m, s.act, s.arg)) - m.tray_order.begin(); };
+    for (int i = 0; i < int(m.plugins.size()); i++) if (Slot s{Act::Plugin, i}; !on_bar(s)) out.push_back(s);
+    for (int i = 0; i < int(m.tray.size()); i++) if (Slot s{Act::TrayItem, i}; !on_bar(s)) out.push_back(s);
+    std::stable_sort(out.begin(), out.end(), [&](Slot a, Slot b) { return rank(a) < rank(b); });
+    return out;
+  }
+  void slot(Model const& m, Slot s, Rect r, float size) {
+    if (s.act == Act::Plugin) { auto& g = m.plugins[s.arg]; mark(g.icon, g.symbol.empty() ? nullptr : g.symbol.c_str(), g.name, r, size); }
+    else { auto& t = m.tray[s.arg]; mark(t.image, t.glyph, t.key, r, size); }
+  }
+  // An app's mark: its line icon, else its flat shape, else its first letter.
+  void mark(com_ptr<IWICBitmap> const& image, wchar_t const* glyph, std::wstring const& name, Rect r, float size, float alpha = 1) {
+    float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+    if (glyph) c.glyph(glyph, r, c.theme.accent, alpha, size + (glyph[0] == 1 ? 2.f : 0)); // Tabler leaves a margin around its icons.
+    else if (image) c.image(image, {x - size / 2 - 1, y - size / 2 - 1, x + size / 2 + 1, y + size / 2 + 1});
+    else c.text(name.substr(0, 1), r, Align::Center, alpha, true, size - 15);
+  }
+  void meter(wchar_t const* name, float value, float& x) {
+    float y = (Top + Bottom) / 2;
+    c.text(percent(value), {x - 32, Top, x, Bottom}, Align::Right, .8f, false, -1);
+    x -= 38;
+    c.layer({x - 36, y - 1.5f, x, y + 1.5f}, 2, .16f);
+    c.fill({x - 36, y - 1.5f, x - 36 + (std::max)(2.f, 36 * value), y + 1.5f}, 2, value > .9f ? 0xFF6B5E : c.theme.inactive);
+    x -= 42;
+    c.text(name, {x - 26, Top, x, Bottom}, Align::Right, .5f, false, -2);
+    x -= 34;
+  }
+
+  static float dock_cell(size_t n, float room) { return std::clamp((room - 24) / (n + 1), 30.f, 54.f); }
+  static float dock_width(Model const& m, float room) { return dock_cell(m.apps.size(), room) * (m.apps.size() + 1) + 24; }
+  // One near-black pill like those on the top bar, with nothing around it.
+  void dock(Model const& m, float room) {
+    c.clear_transparent();
+    plate({0, 0, dock_width(m, room), DockHeight}, 18);
+    float cell = dock_cell(m.apps.size(), room), x = 6;
+    control({x, 6, x + cell, 52}, Act::Launcher, 0, 0, 12);
+    c.glyph(icon::Apps, {x, 6, x + cell, 52}, c.theme.accent, 1, 22);
+    x += cell + 5;
+    c.layer({x, 17, x + 1, 41}, 0, .2f);
+    x += 6;
+    for (int i = 0; i < int(m.apps.size()); i++, x += cell) {
+      auto& a = m.apps[i];
+      control({x + 1, 6, x + cell - 1, 52}, Act::App, i, a.active ? .12f : 0, 12);
+      float lift = 2 * glow(), mid = x + cell / 2;
+      mark(a.icon, a.glyph, a.name, {x, 4 - lift, x + cell, 50 - lift}, 24 + lift, a.windows.empty() ? .75f : 1);
+      if (a.active) c.fill({mid - 7, 47.5f, mid + 7, 50}, 1.25f, c.theme.accent);
+      else if (a.windows.size() == 1) c.dot(mid, 48.5f, 1.8f, c.theme.text, .7f);
+      else if (a.windows.size() > 1) { c.dot(mid - 3, 48.5f, 1.8f, c.theme.text, .7f); c.dot(mid + 3, 48.5f, 1.8f, c.theme.text, .7f); }
+    }
+  }
+
+  static constexpr float SearchWidth = 620, PopupWidth = 260, PopupHeight = 46, NoticeWidth = 340, NoticeHeight = 62, StartWidth = 744, StartHeight = 520;
+  static float search_width(Query const& q) { return q.start ? StartWidth : SearchWidth; }
+  static float search_height(Query const& q) { return q.start ? StartHeight : q.text.empty() ? 56.f : 64 + (std::max)(1, int(q.found.size())) * 48.f + 12; }
+  void search(Query const& q) { on_glass(search_width(q), search_height(q), [&] { if (q.start) start(q); else results(q); }); }
+  void typed(Query const& q, float width) {
+    plate({0, 0, width, 52}, 18);
+    c.glyph(icon::Search, {8, 0, 48, 52}, c.theme.text, .7f, 16);
+    if (q.text.empty()) c.text(L"Type to search", {56, 0, width - 16, 52}, Align::Left, .45f, false, 1);
+    else c.text(q.text, {50, 0, width - 16, 52}, Align::Left, 1, false, 1);
+    float at = 50 + (q.text.empty() ? 0 : (std::min)(c.measure(q.text, false, 1) + 1, width - 70));
+    c.fill({at, 16, at + 1.5f, 36}, 0, c.theme.accent);
+  }
+  // Left: search, pinned apps, session. Right: every app or recent file, or what the search finds.
+  void start(Query const& q) {
+    constexpr float L = 360, R = 368;
+    typed(q, L);
+    plate({0, 60, L, 424}, 18);
+    c.text(L"Pinned", {18, 68, L, 92}, Align::Left, .6f, false, -1);
+    if (q.pins.empty()) c.text(L"Right-click an app to pin it here", {0, 200, L, 230}, Align::Center, .5f, false, -1);
+    for (int i = 0; i < int(q.pins.size()) && i < 16; i++) {
+      float x = 8 + i % 4 * 86.f, y = 94 + i / 4 * 81.f;
+      control({x, y, x + 86, y + 79}, Act::StartPin, i, 0, 14);
+      mark(q.pins[i].icon, q.pins[i].glyph, q.pins[i].name, {x, y + 6, x + 86, y + 50}, 24 + 2 * glow());
+      c.text(q.pins[i].name, {x + 5, y + 52, x + 81, y + 72}, Align::Center, .85f, false, -2);
+    }
+    float x = 0, w = (L - 32) / 5;
+    std::wstring ask;
+    for (auto& b : Session) {
+      bool now = q.confirm == b.a;
+      if (now) ask = b.name;
+      plate({x, 432, x + w, 474}, 14);
+      if (now) c.fill({x, 432, x + w, 474}, 14, c.theme.accent);
+      control({x, 432, x + w, 474}, b.a, 0, 0, 14);
+      c.glyph(b.g, {x, 432, x + w, 474}, now ? c.theme.surface : c.theme.text, .95f, 16);
+      x += w + 8;
+    }
+    plate({0, 482, L, 520}, 14);
+    if (!ask.empty()) c.text(L"Press again to " + ask, {0, 482, L, 520}, Align::Center, .9f, true, -1);
+    else {
+      c.glyph(icon::User, {10, 482, 38, 520}, c.theme.text, .7f, 14);
+      c.text(q.user, {44, 482, 210, 520}, Align::Left, .9f, true, -1);
+      x = L - 8;
+      for (auto [g, i] : {std::pair{icon::Gear, 3}, {icon::Image, 2}, {icon::Down, 1}, {icon::Folder, 0}}) {
+        control({x - 34, 485, x, 517}, Act::Folder, i, 0, 10);
+        c.glyph(g, {x - 34, 485, x, 517}, c.theme.text, .85f, 15);
+        x -= 36;
+      }
+    }
+
+    plate({R, 0, StartWidth, StartHeight}, 18);
+    auto& all = q.list();
+    if (q.text.empty()) for (int i = 0; i < 2; i++) {
+      Rect r{R + 8 + i * 92, 9, R + 96 + i * 92, 39};
+      control(r, Act::StartTab, i, i == q.tab ? .14f : 0, 15);
+      c.text(i ? L"Recent" : L"All apps", r, Align::Center, i == q.tab ? 1 : .6f, true, -1);
+    } else c.text(L"Results", {R + 20, 9, StartWidth, 39}, Align::Left, .6f, false, -1);
+    if (all.empty()) c.text(q.text.empty() ? q.tab ? L"No recent files" : L"Loading" : L"Nothing found", {R, 60, StartWidth, 100}, Align::Center, .5f);
+    for (int i = q.scroll; i < (std::min)(int(all.size()), q.scroll + StartRows); i++) {
+      float y = 50 + (i - q.scroll) * 46.f;
+      control({R + 6, y, StartWidth - 6, y + 44}, Act::StartItem, i, i == q.pick ? .12f : 0, 12);
+      mark(all[i].icon, all[i].glyph, all[i].name, {R + 12, y, R + 50, y + 44}, 18);
+      auto& note = all[i].note;
+      float side = q.text.empty() && !q.tab ? 0.f : 96.f;
+      c.text(all[i].name, {R + 58, y, StartWidth - 18 - side, y + 44}, Align::Left, 1, i == q.pick);
+      if (side) c.text(note, {StartWidth - 112, y, StartWidth - 18, y + 44}, Align::Right, .5f, false, -2);
+    }
+    track(StartWidth - 6, 50, 508, StartRows, int(all.size()), q.scroll);
+  }
+  void track(float x, float top, float bottom, int seen, int all, int at) {
+    if (all <= seen) return;
+    float h = (std::max)(18.f, (bottom - top) * seen / all), y = top + (bottom - top - h) * at / (all - seen);
+    c.layer({x, y, x + 3, y + h}, 1.5f, .3f);
+  }
+  void notice(std::wstring const& title, std::wstring const& text) {
+    c.clear_transparent();
+    plate({0, 0, NoticeWidth, NoticeHeight}, 18);
+    c.glyph(icon::Clock, {10, 0, 50, NoticeHeight}, c.theme.accent, 1, 18);
+    c.text(title, {58, 10, NoticeWidth - 16, 32}, Align::Left, 1, true);
+    c.text(text, {58, 31, NoticeWidth - 16, 51}, Align::Left, .7f, false, -1);
+  }
+  void results(Query const& q) {
+    plate({0, 0, SearchWidth, 56}, 18);
+    c.glyph(icon::Search, {10, 0, 54, 56}, c.theme.text, .7f, 17);
+    if (q.text.empty()) c.text(L"Search apps, settings and files", {64, 0, SearchWidth - 20, 56}, Align::Left, .45f, false, 3);
+    else c.text(q.text, {58, 0, SearchWidth - 20, 56}, Align::Left, 1, false, 3);
+    float at = 58 + (q.text.empty() ? 0 : (std::min)(c.measure(q.text, false, 3) + 1, SearchWidth - 80));
+    c.fill({at, 17, at + 1.5f, 39}, 0, c.theme.accent);
+    if (q.text.empty()) return;
+    plate({0, 64, SearchWidth, search_height(q)}, 18);
+    if (q.found.empty()) c.text(L"Nothing found", {0, 70, SearchWidth, 118}, Align::Center, .6f);
+    for (int i = 0; i < int(q.found.size()); i++) {
+      auto& f = q.found[i];
+      float y = 70 + i * 48.f;
+      control({6, y, SearchWidth - 6, y + 46}, Act::Result, i, i == q.pick ? .12f : 0, 12);
+      mark(f.icon, f.glyph, f.name, {14, y, 50, y + 46}, 19);
+      c.text(f.name, {60, y, 360, y + 46}, Align::Left, 1, i == q.pick);
+      c.text(f.note, {370, y, SearchWidth - 20, y + 46}, Align::Right, .5f, false, -1);
+    }
+  }
+  void popup(wchar_t const* glyph, float value, bool off) {
+    c.clear_transparent();
+    plate({0, 0, PopupWidth, PopupHeight}, PopupHeight / 2);
+    c.glyph(glyph, {10, 0, 46, PopupHeight}, c.theme.text, off ? .5f : 1, 16);
+    c.layer({54, 21, 202, 25}, 2, .2f);
+    if (!off) c.fill({54, 21, 54 + 148 * value, 25}, 2, c.theme.accent);
+    c.text(off ? L"Muted" : percent(value), {200, 0, PopupWidth - 16, PopupHeight}, Align::Right, .9f, true, -1);
+  }
+  static int light_rows(Model const& m) { return (std::min)(LightRows, int(m.lights.size() + 1) / 2); }
+  static int scene_rows(Model const& m) { return (std::min)(SceneRows, int(m.scenes.size())); }
+  static int max_scroll(Model const& m) {
+    return m.page == Page::Lights ? (std::max)(0, int(m.lights.size() + 1) / 2 - LightRows)
+      : m.page == Page::Scenes ? (std::max)(0, int(m.scenes.size()) - SceneRows)
+      : m.page == Page::SceneEdit ? (std::max)(0, int(m.open.size()) - EditRows) : m.page == Page::Notes ? (std::max)(0, int(m.notes.size()) - NoteRows)
+      : m.page == Page::Downloads ? (std::max)(0, int(m.downloads.size()) - DownloadRows)
+      : m.page == Page::Plugin && has_plugin(m) ? (std::max)(0, int(m.plugins[m.plugin].items.size()) - PluginRows) : 0;
+  }
+  static bool has_device(Model const& m) { return m.device >= 0 && m.device < int(m.set().size()); }
+  static bool has_plugin(Model const& m) { return m.plugin >= 0 && m.plugin < int(m.plugins.size()); }
+  // The panel and the search window lie on a sheet of the same glass as the top bar, this wide around the cards.
+  static constexpr float Glass = 10;
+  void sheet(float w, float h, float radius) {
+    c.clear_transparent();
+    c.fill({0, 0, w, h}, radius, mix(c.theme.surface, c.theme.text, .16f), .97f);
+    c.outline({0, 0, w, h}, radius, c.theme.text, .12f);
+  }
+  template <class F> void on_glass(float w, float h, F&& draw) {
+    if (c.theme.drawn_glass) sheet(w + 2 * Glass, h + 2 * Glass, 24); else glass();
+    c.origin(Glass, Glass);
+    draw();
+    c.origin(0, 0);
+    for (auto& hit : v.hits) { hit.rect.left += Glass; hit.rect.right += Glass; hit.rect.top += Glass; hit.rect.bottom += Glass; }
+  }
+  static float flyout_height(Model const& m) {
+    switch (m.page) {
+      case Page::Lights: return m.lightsOnline && !m.lights.empty() ? 56 + light_rows(m) * 120.f + 58 : 196.f;
+      case Page::Device: return m.in_scene ? 390.f : 506.f;
+      case Page::Scenes: return 56 + (m.scenes.empty() ? 56 : scene_rows(m) * 44.f) + 8 + 44 + 10;
+      case Page::SceneEdit: return 126 + (std::min)(EditRows, int(m.open.size())) * 46.f + 3 * 46 + 12;
+      case Page::Notes: return m.notes.empty() ? 156.f : 56 + (std::min)(NoteRows, int(m.notes.size())) * 72.f + 6;
+      case Page::Calendar: return 380 + agenda(m).size() * 38.f + 48;
+      case Page::Downloads: return (m.downloads.empty() ? 120.f : 56 + (std::min)(DownloadRows, int(m.downloads.size())) * 50.f) + 54;
+      case Page::Tray: return drawer(m).empty() ? 116.f : 56 + tray_rows(m) * TrayCell + 40;
+      case Page::Plugin: return 58 + (has_plugin(m) ? (std::min)(PluginRows, int(m.plugins[m.plugin].items.size())) : 0) * 46.f + 8;
+      default: return (m.track.empty() ? 428.f : 494.f) + (m.confirm == Act::None ? 0 : 42);
+    }
+  }
+  static constexpr int TrayColumns = 6;
+  static constexpr float TrayCell = 53;
+  static int tray_rows(Model const& m) { return (int(drawer(m).size()) + TrayColumns - 1) / TrayColumns; }
+  static std::vector<int> agenda(Model const& m) { // Indexes of the chosen day's entries, by time.
+    std::vector<int> out;
+    for (int i = 0; i < int(m.events.size()); i++) if (m.events[i].day == m.day) out.push_back(i);
+    std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return m.events[a].minute < m.events[b].minute; });
+    if (int(out.size()) > EventRows) out.resize(EventRows);
+    return out;
+  }
+  void flyout(Model const& m) { on_glass(FlyoutWidth, flyout_height(m), [&] { page(m); }); }
+  void page(Model const& m) {
+    if (m.page == Page::Overview) return overview(m);
+    if (m.page == Page::Calendar) return calendar(m);
+    plate({0, 0, FlyoutWidth, flyout_height(m)}, 16);
+    switch (m.page) {
+      case Page::Device: return device(m);
+      case Page::Scenes: return scenes(m);
+      case Page::SceneEdit: return scene_edit(m);
+      case Page::Notes: return notes(m);
+      case Page::Downloads: return downloads(m);
+      case Page::Tray: return tray(m);
+      case Page::Plugin: if (has_plugin(m)) plugin(m); return;
+      default: return lights(m);
+    }
+  }
+
+ private:
+  static constexpr float Pad = 14, Wide = FlyoutWidth - 2 * 14;
+  struct Button { wchar_t const *g, *name; Act a; };
+  static constexpr Button Session[] = {{icon::Power, L"shut down", Act::Shutdown}, {icon::Restart, L"restart", Act::Restart}, {icon::Lock, L"", Act::Lock},
+    {icon::Sleep, L"", Act::Sleep}, {icon::SignOut, L"sign out", Act::SignOut}};
+  void title(std::wstring const& text, std::wstring const& note = L"") {
+    c.text(text, {Pad + 4, 12, 220, 44}, Align::Left, 1, true, 1);
+    if (!note.empty()) c.text(note, {150, 12, FlyoutWidth - Pad - 4, 44}, Align::Right, .6f, false, -1);
+  }
+  void tool(float& right, wchar_t const* g, Act a, float y = 12, int arg = 0) {
+    control({right - 34, y, right, y + 32}, a, arg);
+    c.glyph(g, {right - 34, y, right, y + 32}, c.theme.text, .75f, 13);
+    right -= 36;
+  }
+  void notes(Model const& m) {
+    title(L"Notifications");
+    float x = FlyoutWidth - Pad + 4;
+    tool(x, icon::Gear, Act::NoteSettings);
+    if (!m.notes.empty()) tool(x, icon::Delete, Act::NoteClear);
+    if (m.notes.empty()) {
+      bool no = m.access == 2;
+      c.glyph(icon::Bell, {0, 60, FlyoutWidth, 90}, c.theme.text, .4f, 22);
+      c.text(no ? L"Windows does not let Luma read notifications" : L"All caught up", {Pad, 94, FlyoutWidth - Pad, 116}, Align::Center, .9f, true, -1);
+      if (no) { control({90, 118, FlyoutWidth - 90, 146}, Act::NoteAllow, 0, .08f, 14); c.text(L"Open privacy settings", {90, 118, FlyoutWidth - 90, 146}, Align::Center, 1, false, -1); }
+      return;
+    }
+    for (int i = m.scroll; i < (std::min)(int(m.notes.size()), m.scroll + NoteRows); i++) {
+      auto& n = m.notes[i];
+      float y = 54 + (i - m.scroll) * 72.f;
+      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 68}, Act::NoteOpen, i, .05f, 12);
+      mark(n.icon, n.glyph, n.app, {Pad, y + 8, Pad + 32, y + 40}, 17);
+      c.text(n.app, {Pad + 42, y + 6, 220, y + 22}, Align::Left, .6f, false, -2);
+      c.text(n.when, {200, y + 6, FlyoutWidth - Pad - 24, y + 22}, Align::Right, .5f, false, -2);
+      c.text(n.title, {Pad + 42, y + 23, FlyoutWidth - Pad - 4, y + 43}, Align::Left, 1, true, -1);
+      c.text(n.text, {Pad + 42, y + 43, FlyoutWidth - Pad - 4, y + 61}, Align::Left, .7f, false, -2);
+      control({FlyoutWidth - Pad - 20, y + 2, FlyoutWidth - Pad + 4, y + 26}, Act::NoteDrop, i);
+      c.glyph(icon::Close, {FlyoutWidth - Pad - 20, y + 2, FlyoutWidth - Pad + 4, y + 26}, c.theme.text, .6f, 9);
+    }
+    track(FlyoutWidth - 5, 54, flyout_height(m) - 8, NoteRows, int(m.notes.size()), m.scroll);
+  }
+  void downloads(Model const& m) {
+    title(L"Downloads", m.downloading ? L"In progress" : L"");
+    float y = 54;
+    if (m.downloads.empty()) c.text(L"The Downloads folder is empty", {0, y, FlyoutWidth, 110}, Align::Center, .6f);
+    for (int i = m.scroll; i < (std::min)(int(m.downloads.size()), m.scroll + DownloadRows); i++, y += 50) {
+      auto& d = m.downloads[i];
+      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 48}, Act::DownloadOpen, i, 0, 12);
+      c.glyph(d.busy ? icon::Down : d.glyph, {Pad, y, Pad + 32, y + 48}, d.busy ? 0x25B7EF : c.theme.accent, .9f, 17);
+      c.text(d.name, {Pad + 42, y + 5, FlyoutWidth - Pad - 34, y + 25}, Align::Left, 1, false, -1);
+      c.text(d.note, {Pad + 42, y + 24, FlyoutWidth - Pad - 34, y + 42}, Align::Left, .55f, false, -2);
+      control({FlyoutWidth - Pad - 30, y + 8, FlyoutWidth - Pad + 2, y + 40}, Act::DownloadShow, i);
+      c.glyph(icon::Folder, {FlyoutWidth - Pad - 30, y + 8, FlyoutWidth - Pad + 2, y + 40}, c.theme.text, .6f, 13);
+    }
+    float h = flyout_height(m);
+    track(FlyoutWidth - 5, 54, h - 58, DownloadRows, int(m.downloads.size()), m.scroll);
+    control({Pad - 4, h - 50, FlyoutWidth - Pad + 4, h - 10}, Act::DownloadFolder, 0, .07f, 12);
+    c.text(L"Open the folder", {Pad, h - 50, FlyoutWidth - Pad, h - 10}, Align::Center, 1, true, -1);
+  }
+  // Icons the running programs put in the tray, and plugins taken off the bar. Clicks go to the program.
+  void tray(Model const& m) {
+    auto all = drawer(m);
+    title(L"Tray", all.empty() ? L"" : std::to_wstring(all.size()));
+    if (all.empty()) return c.text(L"No program has an icon here", {Pad, 50, FlyoutWidth - Pad, 100}, Align::Center, .5f, false, -1);
+    std::wstring tip = L"Drag icons here or onto the top bar";
+    for (int i = 0; i < int(all.size()); i++) {
+      float x = Pad + (i % TrayColumns) * TrayCell, y = 52 + (i / TrayColumns) * TrayCell;
+      control({x + 2, y + 2, x + TrayCell - 2, y + TrayCell - 2}, all[i].act, all[i].arg, .05f, 12);
+      if (hot()) { if (all[i].act == Act::Plugin) tip = m.plugins[all[i].arg].name; else { auto& t = m.tray[all[i].arg]; tip = t.tip.empty() ? t.key.substr(0, t.key.find(L'|')) : t.tip; } std::replace(tip.begin(), tip.end(), L'\n', L' '); std::erase(tip, L'\r'); }
+      slot(m, all[i], {x + 2, y + 2, x + TrayCell - 2, y + TrayCell - 2}, 20);
+    }
+    float h = flyout_height(m);
+    c.text(tip, {Pad, h - 38, FlyoutWidth - Pad, h - 10}, Align::Center, .6f, false, -1);
+  }
+  void plugin(Model const& m) {
+    auto& g = m.plugins[m.plugin];
+    title(g.name, g.note);
+    for (int i = m.scroll; i < (std::min)(int(g.items.size()), m.scroll + PluginRows); i++) {
+      auto& t = g.items[i];
+      float y = 54 + (i - m.scroll) * 46.f;
+      control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 44}, Act::PluginItem, i, 0, 12);
+      auto glyph = !t.symbol.empty() ? t.symbol.c_str() : t.icon ? nullptr : icon::Next;
+      if (t.icon && !glyph) c.image(t.icon, {Pad + 5, y + 11, Pad + 27, y + 33}); else c.glyph(glyph, {Pad, y, Pad + 32, y + 44}, c.theme.accent, .9f, 16);
+      c.text(t.title, {Pad + 42, y, FlyoutWidth - Pad - (t.note.empty() ? 0.f : 86.f), y + 44}, Align::Left, 1, false, -1);
+      c.text(t.note, {FlyoutWidth - Pad - 84, y, FlyoutWidth - Pad - 2, y + 44}, Align::Right, .5f, false, -2);
+    }
+    track(FlyoutWidth - 5, 54, flyout_height(m) - 8, PluginRows, int(g.items.size()), m.scroll);
+  }
+  // Time, the month and what is planned on the chosen day. Entries are Luma's own.
+  void calendar(Model const& m) {
+    using namespace std::chrono;
+    plate({0, 0, FlyoutWidth, 68}, 16);
+    c.text(m.time, {18, 6, 170, 62}, Align::Left, 1, true, 17);
+    c.text(m.long_date, {130, 14, FlyoutWidth - 18, 36}, Align::Right, .9f, true, -1);
+    auto days = [](int d) { return sys_days(year(d / 10000) / month(unsigned(d / 100 % 100)) / day(unsigned(d % 100))); };
+    auto week = [](sys_days d) { // ISO 8601: the week belongs to the year of its Thursday.
+      auto thu = d - (weekday(d) - Monday) + std::chrono::days(3);
+      return int((thu - sys_days(year_month_day(thu).year() / January / 1)).count() / 7 + 1);
+    };
+    if (m.today) c.text(L"Week " + std::to_wstring(week(days(m.today))), {130, 35, FlyoutWidth - 18, 54}, Align::Right, .55f, false, -2);
+
+    plate({0, 76, FlyoutWidth, 332}, 16);
+    control({12, 82, 220, 112}, Act::Today, 0, 0, 10);
+    c.text(m.month_name, {20, 82, 220, 112}, Align::Left, 1, true);
+    float x = FlyoutWidth - 12;
+    tool(x, icon::Chevron, Act::Month, 81, 1);
+    tool(x, icon::Up, Act::Month, 81, -1);
+    constexpr float W = 43, X = 34;
+    for (int i = 0; i < 7; i++) c.text(m.weekday[(i + m.first) % 7], {X + i * W, 114, X + (i + 1) * W, 132}, Align::Center, .5f, false, -2);
+    auto one = sys_days(year(m.year) / month(unsigned(m.month)) / 1);
+    int lead = int((weekday(one) - Monday).count()) - m.first;
+    auto cell = one - std::chrono::days(lead < 0 ? lead + 7 : lead);
+    for (int i = 0; i < 42; i++, cell += std::chrono::days(1)) {
+      year_month_day d(cell);
+      int id = int(d.year()) * 10000 + int(unsigned(d.month())) * 100 + int(unsigned(d.day()));
+      float cx = X + (i % 7 + .5f) * W, cy = 148 + i / 7 * 32.f;
+      if (i % 7 == 0) c.text(std::to_wstring(week(cell + std::chrono::days(3))), {8, cy - 10, 32, cy + 10}, Align::Center, .3f, false, -3);
+      bool now = id == m.today, in = unsigned(d.month()) == unsigned(m.month);
+      control({cx - 17, cy - 15, cx + 17, cy + 15}, Act::Day, id, 0, 15);
+      if (now) c.dot(cx, cy, 14, c.theme.accent);
+      if (id == m.day) c.outline({cx - 15.5f, cy - 15.5f, cx + 15.5f, cy + 15.5f}, 15.5f, c.theme.accent, .8f, 1.5f);
+      c.draw(std::to_wstring(unsigned(d.day())), {cx - 16, cy - 15, cx + 16, cy + 15}, Align::Center, now ? c.theme.surface : c.theme.text, now ? 1.f : in ? .95f : .35f, c.theme.size - 1, now, false);
+      if (std::any_of(m.events.begin(), m.events.end(), [&](auto& e) { return e.day == id; })) c.dot(cx, cy + 11, 1.8f, now ? c.theme.surface : 0xFFB000);
+    }
+
+    float y = 340, bottom = flyout_height(m);
+    plate({0, y, FlyoutWidth, bottom}, 16);
+    c.text(m.day_name, {18, y + 6, FlyoutWidth - 16, y + 34}, Align::Left, .7f, true, -1);
+    y += 36;
+    for (int i : agenda(m)) {
+      auto& e = m.events[i];
+      wchar_t t[8] = L"";
+      if (e.minute >= 0) swprintf_s(t, L"%02d:%02d", e.minute / 60, e.minute % 60);
+      c.text(e.minute < 0 ? L"All day" : t, {18, y, 74, y + 36}, Align::Left, .6f, false, -1);
+      c.text(e.text, {76, y, FlyoutWidth - 50, y + 36});
+      control({FlyoutWidth - 44, y + 3, FlyoutWidth - 14, y + 33}, Act::EventDrop, i);
+      c.glyph(icon::Close, {FlyoutWidth - 44, y + 3, FlyoutWidth - 14, y + 33}, c.theme.text, .6f, 10);
+      y += 38;
+    }
+    entry(m, L"", bottom - 46);
+    if (!m.typing) c.text(L"Add, for example: 19:30 Dinner", {Pad + 12, bottom - 46, FlyoutWidth - 50, bottom - 10}, Align::Left, .45f, false, -1);
+  }
+  void header(std::wstring const& title) {
+    control({Pad - 4, 12, Pad + 28, 44}, Act::Back);
+    c.glyph(icon::Back, {Pad - 4, 12, Pad + 28, 44}, c.theme.text, .9f, 13);
+    c.text(title, {Pad + 38, 12, FlyoutWidth - Pad, 44}, Align::Left, 1, true, 1);
+  }
+  void tile(int i, float y, wchar_t const* g, std::wstring const& title, std::wstring const& note, bool on, Act a, bool page) {
+    float w = (Wide - 8) / 2, x = Pad + i % 2 * (w + 8);
+    Rect r{x, y, x + w, y + 52};
+    control(r, a, 0, .06f);
+    c.glyph(g, {x + 8, y, x + 36, y + 52}, on ? c.theme.accent : c.theme.text, on ? 1 : .7f, 16);
+    float end = r.right - (page ? 24 : 8);
+    c.text(title, {x + 44, y + 7, end, y + 27}, Align::Left, 1, true);
+    c.text(note, {x + 44, y + 26, end, y + 44}, Align::Left, .6f, false, -2);
+    if (page) c.glyph(icon::Next, {r.right - 24, y, r.right - 6, y + 52}, c.theme.text, .5f, 10);
+  }
+  // Separate floating cards rather than one box: controls, room, load, session.
+  void overview(Model const& m) {
+    plate({0, 0, FlyoutWidth, 178}, 16);
+    control({Pad - 4, 10, Pad + 32, 46}, Act::Mute);
+    c.glyph(volume_icon(m), {Pad - 4, 10, Pad + 32, 46}, m.muted ? c.theme.text : c.theme.accent, m.muted ? .5f : 1, 17);
+    slider({Pad + 46, 10, FlyoutWidth - Pad - 50, 46}, m.volume, Act::Volume, m.audio);
+    c.text(m.audio ? percent(m.volume) : L"None", {FlyoutWidth - Pad - 42, 10, FlyoutWidth - Pad, 46}, Align::Right, .8f);
+    tile(0, 56, network_icon(m), L"Network", m.network, m.net != Net::None, Act::Network, false);
+    tile(1, 56, icon::Bluetooth, L"Bluetooth", L"Open settings", false, Act::Bluetooth, false);
+    tile(0, 114, icon::Vol3, L"Sound output", L"Open settings", false, Act::Sound, false);
+    tile(1, 114, icon::Gear, L"Settings", L"Windows", false, Act::Settings, false);
+
+    plate({0, 186, FlyoutWidth, 242}, 16);
+    control({4, 190, FlyoutWidth - 4, 238}, Act::LightsPage, 0, 0, 13);
+    size_t lit = active(m);
+    c.glyph(icon::Bulb, {Pad, 186, Pad + 32, 242}, lit ? c.theme.accent : c.theme.text, lit ? 1 : .6f, 18);
+    c.text(L"Lighting", {Pad + 44, 195, 200, 215}, Align::Left, 1, true);
+    auto now = scene_name(m);
+    c.text(!m.lightsOnline ? L"Not connected" : std::to_wstring(lit) + L" of " + std::to_wstring(m.lights.size()) + L" on" + (now.empty() ? L"" : L" \u00B7 " + now),
+           {Pad + 44, 214, 236, 232}, Align::Left, .6f, false, -2);
+    float x = FlyoutWidth - Pad - 28;
+    for (int i = 0, n = 0; i < int(m.lights.size()) && n < 6; i++)
+      if (m.lights[i].on && m.lights[i].online) c.dot(x - n++ * 13.f, 214, 4.5f, shown(m.lights[i]));
+    c.glyph(icon::Next, {FlyoutWidth - Pad - 18, 186, FlyoutWidth - Pad, 242}, c.theme.text, .5f, 10);
+
+    plate({0, 250, FlyoutWidth, 376}, 16);
+    ring(L"CPU", m.cpu, 0x2FB4C6, FlyoutWidth / 6 + 6);
+    ring(L"Memory", m.memory, c.theme.inactive, FlyoutWidth / 2);
+    ring(L"Disk", m.disk, 0xB9A3EB, FlyoutWidth * 5 / 6 - 6);
+
+    float w = (FlyoutWidth - 32) / 5;
+    x = 0;
+    for (auto& b : Session) {
+      bool ask = m.confirm == b.a;
+      plate({x, 384, x + w, 428}, 14);
+      if (ask) c.fill({x, 384, x + w, 428}, 14, c.theme.accent);
+      control({x, 384, x + w, 428}, b.a, 0, 0, 14);
+      c.glyph(b.g, {x, 384, x + w, 428}, ask ? c.theme.surface : c.theme.text, .95f, 17);
+      if (ask) {
+        float y = m.track.empty() ? 436.f : 502.f;
+        plate({0, y, FlyoutWidth, y + 34}, 14);
+        c.text(std::wstring(L"Press again to ") + b.name, {0, y, FlyoutWidth, y + 34}, Align::Center, .9f, true, -1);
+      }
+      x += w + 8;
+    }
+    if (m.track.empty()) return;
+    plate({0, 436, FlyoutWidth, 494}, 16);
+    c.text(m.track, {Pad, 445, FlyoutWidth - 126, 465}, Align::Left, 1, true, -1);
+    c.text(m.artist, {Pad, 464, FlyoutWidth - 126, 482}, Align::Left, .6f, false, -2);
+    x = FlyoutWidth - 118;
+    for (auto [g, a] : {std::pair{icon::Previous, Act::MediaBack}, {m.playing ? icon::Pause : icon::Play, Act::MediaPlay}, {icon::Skip, Act::MediaSkip}}) {
+      control({x, 447, x + 36, 483}, a, 0, 0, 12);
+      c.glyph(g, {x, 447, x + 36, 483}, c.theme.text, .95f, 15);
+      x += 37;
+    }
+  }
+  void ring(wchar_t const* name, float value, unsigned rgb, float x) {
+    c.ring(x, 303, 34, value, rgb, 9);
+    c.text(name, {x - 40, 293, x + 40, 313}, Align::Center, .85f, false, -3);
+    c.text(percent(value), {x - 40, 347, x + 40, 367}, Align::Center, 1, true, -1);
+  }
+  static size_t active(Model const& m) { return std::count_if(m.lights.begin(), m.lights.end(), [](auto& l) { return l.on && l.online; }); }
+  static std::wstring scene_name(Model const& m) {
+    for (auto& s : m.scenes) if (s.id == m.scene) return m.dirty ? s.name + L" (changed)" : s.name;
+    return L"";
+  }
+  void bar_mark(Model const& m, float top, float bottom, int shown_rows, int all) { // Where the list is, when it does not fit.
+    if (all <= shown_rows) return;
+    float h = (bottom - top) * shown_rows / all, y = top + (bottom - top) * m.scroll / all;
+    c.layer({FlyoutWidth - 8, y, FlyoutWidth - 5, y + h}, 1.5f, .3f);
+  }
+  void lights(Model const& m) {
+    header(L"Lighting");
+    if (!m.lightsOnline || m.lights.empty()) {
+      c.glyph(icon::Bulb, {Pad, 70, FlyoutWidth - Pad, 100}, c.theme.text, .4f, 24);
+      c.text(m.lightsOnline ? L"No lights found yet" : L"Light Control is not connected", {Pad, 108, FlyoutWidth - Pad, 130}, Align::Center, 1, true);
+      c.text(m.lightsOnline ? L"Turn on LAN Control for each light in Govee Home." : L"Start the updated Light Control app.",
+             {Pad, 132, FlyoutWidth - Pad, 152}, Align::Center, .6f, false, -1);
+      return;
+    }
+    size_t lit = active(m);
+    c.text(std::to_wstring(lit) + L" active", {150, 12, FlyoutWidth - Pad - 38, 44}, Align::Right, .6f, false, -1);
+    control({FlyoutWidth - Pad - 30, 12, FlyoutWidth - Pad + 4, 44}, Act::LightsAll);
+    c.glyph(icon::Power, {FlyoutWidth - Pad - 30, 12, FlyoutWidth - Pad + 4, 44}, lit ? c.theme.accent : c.theme.text, lit ? 1 : .6f, 16);
+    float w = (Wide - 8) / 2;
+    for (int i = m.scroll * 2; i < (std::min)(int(m.lights.size()), (m.scroll + LightRows) * 2); i++) {
+      auto& l = m.lights[i];
+      bool on = l.on && l.online;
+      unsigned rgb = shown(l);
+      float x = Pad + i % 2 * (w + 8), y = 56 + (i / 2 - m.scroll) * 120.f;
+      control({x, y, x + w, y + 112}, Act::LightOpen, i, .07f, 12);
+      if (on) c.fill({x + 12, y + 12, x + 46, y + 46}, 10, rgb); else c.layer({x + 12, y + 12, x + 46, y + 46}, 10, .1f);
+      bool pale = ((rgb >> 16 & 255) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114) > 140000;
+      c.glyph(light_icon(l), {x + 12, y + 12, x + 46, y + 46}, !on ? c.theme.text : pale ? 0x16171B : 0xFFFFFF, on ? 1 : .5f, 17);
+      control({x + w - 42, y + 8, x + w - 8, y + 42}, Act::LightToggle, i);
+      c.glyph(icon::Power, {x + w - 42, y + 8, x + w - 8, y + 42}, on ? c.theme.accent : c.theme.text, on ? 1 : .45f, 14);
+      c.text(l.name, {x + 12, y + 52, x + w - 26, y + 72}, Align::Left, l.online ? 1 : .6f, true);
+      c.glyph(icon::Next, {x + w - 26, y + 52, x + w - 10, y + 72}, c.theme.text, .5f, 9);
+      c.text(mode(l), {x + 12, y + 71, x + w - 12, y + 89}, Align::Left, .6f, false, -1);
+      c.layer({x + 12, y + 97, x + w - 12, y + 100}, 1.5f, .16f);
+      if (on) c.fill({x + 12, y + 97, x + 12 + (w - 24) * l.brightness / 100, y + 100}, 1.5f, rgb);
+    }
+    float y = 56 + light_rows(m) * 120.f;
+    bar_mark(m, 56, y - 8, LightRows, int(m.lights.size() + 1) / 2);
+    c.layer({Pad, y, FlyoutWidth - Pad, y + 1}, 0, .12f);
+    control({Pad - 6, y + 7, FlyoutWidth - Pad + 6, y + 51}, Act::ScenesPage);
+    c.glyph(icon::Layers, {Pad, y + 7, Pad + 26, y + 51}, c.theme.text, .9f, 16);
+    c.text(L"Room scenes", {Pad + 36, y + 7, 180, y + 51}, Align::Left, 1, true);
+    auto now = scene_name(m);
+    c.text(now.empty() ? L"None" : now, {170, y + 7, FlyoutWidth - Pad - 18, y + 51}, Align::Right, .6f, false, -1);
+    c.glyph(icon::Next, {FlyoutWidth - Pad - 14, y + 7, FlyoutWidth - Pad, y + 51}, c.theme.text, .5f, 9);
+  }
+  void label(std::wstring const& name, std::wstring const& value, float y) {
+    c.text(name, {Pad, y, FlyoutWidth - Pad, y + 20}, Align::Left, .6f, false, -1);
+    if (!value.empty()) c.text(value, {Pad, y, FlyoutWidth - Pad, y + 20}, Align::Right, .9f, false, -1);
+  }
+  void entry(Model const& m, std::wstring const& value, float y) {
+    control({Pad, y, FlyoutWidth - Pad, y + 36}, Act::Field, 0, .08f);
+    std::wstring s = m.typing ? m.field : value;
+    c.text(s, {Pad + 12, y, FlyoutWidth - Pad - 34, y + 36});
+    if (m.typing) {
+      float x = Pad + 13 + (std::min)(c.measure(s), Wide - 48);
+      c.fill({x, y + 9, x + 1.5f, y + 27}, 0, c.theme.accent);
+      c.outline({Pad, y, FlyoutWidth - Pad, y + 36}, 8, c.theme.accent, .9f);
+    }
+    c.glyph(m.typing ? icon::Check : icon::Edit, {FlyoutWidth - Pad - 32, y, FlyoutWidth - Pad - 4, y + 36}, c.theme.text, .6f, 13);
+  }
+  void chip(Rect r, std::wstring const& name, bool now, Act a, int arg) {
+    control(r, a, arg, now ? 0 : .07f, 13);
+    if (now) c.fill(r, 13, c.theme.accent);
+    c.draw(name, r, Align::Center, now ? c.theme.surface : c.theme.text, now ? 1.f : .85f, c.theme.size - 1, now, false);
+  }
+  void device(Model const& m) {
+    if (!has_device(m)) return lights(m);
+    auto& l = m.set()[m.device];
+    header(l.name);
+    toggle(FlyoutWidth - Pad, 28, l.on, Act::LightToggle, m.device);
+    float left = Pad + 8, right = FlyoutWidth - Pad - 8;
+    label(L"Brightness", std::to_wstring(l.brightness) + L"%", 52);
+    slider({left, 70, right, 98}, l.brightness / 100.f, Act::LightBrightness, true);
+    float w = (Wide - 12) / 3;
+    for (int i = 0; i < int(std::size(LightModes)); i++) {
+      float x = Pad + i % 3 * (w + 6), y = 104 + i / 3 * 34.f;
+      bool now = l.follow ? i == 1 : i != 1 && l.effect == LightModes[i].id;
+      chip({x, y, x + w, y + 28}, LightModes[i].name, now, Act::LightMode, i);
+    }
+    if (l.follow) dream(l);
+    else if (!l.effect.empty()) effect(l);
+    else color(m, l);
+    if (m.in_scene) return;
+    float y = 382;
+    label(L"Name and icon", L"", y);
+    entry(m, l.name, y + 22);
+    float cell = Wide / std::size(LightIcons);
+    for (int i = 0; i < int(std::size(LightIcons)); i++) {
+      bool now = l.icon == LightIcons[i].id;
+      Rect r{Pad + i * cell + 2, y + 66, Pad + (i + 1) * cell - 2, y + 106};
+      control(r, Act::LightIcon, i, now ? .14f : 0);
+      c.glyph(LightIcons[i].glyph, r, now ? c.theme.accent : c.theme.text, now ? 1 : .6f, 17);
+    }
+  }
+  void color(Model const& m, Light const& l) {
+    float left = Pad + 8, right = FlyoutWidth - Pad - 8;
+    label(L"Color", mode(l), 178);
+    std::vector<unsigned> wheel;
+    for (int i = 0; i <= 12; i++) wheel.push_back(hsv(i / 12.f, 1, 1));
+    picker({left, 200, right, 228}, m.hue, Act::LightHue, wheel, hsv(m.hue, 1, 1), !l.kelvin);
+    picker({left, 230, right, 258}, m.sat, Act::LightSat, {0xFFFFFF, hsv(m.hue, 1, 1)}, hsv(m.hue, m.sat, 1), !l.kelvin);
+    label(L"White", l.kelvin ? std::to_wstring(l.kelvin) + L" K" : L"", 264);
+    picker({left, 286, right, 314}, float(l.kelvin - KelvinLow) / (KelvinHigh - KelvinLow), Act::LightKelvin,
+           {white(KelvinLow), 0xFFFFFF, white(KelvinHigh)}, white(l.kelvin ? l.kelvin : KelvinLow), l.kelvin != 0);
+    float step = (Wide - 30) / (std::size(Swatches) - 1);
+    for (int i = 0; i < int(std::size(Swatches)); i++) dab(Pad + 15 + i * step, 348, Swatches[i], !l.kelvin && l.color == Swatches[i], Act::LightColor, i);
+  }
+  void dab(float x, float y, unsigned rgb, bool now, Act a, int i) {
+    v.hits.push_back({{x - 16, y - 16, x + 16, y + 16}, a, i});
+    c.dot(x, y, 11 + 2 * glow(), rgb);
+    if (now || v.focus == int(v.hits.size()) - 1) c.outline({x - 16, y - 16, x + 16, y + 16}, 16, c.theme.text, .9f, 2);
+  }
+  void dream(Light const& l) {
+    if (l.tuned) {
+      c.text(L"These bars use the screen areas and color", {Pad, 206, FlyoutWidth - Pad, 226}, Align::Center, .7f, false, -1);
+      c.text(L"tuning you set in Light Control.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);
+      return;
+    }
+    label(L"Part of the screen", L"", 180);
+    float w = (Wide - 16) / 5;
+    for (int i = 0; i < 5; i++) chip({Pad + i * (w + 4), 204, Pad + i * (w + 4) + w, 232}, Areas[i].name, l.area == Areas[i].id, Act::LightArea, i);
+    row(L"Colors along the light", L"Off: one color for the whole light", 246, l.split, Act::LightSplit);
+    if (l.split) row(L"Mounted the other way round", L"Swaps the ends", 296, l.flip, Act::LightFlip);
+  }
+  void row(wchar_t const* name, wchar_t const* note, float y, bool on, Act a) {
+    c.text(name, {Pad, y + 2, FlyoutWidth - 70, y + 22}, Align::Left, 1, true, -1);
+    c.text(note, {Pad, y + 21, FlyoutWidth - 70, y + 39}, Align::Left, .55f, false, -2);
+    toggle(FlyoutWidth - Pad, y + 20, on, a, 0);
+  }
+  void effect(Light const& l) {
+    label(L"Colors", l.palette.empty() ? L"Automatic" : std::to_wstring(l.palette.size()) + L" chosen", 180);
+    float step = (Wide - 30) / 6;
+    for (int i = 0; i < int(std::size(Paints)); i++)
+      dab(Pad + 15 + i % 7 * step, 222 + i / 7 * 38.f, Paints[i], std::find(l.palette.begin(), l.palette.end(), Paints[i]) != l.palette.end(), Act::LightPalette, i);
+    label(L"Speed", std::to_wstring(l.speed), 290);
+    slider({Pad + 8, 310, FlyoutWidth - Pad - 8, 338}, l.speed / 100.f, Act::LightSpeed, true);
+  }
+  void scenes(Model const& m) {
+    header(L"Room scenes");
+    float y = 56;
+    if (m.scenes.empty()) {
+      c.text(L"Set your lights how you like them,", {Pad, y, FlyoutWidth - Pad, y + 22}, Align::Center, .6f, false, -1);
+      c.text(L"then save the whole room as one scene.", {Pad, y + 20, FlyoutWidth - Pad, y + 42}, Align::Center, .6f, false, -1);
+      y += 56;
+    }
+    for (int i = m.scroll; i < (std::min)(int(m.scenes.size()), m.scroll + SceneRows); i++, y += 44) {
+      bool now = m.scenes[i].id == m.scene;
+      control({Pad - 4, y, FlyoutWidth - Pad - 38, y + 40}, Act::SceneApply, i, now ? .1f : 0);
+      c.glyph(now ? icon::Check : icon::Layers, {Pad + 4, y, Pad + 28, y + 40}, now ? c.theme.accent : c.theme.text, now ? 1 : .6f, 14);
+      c.text(m.scenes[i].name, {Pad + 40, y, FlyoutWidth - Pad - (now && m.dirty ? 104 : 46), y + 40}, Align::Left, 1, now);
+      if (now && m.dirty) c.text(L"Changed", {Pad, y, FlyoutWidth - Pad - 48, y + 40}, Align::Right, .6f, false, -2);
+      control({FlyoutWidth - Pad - 34, y, FlyoutWidth - Pad + 4, y + 40}, Act::SceneOpen, i);
+      c.glyph(icon::Edit, {FlyoutWidth - Pad - 34, y, FlyoutWidth - Pad + 4, y + 40}, c.theme.text, .7f, 13);
+    }
+    bar_mark(m, 56, y - 4, SceneRows, int(m.scenes.size()));
+    control({Pad - 4, y + 8, FlyoutWidth - Pad + 4, y + 52}, Act::SceneNew, 0, .07f);
+    c.glyph(icon::Add, {Pad + 4, y + 8, Pad + 28, y + 52}, c.theme.accent, 1, 14);
+    c.text(L"Save the room as a new scene", {Pad + 40, y + 8, FlyoutWidth - Pad, y + 52}, Align::Left, 1, true, -1);
+  }
+  void scene_edit(Model const& m) {
+    std::wstring name;
+    for (auto& s : m.scenes) if (s.id == m.editing) name = s.name;
+    header(L"Edit scene");
+    label(L"Name", L"", 54);
+    entry(m, name, 78);
+    float y = 126;
+    for (int i = m.scroll; i < (std::min)(int(m.open.size()), m.scroll + EditRows); i++, y += 46) {
+      auto& l = m.open[i];
+      control({Pad - 4, y, FlyoutWidth - Pad - 48, y + 42}, Act::SceneLightOpen, i, l.in ? .05f : 0);
+      if (l.in && l.on) c.fill({Pad + 4, y + 9, Pad + 28, y + 33}, 8, shown(l)); else c.layer({Pad + 4, y + 9, Pad + 28, y + 33}, 8, .1f);
+      c.text(l.name, {Pad + 38, y + 3, 230, y + 23}, Align::Left, l.in ? 1 : .5f, true, -1);
+      l.online ? c.text(!l.in ? L"Not in this scene" : mode(l), {Pad + 38, y + 21, 230, y + 39}, Align::Left, .55f, false, -2) : c.text(L"Not reachable", {Pad + 38, y + 21, 230, y + 39}, Align::Left, .55f, false, -2);
+      if (l.in) c.text(std::to_wstring(l.brightness) + L"%", {200, y, FlyoutWidth - Pad - 56, y + 42}, Align::Right, l.on ? .6f : 0, false, -2);
+      toggle(FlyoutWidth - Pad, y + 21, l.in, Act::SceneLight, i);
+    }
+    track(FlyoutWidth - 5, 126, y - 4, EditRows, int(m.open.size()), m.scroll);
+    y += 6;
+    struct Row { wchar_t const *g, *name, *note; Act a; };
+    for (auto& r : {Row{icon::Bulb, L"Show it in the room", L"On", Act::SceneShow}, {icon::Save, L"Replace with the room as it is now", L"Saved", Act::SceneUpdate}, {icon::Delete, L"Delete scene", L"Press again", Act::SceneDelete}}) {
+      bool ask = m.confirm == r.a || (r.a == Act::SceneShow && m.scene == m.editing && !m.dirty);
+      control({Pad - 4, y, FlyoutWidth - Pad + 4, y + 42}, r.a, 0, ask ? .14f : .05f);
+      c.glyph(r.g, {Pad + 4, y, Pad + 28, y + 42}, ask ? c.theme.accent : c.theme.text, .9f, 14);
+      c.text(r.name, {Pad + 40, y, FlyoutWidth - Pad, y + 42}, Align::Left, 1, false, -1);
+      if (ask) c.text(r.note, {Pad, y, FlyoutWidth - Pad - 6, y + 42}, Align::Right, .7f, false, -1);
+      y += 46;
+    }
+  }
+};
+}

@@ -1,0 +1,12 @@
+V10 integration (experimental source build)
+Close the standalone Rival5 filter with Ctrl+C before installation.
+Requires Windows, .NET 8 SDK, Python with py launcher, internet for dependencies.
+Extract the whole ZIP. Open PowerShell as administrator under your usual account:
+  powershell -ExecutionPolicy Bypass -File .\Install.ps1
+Installs to Program Files\GoveeDreamView and registers an interactive elevated logon task.
+Settings/logs are in %LOCALAPPDATA%\GoveeDreamView. Existing config is copied if found next to the running old executable or installer source. Otherwise copy your old config.ini manually before launching.
+The SteelSeries toggle is independent of streaming. The status appears when opening the tray menu. The helper retries Engine attachment every five seconds. The existing v0.2.1 JS is unchanged.
+Windows may hide the tray icon in the overflow menu; pin it in taskbar settings if desired.
+To remove startup: schtasks /Delete /TN GoveeDreamView /F (elevated).
+Exit the app from its tray menu before removing its Program Files folder. User settings are retained.
+No Windows compilation or runtime test was possible in the authoring environment.

@@ -1,0 +1,14 @@
+# Build output, backups, test results and local credentials stay on this PC.
+/local/
+/target/
+/.claude/
+/.cargo/
+obj/
+bin/
+*.exe
+*.obj
+*.pdb
+*.zip
+*.log
+*credential*
+/wallpapers/

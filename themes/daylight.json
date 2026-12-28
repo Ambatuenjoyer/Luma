@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "Daylight",
+  "surface": "#F1F0F4",
+  "text": "#23212E",
+  "accent": "#A8453C",
+  "inactive": "#4C7F86",
+  "wallpaper_accent": false,
+  "opacity": 86,
+  "blur": 22,
+  "radius": 12,
+  "border": 2,
+  "gap": 12,
+  "padding": 10,
+  "font": "Segoe UI Variable",
+  "font_size": 13,
+  "animation_ms": 150
+}

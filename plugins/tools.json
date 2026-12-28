@@ -1,0 +1,11 @@
+{
+  "name": "Tools",
+  "glyph": "E90F",
+  "items": [
+    { "title": "Terminal", "open": "%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe", "glyph": "E756" },
+    { "title": "Task Manager", "open": "taskmgr.exe", "glyph": "E9D9" },
+    { "title": "Device Manager", "open": "devmgmt.msc", "glyph": "E772" },
+    { "title": "Programs folder", "open": "%ProgramFiles%", "glyph": "E8B7" },
+    { "title": "Control Panel", "open": "control.exe", "glyph": "E713" }
+  ]
+}
