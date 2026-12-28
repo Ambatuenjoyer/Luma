@@ -1,0 +1,56 @@
+# Builds Luma and tries out installing and updating it. A change to main or nightly is then published as a release,
+# which installed copies fetch by themselves (install/update.ps1).
+name: Build
+on:
+  push:
+    branches: [main, nightly]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: cmd
+        run: |
+          call shell\build.cmd || exit /b 1
+          call menu\build.cmd || exit /b 1
+          call wallpaper\build.cmd || exit /b 1
+          call keys\build.cmd || exit /b 1
+      - name: Install, update, roll back
+        shell: powershell
+        run: tests\update.ps1
+      - name: Pack
+        shell: powershell
+        run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Luma
+          path: local/package/
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: Luma
+      - name: Publish main
+        if: github.ref_name == 'main'
+        run: gh release create "build-$GITHUB_RUN_NUMBER" Luma.zip version.json --target "$GITHUB_SHA" --latest --title "Luma $GITHUB_RUN_NUMBER" --generate-notes
+      - name: Publish nightly
+        if: github.ref_name == 'nightly'
+        run: |
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly Luma.zip version.json --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma nightly $GITHUB_RUN_NUMBER" --notes "The newest build of the nightly branch."

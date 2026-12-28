@@ -1,9 +1,11 @@
 // Luma shell: top bar and quick settings. Own windows, no code in Explorer.
 //   luma-shell              run
 //   luma-shell --dock       hide the Windows taskbar and use Luma's own dock instead
+//   luma-shell --again N    set by the guard: started again after a crash, for the Nth time in a row
 //   luma-shell --restore-taskbar  bring the Windows taskbar back by hand
-//   luma-shell --exit       close a running instance and release its screen space
+//   luma-shell --exit [--updating]  close a running instance and release its screen space; the updater keeps the Windows taskbar hidden
 //   luma-shell --open [lights|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
+//   luma-shell --told [updated|current|failed]  used by the updater: show how it went
 //   luma-shell --keep-windows-key  leave the Windows key to Windows
 //   luma-shell --lights NAME  use another local pipe for lighting, for tests
 //   luma-shell --preview D  render PNGs to folder D without opening a window
@@ -34,7 +36,7 @@
 #undef GetObject
 using namespace luma;
 constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
-constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13;
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14;
 
 // Off unless --log is given. Never records window titles.
 FILE* trace_file = nullptr;
@@ -259,6 +261,7 @@ struct Dock {
   explicit Dock(Shell& s) : shell(s) {}
   ~Dock();
   void create();
+  void reserve();
   int press = -1, from = 0; // App under the pressed button, and where the press began.
   bool moving = false, peek = false;
   void place();
@@ -307,6 +310,7 @@ struct Bar {
   Bar(Shell& s, HMONITOR m, bool p) : shell(s), monitor(m), primary(p) {}
   ~Bar();
   void create();
+  void reserve();
   void place();
   void paint();
   static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -315,11 +319,14 @@ struct Bar {
 class Shell {
  public:
   HINSTANCE inst;
-  bool smoke, takeover;
+  bool smoke, takeover, updating = false;
   Theme theme;
   Model model;
   Graphics graphics;
   HWND hub = nullptr, flyout = nullptr;
+  HWND explorer = nullptr; // Its taskbar, as last seen. Empty at sign-in until Explorer is up.
+  int looked = 0;
+  bool keys_held = false;
   UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   std::vector<std::unique_ptr<Bar>> bars;
   std::unique_ptr<Surface> panel;
@@ -362,7 +369,7 @@ class Shell {
   HWINEVENTHOOK foreground = nullptr, naming = nullptr;
   static inline Shell* self = nullptr;
 
-  Shell(HINSTANCE i, Theme t, bool s, bool hide, bool win) : inst(i), smoke(s), takeover(hide && !s), theme(std::move(t)) {
+  Shell(HINSTANCE i, Theme t, bool s, bool hide, bool win, int again) : inst(i), smoke(s), takeover(hide && !s), theme(std::move(t)) {
     self = this;
     if (!transparency()) theme.opacity = 1;
     theme.drawn_glass = graphics.software();
@@ -386,7 +393,8 @@ class Shell {
     apps.pinned(model.apps, smoke ? "" : slurp(folder + L"\\dock.txt"));
     apps.refresh(model.apps);
     RegisterShellHookWindow(hub);
-    if (takeover) { NativeTaskbar::hide(); NativeTaskbar::spawn_guard(); }
+    explorer = NativeTaskbar::native();
+    if (takeover) { NativeTaskbar::hide(); NativeTaskbar::spawn_guard(again, win ? L"--dock" : L"--dock --keep-windows-key"); }
     if (!smoke) { // A test run reads and writes none of the person's own things.
       agenda = std::make_unique<Agenda>(folder + L"\\calendar.json");
       agenda->load(model);
@@ -405,6 +413,10 @@ class Shell {
     for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
     if (model.shelf.empty()) { model.shelf.push_back(L"tray"); for (int i = 0; i < int(model.plugins.size()); i++) model.shelf.push_back(Painter::key(model, Act::Plugin, i)); }
     build();
+    if (!explorer && !smoke) { // Signing in: the bar is on screen before anything else is loaded.
+      for (auto& b : bars) b->paint();
+      SetTimer(hub, TimerExplorer, 15, nullptr);
+    }
     search = std::make_unique<Search>(*this);
     if (!smoke) search->finder.refresh();
     media = std::make_unique<luma::Media>(hub);
@@ -414,7 +426,7 @@ class Shell {
       // While Luma holds the volume keys Windows does not show its own volume pop-up. Released when Luma exits.
       trace("alt+space %d", RegisterHotKey(hub, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE));
       if (takeover && win) { winkey = std::make_unique<WinKey>(hub); trace("windows key %d", winkey->on()); }
-      if (model.audio) for (int k : {VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE}) RegisterHotKey(hub, k, 0, k);
+      volume_keys();
     }
     if (takeover) {
       auto read = [&](wchar_t const* name, std::vector<std::wstring>& to) {
@@ -426,8 +438,7 @@ class Shell {
       read(L"\\shelf.txt", saved);
       for (auto& k : saved) if (std::find(once.begin(), once.end(), k) == once.end()) once.push_back(k);
       if (!once.empty()) model.shelf = once;
-      announced = GetTickCount64();
-      tray = std::make_unique<Tray>(hub);
+      if (explorer) open_tray();
     }
     ask(Lights::make(L"list"));
   }
@@ -441,11 +452,34 @@ class Shell {
     if (flyout) DestroyWindow(flyout);
     bars.clear();
     dock.reset();
-    if (takeover) NativeTaskbar::restore();
+    if (takeover && !updating) NativeTaskbar::restore();
     if (foreground) UnhookWinEvent(foreground);
     if (naming) UnhookWinEvent(naming);
     if (hub) DestroyWindow(hub);
     self = nullptr;
+  }
+
+  // Only with a sound device. At sign-in that may turn up a little later than Luma.
+  void volume_keys() {
+    if (smoke || keys_held || !model.audio) return;
+    keys_held = true;
+    for (int k : {VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE}) RegisterHotKey(hub, k, 0, k);
+  }
+  // Never before Explorer's own taskbar is there: Explorer may take a window of that class for a running shell.
+  void open_tray() {
+    announced = GetTickCount64();
+    tray = std::make_unique<Tray>(hub);
+  }
+  // Luma was up before Explorer, whose taskbar is here now. The bar stays where it is and gets its space.
+  void arrived() {
+    KillTimer(hub, TimerExplorer);
+    explorer = NativeTaskbar::native();
+    trace("explorer is up, taskbar %d", explorer != nullptr);
+    if (takeover) NativeTaskbar::hide();
+    for (auto& b : bars) { b->reserve(); b->place(); }
+    if (dock) { dock->reserve(); dock->place(); }
+    if (takeover && !tray) open_tray();
+    SetTimer(hub, TimerApps, 120, nullptr);
   }
 
   void build() {
@@ -790,6 +824,18 @@ class Shell {
     ShowWindow(popup, SW_SHOWNOACTIVATE);
     if (!smoke) MessageBeep(MB_ICONINFORMATION);
     SetTimer(hub, TimerPopup, 10000, nullptr);
+  }
+  // Asked for by hand. The updater is a task of its own (install/update.ps1), because it replaces this program.
+  void update() {
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::error_code e;
+    if (!std::filesystem::exists(std::filesystem::path(exe).parent_path().parent_path() / L"update.ps1", e)) { notice(L"Updates are off", L"This copy does not update itself"); return; }
+    std::filesystem::create_directories(folder + L"\\update", e);
+    HANDLE f = CreateFileW((folder + L"\\update\\now").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); // Read by the updater: do not wait for a quiet moment.
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    ShellExecuteW(nullptr, L"open", L"schtasks.exe", L"/run /tn \"Luma update\"", nullptr, SW_HIDE);
+    notice(L"Looking for updates", L"Luma restarts if there is one");
   }
   void ask(std::wstring request) {
     if (asking) { if (requests.size() < 32) requests.push_back(std::move(request)); return; }
@@ -1180,8 +1226,11 @@ class Shell {
         SetTimer(w, TimerApps, 120, nullptr);
       return 0;
     }
-    if (m == s.taskbarCreated && GetTickCount64() - s.announced < 4000) return 0; // Our own request to the tray programs.
     if (m == s.taskbarCreated) {
+      HWND now = NativeTaskbar::native();
+      if (!s.explorer) { if (now) s.arrived(); return 0; }
+      if (now == s.explorer && GetTickCount64() - s.announced < 4000) return 0; // Our own request to the tray programs.
+      if (now) { s.explorer = now; if (s.takeover) NativeTaskbar::hide(); }
       SetTimer(w, TimerTray, 3000, nullptr); SetTimer(w, TimerRebuild, 500, nullptr); return 0; } // Explorer restarted: reservations are gone.
     switch (m) {
       case WM_AUDIO: {
@@ -1189,6 +1238,7 @@ class Shell {
         bool had = s.model.audio;
         if (wp) s.audio->open();
         s.audio->read(s.model);
+        s.volume_keys();
         if (!wp && had && before != std::pair{percent(s.model.volume), s.model.muted}) s.show_volume();
         s.redraw();
         return 0;
@@ -1283,6 +1333,12 @@ class Shell {
       case WM_TIMER:
         if (wp == TimerRebuild) { KillTimer(w, TimerRebuild); s.close_flyout(); if (s.takeover) NativeTaskbar::hide(); s.build(); return 0; }
         if (wp == TimerApps) { KillTimer(w, TimerApps); s.refresh_apps(); s.cover(); return 0; }
+        if (wp == TimerExplorer) { // Only at sign-in, until Explorer shows its taskbar.
+          HWND now = NativeTaskbar::native();
+          if (now && IsWindowVisible(now)) s.arrived();
+          else if (++s.looked == 2000) SetTimer(w, TimerExplorer, 1000, nullptr); // Half a minute: no hurry any more.
+          return 0;
+        }
         if (wp == TimerDock) { KillTimer(w, wp); if (s.dock) s.dock->settle(); return 0; }
         if (wp == TimerStart && s.waiting) { // Windows lets nothing in front of its Start until that has closed.
           if (windows_start(GetForegroundWindow()) && GetTickCount64() - s.waiting < 800) return 0;
@@ -1305,6 +1361,7 @@ class Shell {
         if (wp == TimerLive) { KillTimer(w, TimerLive); if (!s.live.empty()) s.ask(std::exchange(s.live, L"")); return 0; }
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
+          if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
           bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
@@ -1319,14 +1376,17 @@ class Shell {
         }
         return 0;
       case WM_OPEN:
+        if (wp == 20) { s.notice(L"Luma was updated", L"You have the newest version"); return 0; }
+        if (wp == 21) { s.notice(L"Luma is up to date", L"You have the newest version"); return 0; }
+        if (wp == 22) { s.notice(L"Luma was not updated", L"The version you have stays"); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
           s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : Page::Overview);
           break;
         }
         return 0;
-      case WM_CLOSE: PostQuitMessage(0); return 0;
-      case WM_ENDSESSION: if (wp) { s.tray.reset(); s.bars.clear(); s.dock.reset(); if (s.takeover) NativeTaskbar::restore(); } return 0;
+      case WM_CLOSE: s.updating = wp == NativeTaskbar::Updating; PostQuitMessage(int(wp)); return 0;
+      case WM_ENDSESSION: if (wp) { s.tray.reset(); s.bars.clear(); s.dock.reset(); } return 0; // The Windows taskbar stays hidden for the next sign-in.
     }
     return DefWindowProcW(w, m, wp, lp);
   }
@@ -1489,6 +1549,7 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
+  if (f.target == UpdateLuma) { shell.update(); return; }
   if (folder && f.file) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + f.target + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
   else ShellExecuteW(nullptr, L"open", f.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
@@ -1607,9 +1668,15 @@ void Bar::create() {
   SetWindowLongPtrW(wnd, GWLP_USERDATA, LONG_PTR(this));
   if (transparency()) material(wnd, shell.theme, false);
   surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
-  if (!shell.smoke) { APPBARDATA a{sizeof a, wnd, WM_APPBAR}; reserved = SHAppBarMessage(ABM_NEW, &a) != 0; }
+  reserve();
   place();
   ShowWindow(wnd, SW_SHOWNOACTIVATE);
+}
+// Asks Explorer for the space at the top. Without Explorer the bar lies there unreserved.
+void Bar::reserve() {
+  if (!wnd || reserved || shell.smoke || !shell.explorer) return;
+  APPBARDATA a{sizeof a, wnd, WM_APPBAR};
+  reserved = SHAppBarMessage(ABM_NEW, &a) != 0;
 }
 void Bar::place() {
   if (placing || !wnd) return;
@@ -1689,8 +1756,7 @@ void Dock::create() {
   winrt::check_pointer(wnd);
   SetWindowLongPtrW(wnd, GWLP_USERDATA, LONG_PTR(this));
   surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
-  // Registered to hear about fullscreen programs. It never asks for space.
-  if (!shell.smoke) { APPBARDATA a{sizeof a, wnd, WM_APPBAR}; registered = SHAppBarMessage(ABM_NEW, &a) != 0; }
+  reserve();
   // Two almost invisible pixel rows at the bottom of the screen that notice the pointer. No polling.
   edge = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, EdgeClass, L"Luma dock edge", WS_POPUP, 0, -30000, 1, 1, nullptr, nullptr, shell.inst, nullptr);
   SetLayeredWindowAttributes(edge, 0, 1, LWA_ALPHA);
@@ -1701,6 +1767,12 @@ void Dock::create() {
   place();
   ShowWindow(wnd, SW_SHOWNOACTIVATE);
   settle();
+}
+// Registered to hear about fullscreen programs. It never asks for space.
+void Dock::reserve() {
+  if (!wnd || registered || shell.smoke || !shell.explorer) return;
+  APPBARDATA a{sizeof a, wnd, WM_APPBAR};
+  registered = SHAppBarMessage(ABM_NEW, &a) != 0;
 }
 // Is a window open on the dock's monitor and workspace?
 bool Dock::crowded() const {
@@ -1976,10 +2048,16 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     return i == args.end() || i + 1 == args.end() ? L"" : *(i + 1);
   };
   if (has(L"--exit")) {
-    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_CLOSE, 0, 0);
+    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_CLOSE, has(L"--updating") ? NativeTaskbar::Updating : 0, 0);
     return 0;
   }
-  if (has(L"--guard")) return NativeTaskbar::guard(DWORD(_wtoi(after(L"--guard").c_str())), HubClass);
+  if (has(L"--told")) {
+    auto how = after(L"--told");
+    if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_OPEN, how == L"updated" ? 20 : how == L"current" ? 21 : 22, 0);
+    return 0;
+  }
+  int again = _wtoi(after(L"--again").c_str());
+  if (has(L"--guard")) return NativeTaskbar::guard(DWORD(_wtoi(after(L"--guard").c_str())), HubClass, again, has(L"--keep-windows-key") ? L"--dock --keep-windows-key" : L"--dock");
   if (has(L"--restore-taskbar")) { NativeTaskbar::restore(); return 0; }
   if (has(L"--open")) {
     auto w = FindWindowW(HubClass, nullptr);
@@ -2003,7 +2081,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
   bool smoke = has(L"--smoke");
   auto one = CreateMutexW(nullptr, TRUE, smoke ? L"Local\\Luma.Shell.Smoke" : L"Local\\Luma.Shell");
   if (!one || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
-  Shell shell(inst, theme, smoke, has(L"--dock"), !has(L"--keep-windows-key"));
+  Shell shell(inst, theme, smoke, has(L"--dock"), !has(L"--keep-windows-key"), again);
   if (smoke) {
     shell.build(); // Rebuild path, as after a display change.
     for (auto& b : shell.bars) { b->paint(); if (b->primary) shell.toggle_flyout(*b); }
@@ -2058,7 +2136,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
       fclose(f);
     }
   }
-  return 0;
+  return int(m.wParam);
 }
 // With --log, a crash leaves its position as offsets into this exe (look them up in luma-shell.map).
 LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
