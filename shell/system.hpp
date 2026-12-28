@@ -197,8 +197,10 @@ class Media {
           auto ask = now.TryGetMediaPropertiesAsync();
           if (ask.wait_for(std::chrono::seconds(3)) != winrt::Windows::Foundation::AsyncStatus::Completed) continue;
           auto p = ask.GetResults();
+          if (!p) continue;
           s->track = p.Title(); s->artist = p.Artist();
-          s->playing = now.GetPlaybackInfo().PlaybackStatus() == winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+          auto info = now.GetPlaybackInfo(); // Null when the player is just closing.
+          s->playing = info && info.PlaybackStatus() == winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
         }
         if (PostMessageW(w, WM_MEDIA, 0, LPARAM(s.get()))) s.release();
       } catch (...) { session = nullptr; } // A player that just closed, or a Windows edition without media features.

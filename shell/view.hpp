@@ -47,7 +47,7 @@ struct PluginItem { std::wstring title, note, open, args; wchar_t const* glyph =
 struct Playing { std::wstring name; int seconds = 0; bool recording = false; com_ptr<IWICBitmap> cover; };
 struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::wstring symbol; std::vector<PluginItem> items; bool busy = false;
   // Only for the games from Nexus. app: the program itself; other: Steam's own menu could stand in this place.
-  std::wstring app; Playing now; bool online = false, other = false; };
+  std::wstring app; Playing now; bool online = false, other = false; int missed = 0; }; // missed: questions in a row without an answer
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
 enum class Net { None, Wired, Wifi };
 enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match };
