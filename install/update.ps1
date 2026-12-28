@@ -4,12 +4,15 @@
 #   update.ps1 -Source DIR   look there instead of at GitHub, for tests
 # GitHub builds and publishes every change to the branch the installed copy came from (.github/workflows/build.yml).
 # If the new version does not stay up, the one before comes back and that build is not tried again.
+# In Program Files it runs with administrator rights. What it is about to run must then lie where only an administrator can
+# change it, so the download goes beside Luma ($to.new) and not to the person's own folders.
 # What happened is in %LOCALAPPDATA%\Luma\update\log.txt.
 param([switch]$Now,[string]$Source)
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$to="$env:LOCALAPPDATA\Programs\Luma";$exe="$to\shell\luma-shell.exe"
-$work="$env:LOCALAPPDATA\Luma\update";$log="$work\log.txt";$skip="$work\skip.txt";$asked="$work\now";$new="$work\new"
+$to=$PSScriptRoot;$exe="$to\shell\luma-shell.exe"
+$work="$env:LOCALAPPDATA\Luma\update";$log="$work\log.txt";$skip="$work\skip.txt";$asked="$work\now";$stage="$to.new";$new="$stage\files"
+$place=@(if($to -eq "$env:ProgramFiles\Luma"){'-ProgramFiles'})
 New-Item -ItemType Directory -Force $work|Out-Null
 if((Test-Path $log) -and (Get-Item $log).Length -gt 200KB){Remove-Item $log}
 function Note($t){Add-Content $log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $t"}
@@ -18,7 +21,7 @@ function Test-Asked{if(Test-Path $asked){Remove-Item $asked -Force;$script:Now=$
 function Tell($how){if($Now -and (Test-Path $exe)){& $exe --told $how|Out-Null}}
 function Invoke-Installer($file,$mode){
  $ErrorActionPreference='Continue' # Or the first line the installer writes as an error would end this script.
- $out=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file $mode 2>&1|Out-String
+ $out=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file $mode @place 2>&1|Out-String
  Note $out.Trim()
  if($LASTEXITCODE){throw "The installer stopped (code $LASTEXITCODE)."}
 }
@@ -36,10 +39,11 @@ try{
  if([int]$next.build -le [int]$have.build){Tell current;return}
  if(!$Now -and (Test-Path $skip) -and (Get-Content $skip -TotalCount 1) -eq "$($next.build)"){return}
 
- $zip="$work\Luma.zip"
+ if(Test-Path $stage){Remove-Item $stage -Recurse -Force}
+ New-Item -ItemType Directory $stage|Out-Null
+ $zip="$stage\Luma.zip"
  $web.DownloadFile("$Source/Luma.zip",$zip)
  if((Get-FileHash $zip -Algorithm SHA256).Hash -ne $next.sha256){throw "Build $($next.build) did not arrive whole."}
- if(Test-Path $new){Remove-Item $new -Recurse -Force}
  Expand-Archive $zip $new
  Remove-Item $zip
 
@@ -86,6 +90,6 @@ public static uint Shell() { uint pid = 0; IntPtr r, w = FindWindowW("LumaHub", 
  }
 }catch{Note $_.Exception.Message;Tell failed}
 finally{
- foreach($d in $new,"$to.old"){if(Test-Path $d){Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue}}
+ foreach($d in $stage,"$to.old"){if(Test-Path $d){Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue}}
  $web.Dispose();$one.ReleaseMutex()
 }

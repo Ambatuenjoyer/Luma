@@ -57,13 +57,19 @@ The colours are in `themes/graphite.json`. The installer copies it next to the s
 
 `install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma wallpaper") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
 
+## Setup
+
+`Luma-Setup.exe` (`install/setup.iss`, Inno Setup 6) carries `Luma.zip` and runs `install.ps1 -ProgramFiles` from it; its uninstaller runs `install.ps1 -Remove`. Inno Setup itself only adds the entry under Installed apps, the Start menu shortcut and the uninstaller in `uninstall\`. If the script fails, setup shows its message and registers nothing. Luma is set up for the account that installs it, which must be an administrator. `install.ps1` alone still installs to `%LOCALAPPDATA%\Programs\Luma`, and copies already there keep updating there until setup moves them.
+
 ## Updates
 
-`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma.zip` and `version.json` (build number, branch, SHA-256 of the zip) as a release: `build-N` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
+`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma-Setup.exe`, `Luma.zip` and `version.json` (build number, branch, SHA-256 of the zip) as a release: `build-N` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
 
 The task "Luma update" runs `install/update.ps1` every half hour, outside the shell, so a broken shell can still be replaced. It compares build numbers, checks the hash and waits for a quiet moment. Then it runs the new version's own `install.ps1 -Update`, which keeps the old files in `Luma.old`. `--exit --updating` closes the shell with exit code 7: the Windows taskbar stays hidden and the guard does not step in. If the same shell process is not up and answering 20 seconds later, `install.ps1 -Back` returns the old files and that build is skipped. The log is `%LOCALAPPDATA%\Luma\update\log.txt`.
 
-The builds are not signed. The hash catches a damaged download, not someone with write access to the repository: whatever is merged to `main` runs on every installed copy. The key helper is left out, because replacing it needs administrator rights, and so is Light Control.
+Only administrators can write to Program Files, so for a copy there the task runs with administrator rights. The download then lies in `Luma.new` beside it, where other programs cannot swap it before it runs. Luma's own tasks stay without those rights, and may start the update task but not change it.
+
+The builds are not signed. The hash catches a damaged download, not someone with write access to the repository: whatever is merged to `main` runs on every installed copy. The key helper is left out, because it is installed separately, and so is Light Control.
 
 ## Look
 
@@ -128,8 +134,8 @@ Home Assistant would belong behind the same protocol.
     wallpaper\build.cmd                      build the wallpaper program
     keys\build.cmd                           build the key helper
     install\keys.ps1                         install the key helper; -Remove
-    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -Wallpaper, -NoWallpaper, -Remove
-    install\package.ps1 -Build N             pack the built parts as GitHub does
+    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -Wallpaper, -NoWallpaper, -ProgramFiles, -Remove
+    install\package.ps1 -Build N             pack the built parts as GitHub does; -Setup adds Luma-Setup.exe
     tests\update.ps1                         install, update and roll back; only on the build machine
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s
     tests\live_admin_keys.ps1                elevated: the same in front of Task Manager, 20 s
