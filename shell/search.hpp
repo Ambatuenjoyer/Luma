@@ -11,6 +11,7 @@
 #pragma warning(pop)
 namespace luma {
 constexpr UINT WM_FOUND = WM_APP + 30;
+constexpr wchar_t UpdateLuma[] = L"luma:update"; // Not an address: Search::open knows it.
 class Finder {
   struct Item { std::wstring name, key, target; };
   struct Files { int id; std::vector<Found> found; };
@@ -33,7 +34,8 @@ class Finder {
     {L"Date and time", L"clock time zone", L"ms-settings:dateandtime"}, {L"Language and region", L"keyboard layout", L"ms-settings:regionlanguage"},
     {L"Accounts", L"user sign in", L"ms-settings:yourinfo"}, {L"Windows Update", L"updates", L"ms-settings:windowsupdate"},
     {L"Privacy", L"camera location permissions", L"ms-settings:privacy"}, {L"Accessibility", L"contrast magnifier narrator", L"ms-settings:easeofaccess"},
-    {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"}};
+    {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"},
+    {L"Update Luma", L"luma updates version", UpdateLuma}};
 
   // 0 = no match. A name that starts with the text beats a later word, which beats the middle of a word.
   static int score(std::wstring const& key, std::wstring const& q) {
@@ -157,7 +159,7 @@ class Finder {
     std::vector<Found> out;
     for (auto& [s, f] : hits) { dress(f); out.push_back(f); }
     int pages = 0;
-    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { out.push_back({p.name, L"Settings", p.uri, icon::Gear}); pages++; }
+    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma; out.push_back({p.name, own ? L"Luma" : L"Settings", p.uri, own ? icon::Down : icon::Gear}); pages++; }
     return out;
   }
   // Replies with WM_FOUND: wParam is the request number, lParam an owned vector.

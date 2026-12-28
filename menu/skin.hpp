@@ -57,7 +57,7 @@ public:
     HDC dc = d.hDC; RECT q = d.rcItem; FillRect(dc, &q, back_);
     bool off = d.itemState & (ODS_GRAYED | ODS_DISABLED), on = d.itemState & ODS_SELECTED;
     if (r.line) { RECT l{q.left + px(12), (q.top + q.bottom) / 2, q.right - px(12), (q.top + q.bottom) / 2 + 1}; fill(dc, l, 0, Line); return; }
-    if (on && !off) { RECT p{q.left + px(3), q.top + px(1), q.right - px(3), q.bottom - px(1)}; fill(dc, p, px(9), Hover); }
+    if (on && !off) { RECT p{q.left + px(4), q.top + px(1), q.right - px(4), q.bottom - px(1)}; fill(dc, p, px(4), Hover); }
     COLORREF ink = off ? Dim : Text; SetBkMode(dc, TRANSPARENT);
     auto sign = [&](HFONT f, wchar_t c, RECT at, COLORREF k) { auto o = SelectObject(dc, f); SetTextColor(dc, k); DrawTextW(dc, &c, 1, &at, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX); SelectObject(dc, o); };
     RECT box{q.left + px(12), q.top, q.left + px(32), q.bottom};

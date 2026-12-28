@@ -284,7 +284,7 @@ static int run(Gpu& g, Album& f) {
       for (auto& s : all) if (IsWindow(s.wnd)) DestroyWindow(s.wnd);
       all.clear(); d = desk(); if (f.windows) f.now = chosen();
       if (d.parent) { EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) { ((std::vector<Screen>*)p)->emplace_back().r = *r; return TRUE; }, (LPARAM)&all); RECT u{}; for (auto& s : all) UnionRect(&u, &u, &s.r); if (f.windows) { for (auto& s : all) for (auto& [r, file] : f.now.screens) if (EqualRect(&r, &s.r)) s.photo = file; if (f.now.layers.layer[0].empty()) std::erase_if(all, [](auto& s) { return s.photo.empty(); }); } /* no picture set: the plain colour stays */ std::vector<std::shared_ptr<Picture>> loaded; for (auto& s : all) s.open(g, f, d, u, loaded); desktop = u; g_rebuild = false; say("attached, %s desktop", d.icons ? "new" : "old"); }
-      else { MsgWaitForMultipleObjects(0, nullptr, FALSE, 1000, QS_ALLINPUT); continue; }
+      else { MsgWaitForMultipleObjects(0, nullptr, FALSE, 200, QS_ALLINPUT); continue; } // at sign-in Explorer is not up yet
     }
     if (f.windows) { static ULONGLONG looked; ULONGLONG t = GetTickCount64(); if (g_look ? t - looked > 700 : t - looked > 5000) { g_look = false; looked = t; if (chosen().sign != f.now.sign) { say("another picture was set"); g_rebuild = true; continue; } } }
     POINT p; if (!GetCursorPos(&p)) p = last; ULONGLONG t = GetTickCount64(); bool moved = p.x != last.x || p.y != last.y; last = p;

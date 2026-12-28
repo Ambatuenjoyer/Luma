@@ -66,8 +66,8 @@ class Network {
   using Info = winrt::Windows::Networking::Connectivity::NetworkInformation;
   winrt::event_token token;
  public:
-  explicit Network(HWND w) { token = Info::NetworkStatusChanged([w](auto&&) { PostMessageW(w, WM_NETWORK, 0, 0); }); }
-  ~Network() { Info::NetworkStatusChanged(token); }
+  explicit Network(HWND w) { try { token = Info::NetworkStatusChanged([w](auto&&) { PostMessageW(w, WM_NETWORK, 0, 0); }); } catch (...) {} } // The service may still be starting at sign-in.
+  ~Network() { if (token) Info::NetworkStatusChanged(token); }
   static void read(Model& m) {
     m.net = Net::None; m.network = L"Offline";
     try {
