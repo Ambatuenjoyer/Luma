@@ -5,7 +5,7 @@ if(!$env:CI){throw 'This replaces the installed Luma. Only for the build machine
 $repo=Split-Path $PSScriptRoot;$t="$env:TEMP\luma-update-test";$to="$env:LOCALAPPDATA\Programs\Luma";$log="$env:LOCALAPPDATA\Luma\update\log.txt"
 if(Test-Path $t){Remove-Item $t -Recurse}
 $ps='powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File'
-function Pack($n){& $ps[0] $ps[1..4] "$repo\install\package.ps1" -Build $n -To "$t\$n"|Out-Host}
+function Pack($n){& $ps[0] $ps[1..4] "$repo\install\package.ps1" -Build $n -To "$t\$n" $args|Out-Host}
 function Update($n){& $ps[0] $ps[1..4] "$to\update.ps1" -Now -Source "$t\$n"|Out-Host}
 function Check($what,$ok){if($ok){"ok    $what"}else{if(Test-Path $log){Get-Content $log|Out-Host};Get-Process luma* -ErrorAction SilentlyContinue|Out-Host;throw "FAILED $what"}}
 function Build{(Get-Content "$to\version.json" -Raw|ConvertFrom-Json).build}
@@ -35,12 +35,15 @@ Check 'build 2 is installed' ((Build) -eq 2)
 Check 'Luma was restarted' ((Runs) -and !@(Get-Process luma-shell|Where-Object{$_.Id -in $before}).Count)
 Check 'the taskbar stayed hidden' (Hidden)
 
-# Build 3 has a shell that ends at once.
-Expand-Archive "$t\3\Luma.zip" "$t\bad"
-Copy-Item "$env:SystemRoot\System32\whoami.exe" "$t\bad\local\shell\luma-shell.exe" -Force
-Remove-Item "$t\3\Luma.zip";Compress-Archive "$t\bad\*" "$t\3\Luma.zip"
-$v=Get-Content "$t\3\version.json" -Raw|ConvertFrom-Json
-$v.sha256=(Get-FileHash "$t\3\Luma.zip").Hash;$v|ConvertTo-Json|Set-Content "$t\3\version.json"
+# Gives a build a shell that ends at once.
+function Break-Build($n){
+ Expand-Archive "$t\$n\Luma.zip" "$t\bad$n"
+ Copy-Item "$env:SystemRoot\System32\whoami.exe" "$t\bad$n\local\shell\luma-shell.exe" -Force
+ Remove-Item "$t\$n\Luma.zip";Compress-Archive "$t\bad$n\*" "$t\$n\Luma.zip"
+ $v=Get-Content "$t\$n\version.json" -Raw|ConvertFrom-Json
+ $v.sha256=(Get-FileHash "$t\$n\Luma.zip").Hash;$v|ConvertTo-Json|Set-Content "$t\$n\version.json"
+}
+Break-Build 3
 Update 3
 Check 'a version that does not run is taken back' ((Build) -eq 2 -and (Runs))
 Check 'and is not tried again' ((Get-Content "$env:LOCALAPPDATA\Luma\update\skip.txt") -eq '3')
@@ -53,6 +56,40 @@ for($i=0;$i -lt 60 -and (Get-ScheduledTask 'Luma update').State -eq 'Running';$i
 $r=(Get-ScheduledTaskInfo 'Luma update').LastTaskResult
 "The task ended with $r";Get-Content $log|Select-Object -Skip $lines|Out-Host
 
+# Luma-Setup.exe over the copy in the person's own folder.
+$mine=$to;$to="$env:ProgramFiles\Luma";$entry='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Luma_is1'
+function At{@(Get-Process luma-shell -ErrorAction SilentlyContinue|Where-Object{$_.Path -ne "$to\shell\luma-shell.exe"}).Count -eq 0 -and (Runs)}
+function Shown{(Get-ItemProperty $entry).DisplayVersion}
+function Setup($file,$log){$p=Start-Process $file "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$t\$log`"" -Wait -PassThru;Get-Content "$t\$log"|Select-Object -Last 40|Out-Host;$p.ExitCode}
+Pack 4 -Setup;Pack 5;Pack 6;Break-Build 6
+Check 'the setup ends well' ((Setup "$t\4\Luma-Setup.exe" setup.txt) -eq 0)
+Check 'build 4 is in Program Files' ((Build) -eq 4)
+Check 'Luma runs from there' (At)
+Check 'the copy from before is gone' (!(Test-Path $mine))
+Check 'it is under Installed apps' ((Shown) -eq '4')
+Check 'it is in the Start menu' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Luma.lnk")
+Check 'the updater may write there' ((Get-ScheduledTask 'Luma update').Principal.RunLevel -eq 'Highest')
+Check 'Luma itself has no administrator rights' ((Get-ScheduledTask 'Luma').Principal.RunLevel -eq 'Limited')
+
+# The key helper lies in the same folder and keeps running through updates.
+& $ps[0] $ps[1..4] "$repo\install\keys.ps1"|Out-Host
+Check 'the key helper is installed' (Test-Path "$to\luma-keys.exe")
+Update 5
+Check 'build 5 is installed over it' ((Build) -eq 5 -and (At) -and (Shown) -eq '5')
+Update 6
+Check 'a version that does not run is taken back there too' ((Build) -eq 5 -and (At) -and (Shown) -eq '5')
+Check 'nothing is left of the updates' (!(Test-Path "$to.new") -and !(Test-Path "$to.old"))
+Check 'the key helper is still there' (Test-Path "$to\luma-keys.exe")
+
+Check 'the uninstaller ends well' ((Setup "$to\uninstall\unins000.exe" remove.txt) -eq 0)
+for($i=0;$i -lt 20 -and (Test-Path $to);$i++){Start-Sleep 1} # The uninstaller deletes itself last.
+Get-ChildItem $to -Recurse -ErrorAction SilentlyContinue|Out-Host
+Check 'Luma is removed' (!(Runs) -and !(Test-Path $to) -and !(Hidden) -and !(Test-Path $entry))
+Check 'and so are its tasks' (!(Get-ScheduledTask 'Luma*' -ErrorAction SilentlyContinue))
+
+# Without the setup, for one person, and away again.
+& $ps[0] $ps[1..4] "$t\first\install\install.ps1"|Out-Host
+$to=$mine
+Check 'the script alone installs without Program Files' ((Build) -eq 1 -and (At))
 & $ps[0] $ps[1..4] "$to\install.ps1" -Remove|Out-Host
-Check 'Luma is removed' (!(Runs) -and !(Test-Path $to) -and !(Hidden))
-Check 'and so is the update task' (!(Get-ScheduledTask 'Luma update' -ErrorAction SilentlyContinue))
+Check 'and removes it' (!(Runs) -and !(Test-Path $to) -and !(Get-ScheduledTask 'Luma*' -ErrorAction SilentlyContinue))
