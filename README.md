@@ -12,7 +12,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 
 | | |
 |---|---|
-| **Top bar** | Workspaces, what is playing, processor and memory, sound, network, clock. Other monitors get Start, search, the tray and the clock |
+| **Top bar** | Workspaces, what is playing, processor and memory, sound, network, clock. An ultrawide adds the open windows, music buttons and your next appointment. Other monitors get Start, search, the tray and the clock |
 | **Taskbar** | Simple line icons. Drag to reorder, right-click to pin or remove. Slides away while a window is open |
 | **Start and search** | On the Windows key and Alt+Space: apps, recent files, power buttons |
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |

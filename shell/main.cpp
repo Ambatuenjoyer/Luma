@@ -563,12 +563,16 @@ class Shell {
   }
   void refresh_apps() {
     apps.refresh(model.apps);
+    for (auto& b : bars) if (b->primary && !b->covered) InvalidateRect(b->wnd, nullptr, FALSE); // A wide bar lists them.
     if (dock) { dock->place(); dock->settle(); }
   }
   bool clock() {
     wchar_t t[80]{}, d[80]{};
     GetTimeFormatEx(nullptr, TIME_NOSECONDS, nullptr, nullptr, t, 80);
     GetDateFormatEx(nullptr, 0, nullptr, L"ddd d MMM", d, 80, nullptr);
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    model.minute = now.wHour * 60 + now.wMinute;
     bool changed = model.time != t || model.date != d;
     if (model.date != d) day();
     model.time = t; model.date = d;
@@ -656,12 +660,13 @@ class Shell {
   }
 
   // Opens under the button that was pressed. A second press closes it; another button switches over.
-  void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0) {
+  void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0, Act from = Act::None) {
     bool same = model.root == (page == Page::Lights ? Page::Overview : page) && (page != Page::Plugin || model.plugin == plugin);
     if (flyout) { close_flyout(); if (same) return; }
     else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
     search->close();
     auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : Act::Quick;
+    if (from != Act::None) button = from;
     float k = GetDpiForWindow(b.wnd) / 96.f;
     RECT r;
     GetWindowRect(b.wnd, &r);
@@ -820,6 +825,7 @@ class Shell {
       model.events.push_back(Agenda::parse(model.day, s));
       if (agenda) agenda->save(model);
       if (flyout) size_flyout();
+      redraw();
     } else if (model.page == Page::Device && Painter::has_device(model)) {
       auto& l = model.lights[model.device];
       if (l.name != s) { l.name = s; light(model.device, L"name", Lights::text(s)); }
@@ -868,6 +874,13 @@ class Shell {
       case Act::Launcher: search->toggle(true, bar && !bar->primary ? bar : nullptr); break;
       case Act::Desktop: Desktops::go(model, h.arg); break;
       case Act::Clock: drop(Page::Calendar); break;
+      case Act::NextEvent: {
+        if (!bar || !ok(model.events)) break;
+        int d = model.events[h.arg].day;
+        toggle_flyout(*bar, Page::Calendar, 0, Act::NextEvent);
+        if (flyout) { pick_day(d); size_flyout(); redraw(); }
+        break;
+      }
       case Act::Notifications: drop(Page::Notes); break;
       case Act::Downloads: drop(Page::Downloads); break;
       case Act::Tray: drop(Page::Tray); break;
@@ -1907,6 +1920,11 @@ void preview(std::wstring const& dir, Theme const& t) {
   save(L"bar-lights-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
   m.track = L"Sample song"; m.artist = L"Sample artist"; m.playing = true;
   save(L"bar-media-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+  m.today = 20261227; m.minute = 19 * 60 + 42;
+  for (int i = 0; i < 7; i++) m.weekday[i] = std::wstring(L"MoTuWeThFrSaSu").substr(i * 2, 2);
+  m.events = {{20261227, 19 * 60 + 30, L"Over already"}, {20261228, 9 * 60 + 5, L"Sample appointment"}, {20261228, -1, L"All day"}};
+  for (float w : {5120.f, 3440.f, 2293.f}) save((L"bar-wide-" + std::to_wstring(int(w))).c_str(), w, BarHeight, 1, [&](Painter p) { p.bar(m, w, true); });
+  m.events.clear();
   save(L"bar-media-1024", 1024, BarHeight, 1, [&](Painter p) { p.bar(m, 1024, true); });
   panel(L"flyout-overview-lights");
   m.page = Page::Lights; panel(L"flyout-lights-sample");

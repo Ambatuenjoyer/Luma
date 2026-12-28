@@ -13,7 +13,7 @@ enum class Act {
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
-  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
@@ -84,6 +84,7 @@ struct Model {
   int access = 0, unseen = 0;  // access: 0 not asked, 1 allowed, 2 refused
   std::vector<Download> downloads;
   bool downloading = false, downloaded = false;
+  int minute = 0; // Of the day, for the next appointment.
   int year = 2026, month = 1, day = 0, today = 0, first = 0; // first: weekday the week starts with, 0 = Monday
   std::wstring month_name, day_name, long_date, weekday[7];
   std::vector<Event> events;
@@ -116,9 +117,8 @@ struct View {
 };
 
 constexpr float BarHeight = 36, FlyoutWidth = 348, DockHeight = 58, DockGap = 8;
-// On ultrawide screens the bar spans the monitor but its content stays in a
-// centred column, so the clock is not 2500 px from the middle of the desk.
-constexpr float MaxContent = 2560;
+// From this width the main bar also shows the open windows, music buttons and the next appointment.
+constexpr float WideBar = 2200;
 constexpr struct { wchar_t const *id, *glyph; } LightIcons[] = {{L"bulb", icon::Bulb}, {L"ceiling", icon::Light}, {L"desk", icon::Desk},
   {L"bars", icon::Bars}, {L"strip", icon::Strip}, {L"monitor", icon::Monitor}};
 constexpr int KelvinLow = 2000, KelvinHigh = 9000, LightRows = 5, SceneRows = 8, EditRows = 5, NoteRows = 6, DownloadRows = 7, PluginRows = 9, EventRows = 3, StartRows = 10, FxRows = 7, SettingRows = 7;
@@ -212,7 +212,8 @@ class Painter {
   void glass() { if (c.theme.drawn_glass) c.clear(.97f, mix(c.theme.surface, c.theme.text, .16f)); else if (c.theme.opacity < 1) c.clear(.28f); else c.clear_transparent(); }
   void bar(Model const& m, float width, bool primary) {
     glass();
-    float span = (std::min)(width, MaxContent), x = (width - span) / 2 + 8, right = (width + span) / 2 - 8;
+    float x = 8, right = width - 8;
+    bool wide_bar = primary && width >= WideBar;
 
     // The switcher is on the main monitor only: Windows switches all monitors at once.
     int n = std::clamp(m.desktops, 1, 10);
@@ -252,15 +253,23 @@ class Painter {
       }
       x += k * 34 + 16;
     }
-    // What is playing. A click plays or pauses.
+    // What is playing. A click plays or pauses; a wide bar has room for back and next.
     auto song = m.artist.empty() ? m.track : m.track + L" \u00B7 " + m.artist;
-    float p = (std::min)({c.measure(song, false, -1) + 48, 300.f, middle - 20 - x});
-    if (primary && !m.track.empty() && p > 90) {
+    float skip = wide_bar ? 32.f : 0, p = (std::min)({c.measure(song, false, -1) + 48 + 2 * skip, wide_bar ? 460.f : 300.f, middle - 20 - x});
+    if (primary && !m.track.empty() && p > 90 + 2 * skip) {
       pill(x, x + p);
-      control({x, Top, x + p, Bottom}, Act::MediaPlay, 0, 0, 14);
-      c.glyph(m.playing ? icon::Pause : icon::Play, {x + 6, Top, x + 32, Bottom}, c.theme.accent, 1, 12);
-      c.text(song, {x + 36, Top, x + p - 12, Bottom}, Align::Left, .8f, false, -1);
+      if (wide_bar) {
+        control({x + 2, Top, x + 32, Bottom}, Act::MediaBack, 0, 0, 14);
+        c.glyph(icon::Previous, {x + 2, Top, x + 32, Bottom}, c.theme.text, .8f, 12);
+        control({x + p - 32, Top, x + p - 2, Bottom}, Act::MediaSkip, 0, 0, 14);
+        c.glyph(icon::Skip, {x + p - 32, Top, x + p - 2, Bottom}, c.theme.text, .8f, 12);
+      }
+      control({x + skip, Top, x + p - skip, Bottom}, Act::MediaPlay, 0, 0, 14);
+      c.glyph(m.playing ? icon::Pause : icon::Play, {x + skip + 6, Top, x + skip + 32, Bottom}, c.theme.accent, 1, 12);
+      c.text(song, {x + skip + 36, Top, x + p - skip - 8, Bottom}, Align::Left, .8f, false, -1);
+      x += p + 8;
     }
+    if (wide_bar) open_apps(m, x + 12, middle - 8);
 
     x = right;
     pill(x - all, x);
@@ -309,6 +318,63 @@ class Painter {
     x -= 12;
     meter(L"MEM", m.memory, x);
     meter(L"CPU", m.cpu, x);
+    if (wide_bar) next_event(m, middle + w + 16, x - 12);
+  }
+  // The programs with a window, beside the workspaces. Without room for every name only the active one keeps its own.
+  void open_apps(Model const& m, float left, float right) {
+    std::vector<int> open;
+    for (int i = 0; i < int(m.apps.size()); i++) if (!m.apps[i].windows.empty()) open.push_back(i);
+    bool names = true;
+    auto cell = [&](App const& a) { return names || a.active ? 44 + (std::min)(c.measure(a.name, a.active, -1) + 1, 150.f) : 36.f; };
+    auto total = [&] { float t = 8; for (int i : open) t += cell(m.apps[i]); return t; };
+    if (total() > right - left) names = false;
+    while (!open.empty() && total() > right - left) open.pop_back();
+    if (open.empty()) return;
+    float x = right - total();
+    pill(x, right);
+    x += 4;
+    for (int i : open) {
+      auto& a = m.apps[i];
+      float w = cell(a);
+      control({x, Top + 3, x + w, Bottom - 3}, Act::App, i, a.active ? .14f : 0, 11);
+      mark(a.icon, a.glyph, a.name, {x + 4, Top, x + 32, Bottom}, 16, a.active ? 1 : .8f);
+      if (names || a.active) c.text(a.name, {x + 35, Top, x + w - 6, Bottom}, Align::Left, a.active ? 1 : .7f, a.active, -1);
+      x += w;
+    }
+  }
+  // The first entry that has not begun, up to a week ahead. -1 when there is none.
+  static int days_until(int from, int to) {
+    using namespace std::chrono;
+    auto at = [](int d) { return sys_days(year(d / 10000) / month(unsigned(d / 100 % 100)) / day(unsigned(d % 100))); };
+    return int((at(to) - at(from)).count());
+  }
+  static int next_of(Model const& m) {
+    int best = -1;
+    for (int i = 0; i < int(m.events.size()); i++) {
+      auto& e = m.events[i];
+      if (e.day < m.today || (e.day == m.today && e.minute >= 0 && e.minute < m.minute) || days_until(m.today, e.day) > 7) continue;
+      // An entry with a time goes before one for the whole day.
+      auto rank = [](Event const& v) { return std::pair(v.day, v.minute < 0 ? 24 * 60 : v.minute); };
+      if (best < 0 || rank(e) < rank(m.events[best])) best = i;
+    }
+    return best;
+  }
+  void next_event(Model const& m, float left, float right) {
+    int i = next_of(m);
+    if (i < 0) return;
+    auto& e = m.events[i];
+    int ahead = days_until(m.today, e.day);
+    wchar_t t[8]{};
+    if (e.minute >= 0) swprintf_s(t, L"%02d:%02d", e.minute / 60, e.minute % 60);
+    std::wstring when = ahead == 0 ? L"Today" : ahead == 1 ? L"Tomorrow" : ahead == 7 ? L"In a week" : m.weekday[(std::chrono::weekday(std::chrono::sys_days(std::chrono::year(e.day / 10000) / std::chrono::month(unsigned(e.day / 100 % 100)) / std::chrono::day(unsigned(e.day % 100)))).iso_encoding()) - 1];
+    if (t[0]) when = ahead ? when + L" " + t : t;
+    float ww = c.measure(when, true, -1), w = (std::min)({ww + c.measure(e.text, false, -1) + 58, 380.f, right - left});
+    if (w < ww + 90) return;
+    pill(left, left + w);
+    control({left, Top, left + w, Bottom}, Act::NextEvent, i, 0, 14);
+    c.glyph(icon::Calendar, {left + 6, Top, left + 32, Bottom}, c.theme.accent, 1, 13);
+    c.text(when, {left + 36, Top, left + 37 + ww, Bottom}, Align::Left, 1, true, -1);
+    c.text(e.text, {left + 45 + ww, Top, left + w - 10, Bottom}, Align::Left, .8f, false, -1);
   }
   // The movable things: the tray button, plugins and the programs' tray icons.
   struct Slot { Act act; int arg; };
