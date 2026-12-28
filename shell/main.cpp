@@ -685,8 +685,11 @@ class Shell {
   }
 
   int games_ticks = 0;
+  std::string games_text;
+  Plugin known_games; // What the menu showed before the plugins were loaded again.
   std::wstring nexus; // Where Nexus is. It may be installed or removed while Luma runs.
   void load_plugins() {
+    if (auto g = games()) known_games = *g;
     nexus = Games::program();
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -695,6 +698,19 @@ class Shell {
     if (!smoke) from.push_back(folder + L"\\plugins");
     model.plugins = plugins.load(from, !smoke && slurp(folder + L"\\games.txt").starts_with("steam"));
     for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
+    auto g = games();
+    if (!g) return;
+    // The games shown last stay until Nexus answers, also over a restart of Luma.
+    if (known_games.items.empty() && !smoke) try {
+      if (auto text = slurp(folder + L"\\games.json"); !text.empty()) {
+        Games::Reply r;
+        Games::read(r, text);
+        known_games.items = std::move(r.items);
+        known_games.note = L"Nexus is closed";
+      }
+    } catch (...) {}
+    g->items = known_games.items; g->note = known_games.note; g->now = known_games.now;
+    g->online = known_games.online; g->busy = known_games.busy; g->missed = known_games.missed;
   }
   // Nexus came or went: loads again and returns where the plugin is now. The games and Steam share one place.
   int fresh_plugins(int plugin = 0) {
@@ -713,6 +729,18 @@ class Shell {
     if (!games() || (looking && games_asked)) return;
     games_asked |= looking;
     Games::send(hub, op, key);
+  }
+  // With Nexus closed, Nexus is started first.
+  void start_game(PluginItem const& t) {
+    auto g = games();
+    if (!g) return;
+    if (g->online) ask_games(L"launch", t.args); else wake_nexus(t.args);
+  }
+  void wake_nexus(std::wstring const& key) {
+    auto g = games();
+    if (!g) return;
+    Games::wake(hub, g->app, key);
+    notice(L"Starting Nexus", L"Your game opens after it");
   }
   // Between the games from Nexus and Steam's own menu. The choice is one word in games.txt.
   void switch_games(Bar* bar) {
@@ -961,7 +989,7 @@ class Shell {
       case Act::Plugin: if (ok(model.plugins)) drop(Page::Plugin, h.arg); break;
       case Act::PluginItem: if (Painter::has_plugin(model) && ok(model.plugins[model.plugin].items)) {
         auto t = model.plugins[model.plugin].items[h.arg];
-        if (Painter::is_games(model)) { AllowSetForegroundWindow(ASFW_ANY); close_flyout(); ask_games(L"launch", t.args); } // Lets the game come to the front.
+        if (Painter::is_games(model)) { AllowSetForegroundWindow(ASFW_ANY); close_flyout(); start_game(t); } // Lets the game come to the front.
         else if (model.plugins[model.plugin].source == L"steam" && t.open.empty()) switch_games(bar);
         else run(t.open, t.args);
       } break;
@@ -1363,18 +1391,30 @@ class Shell {
       }
       case WM_GAMES: {
         std::unique_ptr<Games::Reply> r(reinterpret_cast<Games::Reply*>(lp));
-        trace("games %ls online %d refused %d total %d", r->op.c_str(), r->online, r->refused, r->total);
+        trace("games %ls online %d refused %d total %d error %lu", r->op.c_str(), r->online, r->refused, r->total, r->error);
         if (r->op == L"list" || r->op == L"now") s.games_asked = false;
         auto g = s.games();
         if (!g) return 0;
         if (r->op == L"open") { if (!r->online) ShellExecuteW(nullptr, L"open", g->app.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
+        if (r->op == L"launch" && r->error == ERROR_FILE_NOT_FOUND && !r->key.empty()) { s.wake_nexus(r->key); return 0; } // It was just closed.
         if (r->op == L"launch") { if (!r->online || r->refused) s.notice(L"The game did not start", r->online ? L"Open Nexus and try again" : L"Nexus is not running"); return 0; }
-        if (r->refused) return 0; // Busy, or still starting: what is shown stays.
-        bool fresh = r->now.name != g->now.name;
-        if (r->op == L"now" && r->online && !g->online) s.ask_games(L"list"); // Nexus was just started.
-        if (r->op == L"list" || !r->online) { g->items = std::move(r->items); g->note = r->online ? std::to_wstring(r->total) + (r->total == 1 ? L" game" : L" games") : L""; }
-        else if (!fresh) r->now.cover = g->now.cover; // Only the list brings pictures.
-        g->online = r->online; g->now = std::move(r->now); g->busy = !g->now.name.empty();
+        if (r->refused) { g->missed = 0; return 0; } // Busy, or still starting: what is shown stays.
+        if (!r->online) {
+          // One missed answer says little. Only after the third in a row does Nexus count as closed, and the games stay.
+          if (++g->missed < 3 && g->online) return 0;
+          g->online = g->busy = false; g->now = {};
+          g->note = g->items.empty() ? L"" : L"Nexus is closed";
+        } else {
+          g->missed = 0;
+          bool fresh = r->now.name != g->now.name;
+          if (r->op == L"now" && !g->online) s.ask_games(L"list"); // Nexus was just started.
+          if (r->op == L"list") {
+            if (!s.smoke && !r->items.empty() && r->text != s.games_text) store(s.folder + L"\\games.json", s.games_text = r->text);
+            g->items = std::move(r->items); g->note = std::to_wstring(r->total) + (r->total == 1 ? L" game" : L" games");
+          } else if (!fresh) r->now.cover = g->now.cover; // Only the list brings pictures.
+          g->online = true; g->now = std::move(r->now); g->busy = !g->now.name.empty();
+        }
+        trace("games shown %d online %d", int(g->items.size()), g->online);
         if (s.flyout && Painter::is_games(s.model) && s.model.page == Page::Plugin) s.size_flyout();
         s.redraw();
         return 0;
@@ -1414,8 +1454,8 @@ class Shell {
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
           if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
-          // While its menu is open: every ten seconds, at once while Nexus still looks for games.
-          if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
+          // While its menu is open: every ten seconds, and every two while Nexus is away or still looks for games.
+          if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || !g->online || g->missed || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
           bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
