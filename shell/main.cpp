@@ -247,6 +247,7 @@ class Glides {
 };
 
 class Shell;
+struct Bar;
 // One floating dock on the primary monitor. Takes no space: it leaves while a window is open there and
 // comes back when the pointer touches the bottom edge of the screen.
 struct Dock {
@@ -285,14 +286,14 @@ struct Search {
   int request = 0;
   explicit Search(Shell& s) : shell(s) {}
   ~Search() { close(); }
-  void toggle(bool start = false);
+  void toggle(bool start = false, Bar* side = nullptr); // side: Start opens under this monitor's bar instead of above the dock.
   void close();
   void home();
   void session(Act);
   void menu(Found const&, POINT);
   void save_pins();
   ULONGLONG closed = 0;
-  bool was_start = false;
+  bool was_start = false, docked = false; // docked: Start stands above the dock.
   void changed();
   void size();
   void paint();
@@ -530,7 +531,7 @@ class Shell {
     bool resize = all.size() != model.tray.size();
     if (resize) for (auto& t : all) trace("tray %ls", t.key.c_str());
     model.tray = std::move(all);
-    for (auto& b : bars) if (b->primary) InvalidateRect(b->wnd, nullptr, FALSE);
+    for (auto& b : bars) InvalidateRect(b->wnd, nullptr, FALSE);
     if (!flyout || model.page != Page::Tray) return;
     if (resize) size_flyout();
     InvalidateRect(flyout, nullptr, FALSE);
@@ -562,7 +563,7 @@ class Shell {
     auto before = shelf;
     auto order = model.tray_order;
     RECT r{};
-    for (auto& b : bars) if (b->primary && GetWindowRect(b->wnd, &r) && PtInRect(&r, p)) {
+    for (auto& b : bars) if (GetWindowRect(b->wnd, &r) && PtInRect(&r, p)) {
       float x = (p.x - r.left) * 96.f / GetDpiForWindow(b->wnd);
       std::wstring next; // The icon to the right of the pointer.
       for (auto& h : b->view.hits) if (h.act == Act::Tray || h.act == Act::Plugin || h.act == Act::TrayItem)
@@ -910,7 +911,7 @@ class Shell {
     auto drop = [&](Page p, int plugin = 0) { for (auto& b : bars) if (bar ? b.get() == bar : b->primary) { toggle_flyout(*b, p, plugin); break; } };
     switch (h.act) {
       case Act::App: if (h.arg < int(model.apps.size())) Apps::click(model.apps[h.arg]); break;
-      case Act::Launcher: search->toggle(true); break;
+      case Act::Launcher: search->toggle(true, bar && !bar->primary ? bar : nullptr); break;
       case Act::Desktop: Desktops::go(model, h.arg); break;
       case Act::Clock: drop(Page::Calendar); break;
       case Act::Notifications: drop(Page::Notes); break;
@@ -1401,15 +1402,16 @@ void Shell::peek(bool on) {
   }
   if (dock && dock->peek != on) { dock->peek = on; if (dock->covered) dock->place(); }
 }
-void Search::toggle(bool start) {
+void Search::toggle(bool start, Bar* side) {
   if (wnd) { bool same = query.start == start; close(); if (same) return; }
   else if (start && was_start && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
   double began = now_ms();
   shell.close_flyout("search");
   POINT p{};
-  if (!shell.smoke && !(start && shell.dock)) GetCursorPos(&p);
+  docked = start && shell.dock && !side;
+  if (!shell.smoke && !docked) GetCursorPos(&p);
   MONITORINFO i{sizeof i};
-  GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &i);
+  GetMonitorInfoW(side ? side->monitor : MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &i);
   shell.glides.clear();
   view = {}; query = {}; query.start = start; asked = false;
   wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, SearchClass, start ? L"Luma start" : L"Luma search", WS_POPUP,
@@ -1421,10 +1423,10 @@ void Search::toggle(bool start) {
   GetWindowRect(wnd, &r);
   int left = (i.rcMonitor.left + i.rcMonitor.right - w) / 2;
   if (start && !shell.smoke) { // Above the dock, or under the bar's button where there is no dock.
-    if (shell.dock) r.top = i.rcMonitor.bottom - MulDiv(int(DockHeight + 2 * DockGap), dpi, 96) - h;
+    if (docked) r.top = i.rcMonitor.bottom - MulDiv(int(DockHeight + 2 * DockGap), dpi, 96) - h;
     else {
       r.top = i.rcMonitor.top + MulDiv(int(BarHeight + 8), dpi, 96);
-      for (auto& b : shell.bars) if (b->primary) for (auto& hit : b->view.hits) if (hit.act == Act::Launcher) left = i.rcMonitor.left + MulDiv(int(hit.rect.left), dpi, 96);
+      for (auto& b : shell.bars) if (side ? b.get() == side : b->primary) for (auto& hit : b->view.hits) if (hit.act == Act::Launcher) left = i.rcMonitor.left + MulDiv(int(hit.rect.left), dpi, 96);
     }
   }
   SetWindowPos(wnd, nullptr, left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1433,12 +1435,12 @@ void Search::toggle(bool start) {
   if (start && !shell.smoke) { home(); auto left = StartRows; for (auto* l : {&query.pins, &query.all}) for (auto& f : *l) if (left-- > 0) finder.dress_ready(f); }
   paint();
   trace("start drawn after %.0f ms", now_ms() - began);
-  shell.glides.start(wnd, start && shell.dock ? 30 : -22, 0, shell.theme.motion + 60, false, true);
+  shell.glides.start(wnd, docked ? 30 : -22, 0, shell.theme.motion + 60, false, true);
   ShowWindow(wnd, shell.smoke ? SW_SHOWNOACTIVATE : SW_SHOW);
   bool front = shell.smoke || SetForegroundWindow(wnd);
   trace("search opened, start %d foreground %d", start, front);
-  if (start) shell.peek(true);
-  if (start && shell.dock) shell.dock->show();
+  if (start && !side) shell.peek(true); // From another monitor a fullscreen program stays in front.
+  if (docked) shell.dock->show();
   if (!shell.smoke) SetTimer(wnd, TimerFresh, 600, nullptr);
   if (start) SetTimer(wnd, TimerIcons, shell.smoke ? 1 : shell.theme.motion + 100, nullptr); // Missing icons follow once it stands still.
   else finder.load(); // After the window is up, so opening feels instant. Typed keys wait in the queue meanwhile.
@@ -1449,7 +1451,7 @@ void Search::close() {
   finder.cancel();
   closed = GetTickCount64(); was_start = query.start;
   auto w = std::exchange(wnd, nullptr);
-  shell.leave(w, std::move(surface), was_start && shell.dock ? 22 : -16);
+  shell.leave(w, std::move(surface), docked ? 22 : -16);
   if (was_start) shell.peek(false);
   if (shell.dock) SetTimer(shell.hub, TimerDock, 300, nullptr);
 }

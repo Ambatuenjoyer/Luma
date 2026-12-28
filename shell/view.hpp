@@ -219,54 +219,55 @@ class Painter {
     glass();
     float span = (std::min)(width, MaxContent), x = (width - span) / 2 + 8, right = (width + span) / 2 - 8;
 
+    // The switcher is on the main monitor only: Windows switches all monitors at once.
     int n = std::clamp(m.desktops, 1, 10);
-    // Numbered chips. The active one is a wide light pill that glides to the next; + adds a workspace.
-    float w = n * 25.f + 15 + 24, d = (width - w) / 2, middle = d - 4;
-    pill(d - 4, d + w + 4);
-    float at = v.mark < 0 ? float(m.current) : std::clamp(v.mark, 0.f, float(n - 1));
-    c.fill({d + at * 25, Top + 4, d + at * 25 + 37, Bottom - 4}, 10, c.theme.accent);
-    for (int i = 0; i < n; i++) {
-      float now = (std::max)(0.f, 1 - std::abs(i - at)), cell = 22 + 15 * now;
-      control({d, Top + 4, d + cell, Bottom - 4}, Act::Desktop, i, .1f * (1 - now), 10);
-      c.draw(std::to_wstring(i + 1), {d, Top, d + cell, Bottom}, Align::Center, mix(c.theme.text, c.theme.surface, now), .7f + .3f * now, c.theme.size - 2, true, false);
-      d += cell + 3;
-    }
-    control({d, Top + 4, d + 22, Bottom - 4}, Act::DesktopAdd, 0, 0, 10);
-    c.glyph(icon::Add, {d, Top, d + 22, Bottom}, c.theme.text, .6f, 9);
+    float cw = c.measure(m.time, true), dw = c.measure(m.date), all = cw + dw + 36;
+    float w = n * 25.f + 15 + 24, d = (width - w) / 2, middle = primary ? d - 4 : right - all; // Where the left part has to end.
     if (primary) {
-      pill(x, x + 76);
-      control({x, Top, x + 38, Bottom}, Act::Launcher, 0, 0, 14);
-      c.glyph(icon::Apps, {x, Top, x + 38, Bottom}, c.theme.accent, 1, 15);
-      control({x + 38, Top, x + 76, Bottom}, Act::Search, 0, 0, 14);
-      c.glyph(icon::Search, {x + 38, Top, x + 76, Bottom}, c.theme.text, .9f, 13);
-      x += 84;
-      // The tray first, then plugins: one icon each, with its own dropdown.
-      {
-        auto slots = shelf(m);
-        while (slots.size() > 1 && x + slots.size() * 34.f + 16 > middle) slots.pop_back();
-        int k = int(slots.size());
-        pill(x, x + k * 34 + 8);
-        for (int i = 0; i < k; i++) {
-          Rect r{x + 4 + i * 34, Top, x + 38 + i * 34, Bottom};
-          control(r, slots[i].act, slots[i].arg, 0, 14);
-          if (slots[i].act == Act::Tray) c.glyph(icon::Chevron, r, c.theme.accent, 1, 12); else slot(m, slots[i], r, 16);
-          if (slots[i].act == Act::Plugin && m.plugins[slots[i].arg].busy) c.dot(r.right - 8, Top + 7, 2.5f, c.theme.inactive);
-        }
-        x += k * 34 + 16;
+      // Numbered chips. The active one is a wide light pill that glides to the next; + adds a workspace.
+      pill(d - 4, d + w + 4);
+      float at = v.mark < 0 ? float(m.current) : std::clamp(v.mark, 0.f, float(n - 1));
+      c.fill({d + at * 25, Top + 4, d + at * 25 + 37, Bottom - 4}, 10, c.theme.accent);
+      for (int i = 0; i < n; i++) {
+        float now = (std::max)(0.f, 1 - std::abs(i - at)), cell = 22 + 15 * now;
+        control({d, Top + 4, d + cell, Bottom - 4}, Act::Desktop, i, .1f * (1 - now), 10);
+        c.draw(std::to_wstring(i + 1), {d, Top, d + cell, Bottom}, Align::Center, mix(c.theme.text, c.theme.surface, now), .7f + .3f * now, c.theme.size - 2, true, false);
+        d += cell + 3;
       }
-      // What is playing. A click plays or pauses.
-      auto song = m.artist.empty() ? m.track : m.track + L" \u00B7 " + m.artist;
-      float p = (std::min)({c.measure(song, false, -1) + 48, 300.f, middle - 20 - x});
-      if (!m.track.empty() && p > 90) {
-        pill(x, x + p);
-        control({x, Top, x + p, Bottom}, Act::MediaPlay, 0, 0, 14);
-        c.glyph(m.playing ? icon::Pause : icon::Play, {x + 6, Top, x + 32, Bottom}, c.theme.accent, 1, 12);
-        c.text(song, {x + 36, Top, x + p - 12, Bottom}, Align::Left, .8f, false, -1);
+      control({d, Top + 4, d + 22, Bottom - 4}, Act::DesktopAdd, 0, 0, 10);
+      c.glyph(icon::Add, {d, Top, d + 22, Bottom}, c.theme.text, .6f, 9);
+    }
+    pill(x, x + 76);
+    control({x, Top, x + 38, Bottom}, Act::Launcher, 0, 0, 14);
+    c.glyph(icon::Apps, {x, Top, x + 38, Bottom}, c.theme.accent, 1, 15);
+    control({x + 38, Top, x + 76, Bottom}, Act::Search, 0, 0, 14);
+    c.glyph(icon::Search, {x + 38, Top, x + 76, Bottom}, c.theme.text, .9f, 13);
+    x += 84;
+    // The tray first, then plugins: one icon each, with its own dropdown.
+    {
+      auto slots = shelf(m);
+      while (slots.size() > 1 && x + slots.size() * 34.f + 16 > middle) slots.pop_back();
+      int k = int(slots.size());
+      pill(x, x + k * 34 + 8);
+      for (int i = 0; i < k; i++) {
+        Rect r{x + 4 + i * 34, Top, x + 38 + i * 34, Bottom};
+        control(r, slots[i].act, slots[i].arg, 0, 14);
+        if (slots[i].act == Act::Tray) c.glyph(icon::Chevron, r, c.theme.accent, 1, 12); else slot(m, slots[i], r, 16);
+        if (slots[i].act == Act::Plugin && m.plugins[slots[i].arg].busy) c.dot(r.right - 8, Top + 7, 2.5f, c.theme.inactive);
       }
+      x += k * 34 + 16;
+    }
+    // What is playing. A click plays or pauses.
+    auto song = m.artist.empty() ? m.track : m.track + L" \u00B7 " + m.artist;
+    float p = (std::min)({c.measure(song, false, -1) + 48, 300.f, middle - 20 - x});
+    if (primary && !m.track.empty() && p > 90) {
+      pill(x, x + p);
+      control({x, Top, x + p, Bottom}, Act::MediaPlay, 0, 0, 14);
+      c.glyph(m.playing ? icon::Pause : icon::Play, {x + 6, Top, x + 32, Bottom}, c.theme.accent, 1, 12);
+      c.text(song, {x + 36, Top, x + p - 12, Bottom}, Align::Left, .8f, false, -1);
     }
 
     x = right;
-    float cw = c.measure(m.time, true), dw = c.measure(m.date), all = cw + dw + 36;
     pill(x - all, x);
     control({x - all, Top, x, Bottom}, Act::Clock, 0, 0, 15);
     c.text(m.date, {x - all + 14, Top, x - cw - 14, Bottom}, Align::Left, .7f);
