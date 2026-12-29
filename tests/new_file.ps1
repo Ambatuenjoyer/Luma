@@ -23,7 +23,7 @@ public static class Win {
  static IntPtr Top(){var h=FindWindowW("#32768",null);return h!=IntPtr.Zero&&IsWindowVisible(h)?h:IntPtr.Zero;}
  public static bool Open(){return Top()!=IntPtr.Zero;}
  public static IntPtr Menu(){var h=Top();return h==IntPtr.Zero?h:SendMessageW(h,0x1E1,IntPtr.Zero,IntPtr.Zero);} // MN_GETHMENU
- public static string[] New(IntPtr menu){ // what New offers, without the lines between; filled once it has been opened
+ public static string[] Offers(IntPtr menu){ // what New offers, without the lines between; filled once it has been opened
   var o=new List<string>();
   for(int i=0;i<GetMenuItemCount(menu);i++)if(Text(menu,i)=="New"){var s=GetSubMenu(menu,i);for(int k=0;k<GetMenuItemCount(s);k++){var n=Text(s,k);if(n!="")o.Add(n);}}
   return o.ToArray();
@@ -43,7 +43,7 @@ function Open-New($x,$y){ # opens New and returns what it offers
  for($i=0;$i -lt 80 -and ![Win]::Open();$i++){Start-Sleep -Milliseconds 100}
  if(![Win]::Open()){throw 'FAILED no menu'}
  Start-Sleep -Milliseconds 400;$menu=[Win]::Menu();Keys 'w'
- for($i=0;$i -lt 30;$i++){Start-Sleep -Milliseconds 100;$n=[Win]::New($menu);if($n.Count -gt 2){break}}
+ for($i=0;$i -lt 30;$i++){Start-Sleep -Milliseconds 100;$n=[Win]::Offers($menu);if($n.Count -gt 2){break}}
  Start-Sleep -Milliseconds 300;$n
 }
 $script:bad=0
