@@ -359,7 +359,7 @@ class Shell {
   std::unique_ptr<Agenda> agenda;
   std::unique_ptr<WinKey> winkey;
   Plugins plugins;
-  std::map<std::wstring, com_ptr<IWICBitmap>> note_icons;
+  std::map<std::wstring, com_ptr<IWICBitmap>> note_icons, tray_icons;
   long long seen = 0; // Newest notification the person has looked at.
   std::wstring folder;
   bool wide = false; // The pop-up is a reminder, not the volume.
@@ -521,7 +521,11 @@ class Shell {
       auto exe = t.key.substr(0, t.key.find(L'|'));
       if (!simple_icons().fonts || exe == L"explorer.exe") continue; // Windows' own are plain already and show a state.
       t.glyph = Apps::symbol(L"\\" + exe);
-      if (!t.glyph) t.glyph = !exe.empty() && exe[0] >= L'a' && exe[0] <= L'z' ? LetterIcons[exe[0] - L'a'] : AnyApp;
+      auto path = t.glyph ? L"" : tray->program(t.key);
+      if (path.empty()) continue;
+      auto i = tray_icons.find(path); // Simplified, and read once per program.
+      if (i == tray_icons.end()) i = tray_icons.emplace(path, Apps::bare(path) ? nullptr : Apps::image(wic.get(), path)).first;
+      if (i->second) t.image = i->second;
     }
     bool resize = all.size() != model.tray.size();
     if (resize) for (auto& t : all) trace("tray %ls", t.key.c_str());
@@ -697,7 +701,7 @@ class Shell {
     std::vector<std::wstring> from{home / L"plugins", home.parent_path().parent_path() / L"plugins"};
     if (!smoke) from.push_back(folder + L"\\plugins");
     model.plugins = plugins.load(from, !smoke && slurp(folder + L"\\games.txt").starts_with("steam"));
-    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
+    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name, p.name) : nullptr) p.symbol = g;
     auto g = games();
     if (!g) return;
     // The games shown last stay until Nexus answers, also over a restart of Luma.
@@ -1320,7 +1324,7 @@ class Shell {
         bool open = s.flyout && s.model.page == Page::Notes;
         for (auto& o : n->notes) {
           o.when = ago(now - o.at);
-          if (o.glyph = Apps::symbol(o.aumid + L" " + o.app); o.glyph) continue;
+          if (o.glyph = Apps::symbol(o.aumid + L" " + o.app, o.app); o.glyph) continue;
           auto i = s.note_icons.find(o.aumid);
           if (i == s.note_icons.end()) i = s.note_icons.emplace(o.aumid, Apps::image(s.wic.get(), L"shell:AppsFolder\\" + o.aumid)).first;
           o.icon = i->second;
@@ -1713,7 +1717,7 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         if (q.all.empty()) s->home();
         // A few at a time, so typing and drawing stay smooth.
         int left = 4;
-        auto dress = [&](Found& f) { if (left && !f.icon && !f.glyph && s->finder.dress(f)) { left--; if (!f.icon && !f.glyph) f.glyph = icon::Box; } };
+        auto dress = [&](Found& f) { if (left && !f.icon && !f.glyph && s->finder.dress(f)) { left--; if (!f.icon && !f.glyph) f.glyph = Apps::any(); } };
         for (auto& f : q.pins) dress(f);
         auto& all = q.list();
         for (int i = q.scroll; i < (std::min)(int(all.size()), q.scroll + StartRows); i++) dress(all[i]);
@@ -2015,7 +2019,8 @@ LRESULT CALLBACK Dock::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 }
 
 // Renders through the same Painter as the live windows, with sample data only: nothing of the PC it runs on shows.
-void preview(std::wstring const& dir, Theme const& t) {
+// `programs`, parted by |, are for tests/icons.ps1: they get a taskbar picture of their own.
+void preview(std::wstring const& dir, Theme const& t, std::wstring const& programs) {
   com_ptr<ID2D1Factory1> d2d;
   com_ptr<IDWriteFactory> write;
   check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d.put()));
@@ -2024,7 +2029,7 @@ void preview(std::wstring const& dir, Theme const& t) {
   Model m;
   m.time = L"19:42"; m.date = L"Sun 27 Dec"; m.network = L"Ethernet"; m.net = Net::Wired;
   m.desktops = 4; m.current = 1; m.audio = true; m.bluetooth = 1; m.volume = .66f; m.cpu = .12f; m.memory = .47f; m.disk = .6f;
-  auto line = [](std::wstring const& part) -> wchar_t const* { for (auto& i : AppIcons) if (part == i.part) return i.glyph; return AnyApp; };
+  auto line = [](std::wstring const& part) -> wchar_t const* { for (auto& i : AppIcons) if (part == i.part) return i.glyph; auto g = Apps::brand(part); return g ? g : AnyApp; };
   auto some = [&](std::initializer_list<std::pair<wchar_t const*, wchar_t const*>> list) {
     std::vector<Found> out;
     for (auto [name, part] : list) out.push_back({name, L"App", L"", line(part)});
@@ -2073,6 +2078,15 @@ void preview(std::wstring const& dir, Theme const& t) {
   m.desktops = 4; m.current = 1;
   save(L"bar-secondary-1440", 1440, BarHeight, 1, [&](Painter p) { p.bar(m, 1440, false); });
   save(L"dock", Painter::dock_width(m, 1800), DockHeight, 2, [&](Painter p) { p.dock(m, 1800); });
+  if (!programs.empty()) {
+    Apps apps;
+    Model own;
+    for (size_t from = 0, to; from < programs.size(); from = to + 1) {
+      to = (std::min)(programs.find(L'|', from), programs.size());
+      own.apps.push_back(apps.from_start(L"", programs.substr(from, to - from)));
+    }
+    save(L"dock-programs", Painter::dock_width(own, 1800), DockHeight, 2, [&](Painter p) { p.dock(own, 1800); });
+  }
   Query q{L"pa", some({{L"Paint", L"microsoft.paint"}, {L"Control Panel", L"systemsettings"}})};
   q.found.push_back({L"Packing list.txt", L"Documents", L"", icon::File, nullptr, true});
   save(L"search", Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); });
@@ -2185,7 +2199,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
   here.resize(here.rfind(L'\\'));
   auto custom = after(L"--theme");
   auto theme = Theme::load(custom.empty() ? here + L"\\..\\state.json" : custom);
-  if (has(L"--preview")) { preview(after(L"--preview"), theme); return 0; }
+  if (has(L"--preview")) { preview(after(L"--preview"), theme, after(L"--programs")); return 0; }
   if (auto log = after(L"--log"); !log.empty()) { trace_file = _wfsopen(log.c_str(), L"a", _SH_DENYNO); SetUnhandledExceptionFilter(crashed); }
   if (auto p = after(L"--lights"); !p.empty()) Lights::pipe = L"\\\\.\\pipe\\" + p;
   bool smoke = has(L"--smoke");

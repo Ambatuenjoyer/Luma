@@ -356,12 +356,12 @@ class Painter {
     if (s.act == Act::Plugin) { auto& g = m.plugins[s.arg]; mark(g.icon, g.symbol.empty() ? nullptr : g.symbol.c_str(), g.name, r, size); }
     else { auto& t = m.tray[s.arg]; mark(t.image, t.glyph, t.key, r, size); }
   }
-  // An app's mark: its line icon, else its flat shape, else its first letter.
-  void mark(com_ptr<IWICBitmap> const& image, wchar_t const* glyph, std::wstring const& name, Rect r, float size, float alpha = 1) {
+  // An app's mark: its line icon, else its own picture, else a box.
+  void mark(com_ptr<IWICBitmap> const& image, wchar_t const* glyph, std::wstring const& /*name*/, Rect r, float size, float alpha = 1) {
     float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
-    if (glyph) c.glyph(glyph, r, c.theme.accent, alpha, size + (glyph[0] == 1 ? 2.f : 0)); // Tabler leaves a margin around its icons.
-    else if (image) c.image(image, {x - size / 2 - 1, y - size / 2 - 1, x + size / 2 + 1, y + size / 2 + 1});
-    else c.text(name.substr(0, 1), r, Align::Center, alpha, true, size - 15);
+    if (glyph) c.glyph(glyph, r, c.theme.accent, alpha, size + (glyph[0] == 1 ? 2.f : glyph[0] == 2 ? -3.f : 0)); // Tabler leaves a margin around its icons, logos fill theirs.
+    else if (image) c.image(image, {x - size / 2 - 1, y - size / 2 - 1, x + size / 2 + 1, y + size / 2 + 1}, 0, alpha);
+    else c.glyph(icon::Box, r, c.theme.accent, alpha, size);
   }
   void meter(wchar_t const* name, float value, float& x) {
     float y = (Top + Bottom) / 2;

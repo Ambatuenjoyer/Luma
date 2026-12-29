@@ -87,6 +87,8 @@ The builds are not signed. The hash catches a damaged download, not someone with
 
 Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. With a graphics card Windows blurs it and rounds it at its own fixed radius of 8; without one Luma draws a plain sheet with the same radius. Corners follow Windows 11: the theme's `radius` (8) for everything that floats, half of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
 
+The last sentence holds when the icon fonts are missing. With them, an app gets the first of these: its line icon by path or ID (`app_icons.hpp`), its logo by name (`Apps::brand` and `brand_icons.hpp`, which `docs/brands.py` makes from Tabler Icons, Simple Icons and a few other sets), its own icon as one flat shape (`Apps::mono`), or the sign for programs without any.
+
 ## Lighting
 
 Luma never talks to lights directly. It asks Light Control over the message-mode pipe `\\.\pipe\LightControl.v1`, which only the signed-in user on this PC can open. Every reply is the whole state, or `{"error"}`:

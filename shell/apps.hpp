@@ -2,6 +2,7 @@
 #pragma once
 #include "view.hpp"
 #include "app_icons.hpp"
+#include "brand_icons.hpp"
 #include <appmodel.h>
 #include <dwmapi.h>
 #include <propkey.h>
@@ -29,14 +30,12 @@ class Apps {
   void describe(App& a, std::wstring const& parse) {
     com_ptr<IShellItemImageFactory> item;
     if (FAILED(SHCreateItemFromParsingName(parse.c_str(), nullptr, IID_PPV_ARGS(item.put())))) return;
-    if (!simple_icons().fonts) a.icon = image(wic.get(), item.get()); // Slow, and not needed when every app has a line icon.
     if (a.name.empty()) {
       PWSTR n = nullptr;
       if (SUCCEEDED(item.as<IShellItem>()->GetDisplayName(SIGDN_NORMALDISPLAY, &n))) a.name = n;
       CoTaskMemFree(n);
     }
     a.launch = parse;
-    a.glyph = sign(a);
   }
   static bool on_taskbar(HWND w) {
     LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
@@ -64,63 +63,104 @@ class Apps {
 
   static com_ptr<IWICBitmap> image(IWICImagingFactory* wic, IShellItemImageFactory* item) {
     HBITMAP bmp = nullptr;
-    com_ptr<IWICBitmap> out;
-    if (FAILED(item->GetImage({64, 64}, SIIGBF_ICONONLY, &bmp))) return out;
-    if (SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapUsePremultipliedAlpha, out.put()))) mono(out.get());
+    com_ptr<IWICBitmap> big, out;
+    if (FAILED(item->GetImage({256, 256}, SIIGBF_ICONONLY, &bmp))) return out;
+    WICRect part{};
+    com_ptr<IWICBitmapClipper> cut;
+    com_ptr<IWICBitmapScaler> scaled;
+    if (SUCCEEDED(wic->CreateBitmapFromHBITMAP(bmp, nullptr, WICBitmapUsePremultipliedAlpha, big.put())) && mono(big.get(), part) &&
+        SUCCEEDED(wic->CreateBitmapClipper(cut.put())) && SUCCEEDED(cut->Initialize(big.get(), &part)) &&
+        SUCCEEDED(wic->CreateBitmapScaler(scaled.put())) && SUCCEEDED(scaled->Initialize(cut.get(), 64, 64, WICBitmapInterpolationModeFant)))
+      wic->CreateBitmapFromSource(scaled.get(), WICBitmapCacheOnLoad, out.put());
     DeleteObject(bmp);
     return out;
   }
-  // Turns any app icon into one flat light shape, like the line icons beside it: the colour along the
-  // icon's edge is taken as its background and dropped, what stands out from it stays.
-  static void mono(IWICBitmap* b) {
-    UINT w = 0, h = 0, n = 0, stride = 0;
+  // Mean of the square around each point, three times over: close to a soft lens, and quick.
+  static void soften(std::vector<float>& v, int w, int h, int r) {
+    std::vector<float> line((std::max)(w, h));
+    auto run = [&](float* p, int n, int step) {
+      float sum = 0;
+      for (int i = 0; i < n; i++) line[i] = p[i * step];
+      for (int i = -r; i < n; i++) {
+        if (i + r < n) sum += line[i + r];
+        if (i - r - 1 >= 0) sum -= line[i - r - 1];
+        if (i >= 0) p[i * step] = sum / (2 * r + 1);
+      }
+    };
+    for (int k = 0; k < 3; k++) {
+      for (int y = 0; y < h; y++) run(&v[size_t(y) * w], w, 1);
+      for (int x = 0; x < w; x++) run(&v[x], h, w);
+    }
+  }
+  // Turns any app icon into one flat light shape, like the logos beside it: the colour along the icon's edge is
+  // taken as its background and dropped, what stands out from it stays. Fine detail goes, corners get round.
+  // `part` is the square around what is left. False when there is nothing to see.
+  static bool mono(IWICBitmap* b, WICRect& part) {
+    UINT uw = 0, uh = 0, n = 0, stride = 0;
     BYTE* p = nullptr;
-    b->GetSize(&w, &h);
-    WICRect all{0, 0, INT(w), INT(h)};
+    b->GetSize(&uw, &uh);
+    int w = int(uw), h = int(uh);
+    WICRect all{0, 0, w, h};
     com_ptr<IWICBitmapLock> lock;
-    if (FAILED(b->Lock(&all, WICBitmapLockRead | WICBitmapLockWrite, lock.put()))) return;
+    if (FAILED(b->Lock(&all, WICBitmapLockRead | WICBitmapLockWrite, lock.put()))) return false;
     lock->GetStride(&stride);
     lock->GetDataPointer(&n, &p);
-    if (stride < w * 4) return;
-    auto at = [&](UINT x, UINT y) { return p + y * stride + x * 4; };
-    auto part = [](BYTE* q, int c) { return (std::min)(1.f, q[c] / float(q[3])); }; // Undoes the premultiplied alpha.
+    if (stride < uw * 4) return false;
+    auto at = [&](int x, int y) { return p + size_t(y) * stride + size_t(x) * 4; };
+    auto tone = [](BYTE* q, int c) { return (std::min)(1.f, q[c] / float(q[3])); }; // Undoes the premultiplied alpha.
+    int l = w, r = -1, t = h, d = -1, solid = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (at(x, y)[3] > 200) { l = (std::min)(l, x); r = (std::max)(r, x); t = (std::min)(t, y); d = y; solid++; }
+    if (!solid) return false;
+    int side = (std::max)(r - l, d - t) + 1, in = (std::max)(1, side / 21);
     struct Tone { float sum[3]{}; int n = 0; };
     std::map<int, Tone> edge;
-    UINT l = w, r = 0, t = h, d = 0, solid = 0;
-    for (UINT y = 0; y < h; y++) {
+    for (int y = t; y <= d; y++) {
       int from = -1, to = -1;
-      for (UINT x = 0; x < w; x++) if (at(x, y)[3] > 200) { if (from < 0) from = int(x); to = int(x); solid++; }
+      for (int x = l; x <= r; x++) if (at(x, y)[3] > 200) { if (from < 0) from = x; to = x; }
       if (from < 0) continue;
-      l = (std::min)(l, UINT(from)); r = (std::max)(r, UINT(to)); t = (std::min)(t, y); d = y;
-      for (int x : {from + 3, to - 3}) if (x >= from && x <= to) {
-        auto q = at(UINT(x), y);
+      for (int x : {from + in, to - in}) if (x >= from && x <= to) {
+        auto q = at(x, y);
         if (q[3] < 200) continue;
-        auto& e = edge[int(part(q, 0) * 5) * 36 + int(part(q, 1) * 5) * 6 + int(part(q, 2) * 5)];
-        for (int c = 0; c < 3; c++) e.sum[c] += part(q, c);
+        auto& e = edge[int(tone(q, 0) * 5) * 36 + int(tone(q, 1) * 5) * 6 + int(tone(q, 2) * 5)];
+        for (int c = 0; c < 3; c++) e.sum[c] += tone(q, c);
         e.n++;
       }
     }
-    if (!solid || edge.empty()) return;
-    auto& ground = std::max_element(edge.begin(), edge.end(), [](auto& a, auto& b) { return a.second.n < b.second.n; })->second;
+    if (edge.empty()) return false;
+    auto& ground = std::max_element(edge.begin(), edge.end(), [](auto& a, auto& c) { return a.second.n < c.second.n; })->second;
     bool tile = solid > .6f * (r - l + 1) * (d - t + 1); // A filled square or circle with a sign on it.
-    std::vector<float> keep(w * h);
+    std::vector<float> keep(size_t(w) * h), body(size_t(w) * h);
     float kept = 0;
-    for (UINT y = 0; y < h; y++) for (UINT x = 0; x < w; x++) {
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
       auto q = at(x, y);
       if (q[3] < 8) continue;
       float gap = 0;
-      for (int c = 0; c < 3; c++) gap = (std::max)(gap, std::abs(part(q, c) - ground.sum[c] / ground.n));
+      for (int c = 0; c < 3; c++) gap = (std::max)(gap, std::abs(tone(q, c) - ground.sum[c] / ground.n));
       float k = std::clamp((gap - .2f) / .16f, 0.f, 1.f);
-      keep[y * w + x] = k;
+      body[size_t(y) * w + x] = q[3] / 255.f;
+      keep[size_t(y) * w + x] = k * q[3] / 255.f;
       if (q[3] > 200) kept += k;
     }
     kept /= solid;
-    bool sign = tile && kept > .13f && kept < .72f;
-    for (UINT y = 0; y < h; y++) for (UINT x = 0; x < w; x++) {
+    bool sign = tile && kept > .08f && kept < .72f, two = !sign && kept > .1f && kept < .9f;
+    int soft = (std::max)(1, side / 90);
+    soften(keep, w, h, soft); soften(body, w, h, soft);
+    auto crisp = [](float v) { return std::clamp((v - .38f) / .24f, 0.f, 1.f); };
+    int L = w, R = -1, T = h, D = -1;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+      size_t i = size_t(y) * w + x;
+      // On a tile only the sign stays. Its rim, which often has another shade, goes with the tile.
+      bool rim = sign && (x < l + in / 3 || x > r - in / 3 || y < t + in / 3 || y > d - in / 3);
+      float k = rim ? 0 : crisp(keep[i]), a = sign ? k : crisp(body[i]) * (two ? .45f + .55f * k : 1); // Else the outline, in two tones.
       auto q = at(x, y);
-      float k = keep[y * w + x], a = q[3] / 255.f * (sign ? q[3] > 200 ? k : 0 : kept > .1f && kept < .9f ? .45f + .55f * k : 1); // Else the outline, in two tones.
       q[0] = BYTE(0xE3 * a); q[1] = BYTE(0xDE * a); q[2] = BYTE(0xDC * a); q[3] = BYTE(255 * a);
+      if (a > .4f) { L = (std::min)(L, x); R = (std::max)(R, x); T = (std::min)(T, y); D = y; }
     }
+    if (R < 0) return false;
+    // A square with a little air around the shape, moved back inside the picture where it sticks out.
+    int s = (std::min)({(std::max)(R - L, D - T) * 9 / 8 + 1, w, h});
+    part = {std::clamp((L + R - s) / 2, 0, w - s), std::clamp((T + D - s) / 2, 0, h - s), s, s};
+    return true;
   }
  public:
   static bool same(App const& a, std::wstring const& id, std::wstring const& path) {
@@ -147,8 +187,46 @@ class Apps {
     wic->CreateBitmapFromSource(c.get(), WICBitmapCacheOnLoad, out.put());
     return out;
   }
+  // A name as brand_icons.hpp spells it. Empty when it holds letters no logo's name has.
+  static std::string key(std::wstring const& s) {
+    std::string out;
+    for (wchar_t c : lower(s)) {
+      if (c >= 128) return "";
+      if (c == L'+') out += "plus"; else if (c == L'&') out += "and"; else if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) out += char(c);
+    }
+    return out;
+  }
+  static wchar_t const* logo(std::string const& name) {
+    auto i = std::lower_bound(std::begin(BrandIcons), std::end(BrandIcons), name, [](BrandIcon const& a, std::string const& b) { return a.name < b; });
+    return i != std::end(BrandIcons) && name == i->name && simple_icons(i->glyph[0] == 2).fonts ? i->glyph : nullptr;
+  }
+  // The logo for a program's name: as it is, without what makers add to it, or its maker's.
+  static wchar_t const* brand(std::wstring const& name) {
+    if (auto g = logo(key(name))) return g;
+    std::vector<std::string> words;
+    std::wstring word;
+    for (wchar_t c : lower(name) + L" ") {
+      if (c != L' ' && c != L'-' && c != L'_' && c != L'(' && c != L')') { word += c; continue; }
+      if (auto k = key(word); !k.empty()) words.push_back(k); else if (!word.empty() && word[0] >= 128) return nullptr;
+      word.clear();
+    }
+    if (words.empty()) return nullptr;
+    static constexpr std::string_view extra[] = {"app", "launcher", "desktop", "client", "for", "windows", "x64", "x86", "win64", "bit", "portable", "beta", "nightly", "community", "edition", "browser", "player"};
+    auto short_name = words[0];
+    for (size_t i = 1; i < words.size(); i++) {
+      auto& k = words[i];
+      bool number = (k[0] >= '0' && k[0] <= '9') || (k[0] == 'v' && k.size() > 1 && k[1] >= '0' && k[1] <= '9');
+      if (!number && std::find(std::begin(extra), std::end(extra), k) == std::end(extra)) short_name += k;
+    }
+    if (auto g = logo(short_name)) return g;
+    if (words.size() == 1) for (std::string_view end : {"launcher", "client", "app", "x64", "64", "32"}) // File names: obs64.
+      if (short_name.size() > end.size() + 2 && short_name.ends_with(end)) if (auto g = logo(short_name.substr(0, short_name.size() - end.size()))) return g;
+    static constexpr std::string_view makers[] = {"git", "python", "nodejs", "ubisoft", "corsair", "razer", "nvidia", "amd", "mullvad", "modrinth", "roblox", "jetbrains", "proton", "steelseries", "libreoffice", "tailscale"};
+    return std::find(std::begin(makers), std::end(makers), words[0]) != std::end(makers) ? logo(words[0]) : nullptr;
+  }
+  // The icon for a program: `about` is its path or ID, `name` what it calls itself. Without Luma's icon fonts,
   // Windows' own apps have a matching icon in Segoe Fluent Icons.
-  static wchar_t const* symbol(std::wstring const& about) {
+  static wchar_t const* symbol(std::wstring const& about, std::wstring const& name = L"") {
     constexpr struct { wchar_t const *part, *glyph; } known[] = {
       {L"microsoft.windows.explorer", L"\xE8B7"}, {L"windowsterminal", L"\xE756"}, {L"powershell", L"\xE756"}, {L"\\cmd.exe", L"\xE756"}, {L"immersivecontrolpanel", L"\xE713"},
       {L"windowsnotepad", L"\xE70B"}, {L"\\notepad.exe", L"\xE70B"}, {L"windowscalculator", L"\xE8EF"}, {L"windows.photos", L"\xE91B"}, {L"windowsstore", L"\xE719"},
@@ -159,16 +237,24 @@ class Apps {
       bool game = s.find(L"steamapps\\") != std::wstring::npos && s.find(L".exe") != std::wstring::npos;
       if (auto cut = s.rfind(L'\\'); cut != std::wstring::npos) s = (game ? L"steamapps " : L"") + s.substr(cut);
       for (auto& k : AppIcons) if (s.find(k.part) != std::wstring::npos) return k.glyph;
-      return nullptr;
+      if (auto g = brand(name)) return g;
+      auto end = s.find(L".exe");
+      return s[0] == L'\\' && end != std::wstring::npos ? brand(s.substr(1, end - 1)) : nullptr;
     }
     for (auto& k : known) if (s.find(k.part) != std::wstring::npos) return k.glyph;
     return nullptr;
   }
-  static wchar_t const* sign(App const& a) {
-    if (auto g = symbol(a.path + L" " + a.id)) return g;
-    if (!simple_icons().fonts) return nullptr; // The app's own icon, in one colour.
-    auto n = lower(a.name);
-    return !n.empty() && n[0] >= L'a' && n[0] <= L'z' ? LetterIcons[n[0] - L'a'] : AnyApp;
+  // A program without an icon, for which Windows would hand out its picture of an empty window.
+  static bool bare(std::wstring const& launch) {
+    return launch.find(L"shell:") != 0 && lower(launch).ends_with(L".exe") && !ExtractIconExW(launch.c_str(), -1, nullptr, nullptr, 0);
+  }
+  static wchar_t const* any() { return simple_icons().fonts ? AnyApp : icon::Box; }
+  // The line icon or logo if there is one, else the app's own icon, simplified, else the sign for any app.
+  void dress(App& a) {
+    a.glyph = symbol(a.path + L" " + a.id, a.name);
+    if (a.glyph) return; // Reading an icon is slow.
+    if (!a.launch.empty() && !bare(a.launch)) a.icon = image(wic.get(), a.launch);
+    if (!a.icon) a.glyph = any();
   }
   // The first time, Luma starts with the pins of the Windows taskbar. Classic ones only: Windows keeps Store app pins in an undocumented registry blob.
   void windows_pins(std::vector<App>& apps) {
@@ -190,6 +276,7 @@ class Apps {
       a.id = app_id(link.as<IPropertyStore>().get());
       if (a.id.empty() && (a.path.empty() ? lower(a.name).find(L"explorer") != std::wstring::npos : a.path.ends_with(L"\\explorer.exe"))) a.id = ExplorerId;
       describe(a, f.path());
+      dress(a);
       apps.push_back(std::move(a));
     }
   }
@@ -203,8 +290,7 @@ class Apps {
       if (f.size() != 4 || f[3].empty()) continue;
       App a;
       a.pinned = true; a.name = f[0]; a.path = f[1]; a.id = f[2]; a.launch = f[3];
-      a.glyph = sign(a);
-      if (!a.glyph) a.icon = image(wic.get(), a.launch);
+      dress(a);
       apps.push_back(std::move(a));
     }
   }
@@ -223,8 +309,7 @@ class Apps {
     if (SUCCEEDED(SHCreateItemFromParsingName(target.c_str(), nullptr, IID_PPV_ARGS(item.put()))) && SUCCEEDED(item->GetString(PKEY_Link_TargetParsingPath, &file)) && file) a.path = lower(file);
     CoTaskMemFree(file);
     if (!a.path.empty() && (a.id.find(L'\\') != std::wstring::npos || a.id.starts_with(L"microsoft.autogenerated"))) a.id.clear();
-    a.glyph = sign(a);
-    if (!a.glyph) a.icon = image(wic.get(), target);
+    dress(a);
     return a;
   }
   void refresh(std::vector<App>& apps) {
@@ -242,7 +327,7 @@ class Apps {
         if (!id.empty()) describe(a, L"shell:AppsFolder\\" + id);
         if (a.launch.empty() && !path.empty()) { a.name.clear(); describe(a, path); }
         if (a.name.empty()) a.name = std::filesystem::path(path).stem();
-        a.glyph = sign(a);
+        dress(a);
         apps.push_back(std::move(a));
         i = apps.end() - 1;
       }
