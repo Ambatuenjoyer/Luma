@@ -31,7 +31,6 @@
 #include <windowsx.h>
 #include <powrprof.h>
 #include <psapi.h>
-#include <restartmanager.h>
 #include <atomic>
 #include <cstdio>
 #include <share.h>
@@ -319,6 +318,8 @@ struct Bar {
   Bar(Shell& s, HMONITOR m, bool p) : shell(s), monitor(m), primary(p) {}
   ~Bar();
   void create();
+  int tries = 0;
+  bool lost();
   void reserve();
   bool under() const;
   void raise();
@@ -527,30 +528,24 @@ class Shell {
     stale = false;
     restart_explorer();
   }
-  // Through the Restart Manager, as installers do: Explorer saves its state and closes by itself.
+  // Ends it the way Task Manager does; Windows starts it again by itself. Asking it to close (Restart Manager) can take
+  // most of a minute without a desktop when it does not answer.
   static void restart_explorer() {
     static std::atomic<bool> running = false;
     HWND tray = NativeTaskbar::native();
     DWORD pid = 0;
     if (tray) GetWindowThreadProcessId(tray, &pid);
     if (!pid || running.exchange(true)) return;
-    trace("explorer restarts");
     std::thread([pid, tray] {
-      auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
-      DWORD session = 0, failed = ERROR_INVALID_HANDLE;
-      wchar_t key[CCH_RM_SESSION_KEY + 1]{};
-      RM_UNIQUE_PROCESS it{pid, {}};
-      FILETIME a, b, c;
-      bool open = process && GetProcessTimes(process, &it.ProcessStartTime, &a, &b, &c) && !RmStartSession(&session, 0, key);
-      if (open && !(failed = RmRegisterResources(session, 0, nullptr, 1, &it, 0, nullptr))) failed = RmShutdown(session, 0, nullptr);
-      if (failed && process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT) TerminateProcess(process, 1); // Windows itself starts it again then.
-      DWORD back = open && !failed ? RmRestart(session, 0, nullptr) : failed;
-      if (open) RmEndSession(session);
-      if (process) CloseHandle(process);
+      bool ended = false;
+      if (auto process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid)) {
+        ended = TerminateProcess(process, 1) && WaitForSingleObject(process, 5000) == WAIT_OBJECT_0;
+        CloseHandle(process);
+      }
       auto up = [&] { for (int i = 0; i < 50; i++) { HWND now = NativeTaskbar::native(); if (now && now != tray) return true; Sleep(200); } return false; };
-      bool there = up();
-      if (!there && !NativeTaskbar::native()) { ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL); there = up(); }
-      trace("explorer closed %lu started %lu, there %d", failed, back, there);
+      bool there = ended && up();
+      if (ended && !there && !NativeTaskbar::native()) { ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL); there = up(); }
+      trace("explorer restarts, ended %d there %d", ended, there);
       running = false;
     }).detach();
   }
@@ -1704,6 +1699,12 @@ void Shell::cover() {
 void Shell::steady() {
   if (smoke || switching) return;
   if (explorer && takeover) NativeTaskbar::keep_hidden();
+  for (auto& b : bars) if (b->reserved && b->lost()) { // A new Explorer forgets the space when it was asked too early.
+    trace("bar lost its space");
+    APPBARDATA a{sizeof a, b->wnd};
+    SHAppBarMessage(ABM_REMOVE, &a);
+    b->reserved = false;
+  }
   for (auto& b : bars) if (!b->reserved && explorer) { b->reserve(); if (b->reserved) b->place(); }
   if (dock) dock->reserve();
   cover();
@@ -1978,6 +1979,13 @@ void Bar::reserve() {
   if (!wnd || reserved || shell.smoke || !shell.explorer) return;
   APPBARDATA a{sizeof a, wnd, WM_APPBAR};
   reserved = SHAppBarMessage(ABM_NEW, &a) != 0;
+}
+// Programs may use the bar's place although it is reserved. Given up after a few tries, until the bars are built again.
+bool Bar::lost() {
+  MONITORINFO i{sizeof i};
+  RECT r;
+  if (tries >= 5 || !GetMonitorInfoW(monitor, &i) || !GetWindowRect(wnd, &r) || i.rcWork.top >= r.bottom) return false;
+  return ++tries > 0;
 }
 bool Bar::under() const { return covered && !shell.peeking; } // Behind a fullscreen window.
 void Bar::raise() {
