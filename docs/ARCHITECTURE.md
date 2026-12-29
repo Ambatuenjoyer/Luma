@@ -57,6 +57,10 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 
 The colours are in `themes/graphite.json`. The installer copies it next to the shell as `state.json`, which is read at startup; `--theme FILE` takes another one.
 
+## Fullscreen windows
+
+`Shell::full` decides per monitor whether the bar and the dock step back: the window in front for its own monitor, the topmost app window for the others. Windows' own appbar message is only a hint to look again. Luma also looks when the window in front changes or changes its size, before it builds the bars anew for other screens, and every two seconds (`Shell::steady`), which also hides an Explorer taskbar that came back and asks for lost space again. `tests/bars.ps1` tries this.
+
 ## Games
 
 The Games menu asks the Nexus launcher over the message-mode pipe `\\.\pipe\Nexus.v1`, off the drawing thread. Nexus answers only the signed-in user and only a program in one of Luma's two install folders, so a copy run from `local\shell` gets no games. A request Nexus did not get is sent again. Only after three missed answers in a row does the menu say that Nexus is closed. The games stay, also over a restart of Luma (`%LOCALAPPDATA%\Luma\games.json`), and a click on one then starts Nexus first. `tests/games.ps1` tries this with a stand-in for Nexus.

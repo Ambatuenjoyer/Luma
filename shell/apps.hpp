@@ -38,14 +38,6 @@ class Apps {
     a.launch = parse;
     a.glyph = sign(a);
   }
-  static bool on_taskbar(HWND w) {
-    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
-    if (!IsWindowVisible(w) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || !GetWindowTextLengthW(w)) return false;
-    if (GetWindow(w, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return false;
-    DWORD cloaked = 0; // Also hides windows that live on another virtual desktop.
-    DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
-    return !cloaked;
-  }
   static void identify(HWND w, std::wstring& id, std::wstring& path) {
     com_ptr<IPropertyStore> store;
     if (SUCCEEDED(SHGetPropertyStoreForWindow(w, IID_PPV_ARGS(store.put())))) id = app_id(store.get());
@@ -123,6 +115,14 @@ class Apps {
     }
   }
  public:
+  static bool on_taskbar(HWND w) {
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (!IsWindowVisible(w) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || !GetWindowTextLengthW(w)) return false;
+    if (GetWindow(w, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return false;
+    DWORD cloaked = 0; // Also hides windows that live on another virtual desktop.
+    DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    return !cloaked;
+  }
   static bool same(App const& a, std::wstring const& id, std::wstring const& path) {
     if (!a.id.empty() && !id.empty()) return a.id == id; // Web apps share their browser's exe but not its ID.
     return !a.path.empty() && a.path == path;
@@ -346,6 +346,11 @@ class NativeTaskbar {
     hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, [](HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG, DWORD, DWORD) {
       if (object == OBJID_WINDOW && is_taskbar(w)) ShowWindow(w, SW_HIDE);
     }, pid, 0, WINEVENT_OUTOFCONTEXT);
+  }
+  // For a taskbar that Explorer brought back without the hook seeing it. Never waits for Explorer.
+  static void keep_hidden() {
+    for (auto c : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"})
+      for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, c, nullptr)) != nullptr;) if (!ours(w) && IsWindowVisible(w)) ShowWindowAsync(w, SW_HIDE);
   }
   static void restore() {
     if (hook) UnhookWinEvent(std::exchange(hook, nullptr));
