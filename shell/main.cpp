@@ -331,6 +331,8 @@ class Shell {
   HWND explorer = nullptr; // Its taskbar, as last seen. Empty at sign-in until Explorer is up.
   int looked = 0;
   bool keys_held = false;
+  bool switching = false; // Monitors are changing: bars and dock stay as they are until build().
+  std::wstring screens; // The monitors as last seen, see layout().
   UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   std::vector<std::unique_ptr<Bar>> bars;
   std::unique_ptr<Surface> panel;
@@ -486,7 +488,19 @@ class Shell {
     SetTimer(hub, TimerApps, 120, nullptr);
   }
 
+  // Every monitor with its place, size and scale.
+  static std::wstring layout() {
+    std::wstring s;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT r, LPARAM p) -> BOOL {
+      UINT x = 96, y = 96;
+      GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &x, &y);
+      for (long v : {r->left, r->top, r->right, r->bottom, long(y)}) *reinterpret_cast<std::wstring*>(p) += std::to_wstring(v) + L" ";
+      return TRUE;
+    }, LPARAM(&s));
+    return s;
+  }
   void build() {
+    switching = false;
     bars.clear();
     dock.reset();
     EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
@@ -1488,9 +1502,21 @@ class Shell {
       }
       case WM_TRAY: if (s.carried.empty()) s.read_tray(); return 0;
       case WM_GLIDE: s.glides.frame(); return 0;
-      case WM_DISPLAYCHANGE: SetTimer(w, TimerRebuild, 500, nullptr); return 0;
+      case WM_DISPLAYCHANGE: s.switching = true; SetTimer(w, TimerRebuild, 500, nullptr); return 0;
       case WM_TIMER:
-        if (wp == TimerRebuild) { KillTimer(w, TimerRebuild); s.close_flyout(); if (s.takeover) NativeTaskbar::hide(); s.build(); return 0; }
+        if (wp == TimerRebuild) {
+          // A switch, for example from the desk to a TV, comes in steps and the scale last. Look again until nothing changes any more.
+          if (auto now = Shell::layout(); s.switching && (now.empty() || now != s.screens)) { s.screens = now; return 0; }
+          KillTimer(w, TimerRebuild);
+          trace("screens %s", winrt::to_string(Shell::layout()).c_str());
+          s.close_flyout();
+          s.hide_popup();
+          if (s.search->wnd) s.search->close();
+          if (s.takeover) NativeTaskbar::hide();
+          s.build();
+          SetTimer(w, TimerApps, 120, nullptr); // Also looks whether a fullscreen program covers the new bars.
+          return 0;
+        }
         if (wp == TimerApps) { KillTimer(w, TimerApps); s.refresh_apps(); s.cover(); return 0; }
         if (wp == TimerExplorer) { // Only at sign-in, until Explorer shows its taskbar.
           HWND now = NativeTaskbar::native();
@@ -1845,7 +1871,7 @@ void Bar::reserve() {
   reserved = SHAppBarMessage(ABM_NEW, &a) != 0;
 }
 void Bar::place() {
-  if (placing || !wnd) return;
+  if (placing || !wnd || shell.switching) return; // Its monitor may be gone, and Explorer would keep space free in the wrong place.
   placing = true;
   UINT x = 96, y = 96;
   GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y);
@@ -1980,7 +2006,7 @@ LRESULT CALLBACK Dock::edge_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(w, m, wp, lp);
 }
 void Dock::place() {
-  if (placing || !wnd) return;
+  if (placing || !wnd || shell.switching) return;
   placing = true;
   HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO i{sizeof i};

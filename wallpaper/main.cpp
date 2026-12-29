@@ -106,7 +106,7 @@ struct Gpu {
 // A subfolder called span is one picture across all monitors; it is used when its shape matches the desktop.
 // FOLDER/scene.txt: near.night=#RRGGBB and middle.night=#RRGGBB colour the shapes in front.png.
 struct Tint { float r = 0, g = 0, b = 0; };
-struct Shape { fs::path dir; SIZE size{}; fs::path photo; fs::path layer[3]; };
+struct Shape { fs::path dir; SIZE size{}; fs::path photo; fs::path layer[3]; bool cut = false; }; // cut: a scene made for another desktop, cropped to this one
 // Pictures\Luma wallpaper with sky, mountains and trees (.png or .jpg) comes before the picture set in Windows.
 static bool layered(Shape& s, fs::path const& from = {}) {
   PWSTR p = nullptr; if (from.empty()) { if (FAILED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &p))) return false; s.dir = fs::path(p) / L"Luma wallpaper"; CoTaskMemFree(p); } else s.dir = from;
@@ -122,7 +122,7 @@ static Chosen chosen() {
   DESKTOP_WALLPAPER_POSITION p = DWPOS_FILL; d->GetPosition(&p); c.span = p == DWPOS_SPAN; UINT n = 0; d->GetMonitorDevicePathCount(&n);
   for (UINT i = 0; i < n; i++) {
     LPWSTR id = nullptr, file = nullptr; RECT r{}; if (FAILED(d->GetMonitorDevicePathAt(i, &id))) continue;
-    if (d->GetMonitorRECT(id, &r) == S_OK && r.right > r.left) { if (FAILED(d->GetWallpaper(id, &file))) file = nullptr; std::wstring f = file && p != DWPOS_TILE ? file : L""; std::error_code e; if (!f.empty() && !fs::exists(f, e)) f.clear(); auto when = f.empty() ? 0 : fs::last_write_time(f, e).time_since_epoch().count(); c.screens.push_back({r, f}); c.sign += f + L"|" + std::to_wstring(when) + L"|" + std::to_wstring(p) + L"\n"; }
+    if (d->GetMonitorRECT(id, &r) == S_OK && r.right > r.left) { if (FAILED(d->GetWallpaper(id, &file))) file = nullptr; std::wstring f = file && p != DWPOS_TILE ? file : L""; std::error_code e; if (!f.empty() && !fs::exists(f, e)) f.clear(); auto when = f.empty() ? 0 : fs::last_write_time(f, e).time_since_epoch().count(); c.screens.push_back({r, f}); c.sign += f + L"|" + std::to_wstring(when) + L"|" + std::to_wstring(p); for (long v : {r.left, r.top, r.right, r.bottom}) c.sign += L" " + std::to_wstring(v); c.sign += L"\n"; }
     CoTaskMemFree(id); if (file) CoTaskMemFree(file);
   }
   if (layered(c.layers)) { std::error_code e; c.sign += L"layers"; for (auto& f : c.layers.layer) c.sign += f.wstring() + std::to_wstring(fs::last_write_time(f, e).time_since_epoch().count()); } else c.layers = {};
@@ -134,6 +134,18 @@ static Shape own(std::wstring const& photo, int w, int h) {
   unsigned long long k = 1469598103934665603ull; for (wchar_t c : key) { k ^= c; k *= 1099511628211ull; } wchar_t name[20]; swprintf_s(name, L"%016llx", k);
   wchar_t base[MAX_PATH]{}; GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
   return {fs::path(base) / L"Luma" / L"wallpaper" / name, {(LONG)(w + 2 * Room), (LONG)(h + 2 * Room)}, photo};
+}
+// A rendered scene has its files for one desktop, for example two monitors side by side. On another one, such as a single
+// TV, the scene of the same picture is used too: its folder's name tells whether it belongs to this picture.
+static Shape scene(Gpu& g, std::wstring const& photo, int w, int h) {
+  Shape s = own(photo, w, h); std::error_code e; if (fs::exists(s.dir / L"depth.png", e)) return s;
+  for (auto& d : fs::directory_iterator(s.dir.parent_path(), e)) {
+    if (!fs::exists(d.path() / L"color-0.png", e) || !fs::exists(d.path() / L"depth.png", e)) continue;
+    ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> f; UINT x = 0, y = 0;
+    if (FAILED(g.wic->CreateDecoderFromFilename((d.path() / L"color-0.png").c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) || FAILED(dec->GetFrame(0, &f)) || FAILED(f->GetSize(&x, &y))) continue;
+    if (own(photo, (int)(x - 2 * Room), (int)(y - 2 * Room)).dir.filename() == d.path().filename()) { s.dir = d.path(); s.cut = true; return s; }
+  }
+  return s;
 }
 struct Album {
   std::vector<Shape> shapes; std::map<std::wstring, Tint> tints; bool windows = false; Chosen now;
@@ -175,8 +187,9 @@ struct Picture { // one shape, loaded for one monitor
       return;
     }
     if (!s.photo.empty() && fs::exists(s.dir / L"color-0.png")) { // a rendered scene with real distances and what lies behind things
-      color[0] = g.load(s.dir / L"color-0.png"); depth = g.load(s.dir / L"depth.png", 1);
-      for (int i = 0; i < 2; i++) { auto n = std::to_wstring(i + 1) + L".png"; under[i] = g.load(s.dir / (L"color-" + n)); underDepth[i] = g.load(s.dir / (L"depth-" + n), 1); }
+      SIZE z = s.cut ? s.size : SIZE{};
+      color[0] = g.load(s.dir / L"color-0.png", 4, nullptr, z); depth = g.load(s.dir / L"depth.png", 1, nullptr, z);
+      for (int i = 0; i < 2; i++) { auto n = std::to_wstring(i + 1) + L".png"; under[i] = g.load(s.dir / (L"color-" + n), 4, nullptr, z); underDepth[i] = g.load(s.dir / (L"depth-" + n), 1, nullptr, z); }
       return;
     }
     if (!s.photo.empty()) {
@@ -217,9 +230,9 @@ struct Picture { // one shape, loaded for one monitor
 
 // ---- live windows ---------------------------------------------------------------------------
 constexpr const wchar_t* Class = L"LumaWallpaper"; constexpr const wchar_t* Control = L"LumaWallpaperControl";
-constexpr UINT Quit = WM_APP + 1; static UINT g_taskbar; static bool g_rebuild = true; static bool g_look = false;
+constexpr UINT Quit = WM_APP + 1; static UINT g_taskbar; static bool g_rebuild = true; static bool g_look = false; static ULONGLONG g_switched; // when the monitors last changed, 0 once they have settled
 static LRESULT CALLBACK surface(HWND h, UINT m, WPARAM w, LPARAM l) { if (m == WM_NCHITTEST) return HTTRANSPARENT; if (m == WM_ERASEBKGND) return 1; if (m == WM_PAINT) { ValidateRect(h, nullptr); return 0; } return DefWindowProcW(h, m, w, l); }
-static LRESULT CALLBACK control(HWND h, UINT m, WPARAM w, LPARAM l) { if (m == Quit || m == WM_CLOSE || (m == WM_ENDSESSION && w)) { PostQuitMessage(0); return 0; } if (m == WM_DISPLAYCHANGE || m == g_taskbar) g_rebuild = true; if (m == WM_SETTINGCHANGE) g_look = true; return DefWindowProcW(h, m, w, l); }
+static LRESULT CALLBACK control(HWND h, UINT m, WPARAM w, LPARAM l) { if (m == Quit || m == WM_CLOSE || (m == WM_ENDSESSION && w)) { PostQuitMessage(0); return 0; } if (m == WM_DISPLAYCHANGE || m == g_taskbar) { g_rebuild = true; g_switched = GetTickCount64(); } if (m == WM_SETTINGCHANGE) g_look = true; return DefWindowProcW(h, m, w, l); }
 
 // The undocumented part, kept in one place: which Explorer window lies under the icons.
 struct Desk { HWND parent = nullptr, icons = nullptr, picture = nullptr; };
@@ -242,7 +255,23 @@ struct Screen {
     move = std::min(move, room); OffsetRect(&part, 0, move); say("  %d wide: shows the picture %d pixels lower", (int)(part.right - part.left), move);
   }
   RECT r{}; HWND wnd = nullptr; std::shared_ptr<Picture> pic; ComPtr<IDXGISwapChain1> chain; ComPtr<ID3D11RenderTargetView> view; float x = 0, y = 0, shownX = 9, shownY = 9; When shown{-1}; bool covered = false; unsigned frames = 0; wchar_t by[32]{}; RECT part{}; SIZE whole{}; std::wstring photo;
-  void open(Gpu& g, Album& f, Desk const& d, RECT const& desktop, std::vector<std::shared_ptr<Picture>>& loaded) {
+  // First every picture is loaded, which takes a while, and only then does a window go into Explorer: Explorer waits for
+  // the windows inside its own, so a busy one there would hold up the whole desktop.
+  void load(Gpu& g, Album& f, RECT const& desktop, std::vector<std::shared_ptr<Picture>>& loaded) {
+    int w = r.right - r.left, h = r.bottom - r.top;
+    SIZE all{desktop.right - desktop.left, desktop.bottom - desktop.top}; Shape mine; Shape const* one = nullptr;
+    if (f.windows && !f.now.layers.layer[0].empty()) { mine = f.now.layers; mine.size = {(LONG)(all.cx + 2 * Room), (LONG)(all.cy + 2 * Room)}; one = &mine; }
+    else if (f.windows) { mine = f.now.span ? scene(g, photo, all.cx, all.cy) : scene(g, photo, w, h); if (f.now.span) one = &mine; } else one = f.span(all.cx, all.cy);
+    if (one) { whole = all; part = r; OffsetRect(&part, -desktop.left, -desktop.top); }
+    Shape const& s2 = one ? *one : f.windows ? mine : f.fit(w, h); for (auto& l : loaded) if (l->shape.dir == s2.dir && l->shape.photo == s2.photo && l->shape.size.cx == s2.size.cx && l->shape.size.cy == s2.size.cy) pic = l; // monitors showing the same picture share it
+    if (!pic) { pic = std::make_shared<Picture>(); pic->open(g, s2); loaded.push_back(pic); }
+    if (f.windows && whole.cx && f.now.layers.layer[0].empty()) lower(g);
+  }
+  void place(Desk const& d) { // Explorer's window moves when a monitor to the left or above comes or goes
+    RECT at; if (!GetWindowRect(wnd, &at) || EqualRect(&at, &r)) return; POINT o{r.left, r.top}; ScreenToClient(d.parent, &o);
+    say("moved back from %ld,%ld", at.left, at.top); SetWindowPos(wnd, nullptr, o.x, o.y, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+  void attach(Gpu& g, Album& f, Desk const& d) {
     int w = r.right - r.left, h = r.bottom - r.top; POINT o{r.left, r.top}; ScreenToClient(d.parent, &o);
     wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, Class, L"", WS_CHILD, o.x, o.y, w, h, d.parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!wnd) ok(HRESULT_FROM_WIN32(GetLastError()), "wallpaper window");
@@ -252,13 +281,6 @@ struct Screen {
     DXGI_SWAP_CHAIN_DESC1 s{}; s.Width = w; s.Height = h; s.Format = DXGI_FORMAT_B8G8R8A8_UNORM; s.SampleDesc.Count = 1; s.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; s.BufferCount = 2; s.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; s.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     ok(fac->CreateSwapChainForHwnd(g.dev.Get(), wnd, &s, nullptr, nullptr, &chain), "display surface"); fac->MakeWindowAssociation(wnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
     ComPtr<ID3D11Texture2D> t; ok(chain->GetBuffer(0, IID_PPV_ARGS(&t)), "display surface"); ok(g.dev->CreateRenderTargetView(t.Get(), nullptr, &view), "display surface");
-    SIZE all{desktop.right - desktop.left, desktop.bottom - desktop.top}; Shape mine; Shape const* one = nullptr;
-    if (f.windows && !f.now.layers.layer[0].empty()) { mine = f.now.layers; mine.size = {(LONG)(all.cx + 2 * Room), (LONG)(all.cy + 2 * Room)}; one = &mine; }
-    else if (f.windows) { mine = f.now.span ? own(photo, all.cx, all.cy) : own(photo, w, h); if (f.now.span) one = &mine; } else one = f.span(all.cx, all.cy);
-    if (one) { whole = all; part = r; OffsetRect(&part, -desktop.left, -desktop.top); }
-    Shape const& s2 = one ? *one : f.windows ? mine : f.fit(w, h); for (auto& l : loaded) if (l->shape.dir == s2.dir && l->shape.photo == s2.photo) pic = l; // monitors showing the same picture share it
-    if (!pic) { pic = std::make_shared<Picture>(); pic->open(g, s2); loaded.push_back(pic); }
-    if (f.windows && whole.cx && f.now.layers.layer[0].empty()) lower(g);
     draw(g, f, now()); ShowWindow(wnd, SW_SHOWNA); say("screen %dx%d uses %ls", w, h, pic->shape.dir.filename().c_str());
   }
   void draw(Gpu& g, Album& f, When t) { pic->draw(g, f, view.Get(), r.right - r.left, r.bottom - r.top, x, y, t, part, whole); HRESULT p = chain->Present(0, 0); if (FAILED(p)) ok(p, "showing a frame"); shownX = x; shownY = y; shown = t; frames++; }
@@ -272,20 +294,39 @@ static void cover(std::vector<Screen>& all) { // a maximized or fullscreen windo
     for (auto& s : *(std::vector<Screen>*)p) { MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromRect(&s.r, MONITOR_DEFAULTTONEAREST), &mi); RECT& k = mi.rcWork; if (r.left <= k.left + 1 && r.top <= k.top + 1 && r.right >= k.right - 1 && r.bottom >= k.bottom - 1) { s.covered = true; wcscpy_s(s.by, c); } }
     return TRUE; }, (LPARAM)&all);
 }
+static std::vector<Screen> monitors() { std::vector<Screen> all; EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) { ((std::vector<Screen>*)p)->emplace_back().r = *r; return TRUE; }, (LPARAM)&all); return all; }
+static std::wstring layout() { std::wstring s; for (auto& m : monitors()) for (long v : {m.r.left, m.r.top, m.r.right, m.r.bottom}) s += std::to_wstring(v) + L" "; return s; }
+struct Windows { std::vector<Screen> all; HWND ctl = nullptr; void drop() { for (auto& s : all) if (IsWindow(s.wnd)) DestroyWindow(s.wnd); all.clear(); } ~Windows() { drop(); if (ctl) DestroyWindow(ctl); } }; // gone also after a fault
 static int run(Gpu& g, Album& f) {
   HINSTANCE in = GetModuleHandleW(nullptr); WNDCLASSW a{}; a.lpfnWndProc = surface; a.hInstance = in; a.lpszClassName = Class; RegisterClassW(&a); a.lpfnWndProc = control; a.lpszClassName = Control; RegisterClassW(&a);
   g_taskbar = RegisterWindowMessageW(L"TaskbarCreated"); HWND ctl = CreateWindowExW(WS_EX_TOOLWINDOW, Control, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, in, nullptr); if (!ctl) return 5;
+  Windows mine; mine.ctl = ctl; auto& all = mine.all; std::wstring built, seen; g_rebuild = true;
   HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-  std::vector<Screen> all; RECT desktop{}; Desk d; POINT last{-99999, 0}; ULONGLONG checked = 0, before = 0; bool moving = false;
+  RECT desktop{}; Desk d; POINT last{-99999, 0}; ULONGLONG checked = 0, before = 0; bool moving = false;
   for (;;) {
-    MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) { unsigned n = 0; for (auto& s : all) { n += s.frames; if (IsWindow(s.wnd)) DestroyWindow(s.wnd); } if (d.parent) RedrawWindow(d.parent, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN); say("stopped after %u frames", n); return 0; } DispatchMessageW(&m); }
+    MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) { unsigned n = 0; for (auto& s : all) n += s.frames; mine.drop(); if (d.parent) RedrawWindow(d.parent, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN); say("stopped after %u frames", n); return 0; } DispatchMessageW(&m); }
     if (!g_rebuild && !all.empty() && !IsWindow(all[0].wnd)) g_rebuild = true; // Explorer went away and took the windows with it
     if (g_rebuild) {
-      for (auto& s : all) if (IsWindow(s.wnd)) DestroyWindow(s.wnd);
-      all.clear(); d = desk(); if (f.windows) f.now = chosen();
-      if (d.parent) { EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) { ((std::vector<Screen>*)p)->emplace_back().r = *r; return TRUE; }, (LPARAM)&all); RECT u{}; for (auto& s : all) UnionRect(&u, &u, &s.r); if (f.windows) { for (auto& s : all) for (auto& [r, file] : f.now.screens) if (EqualRect(&r, &s.r)) s.photo = file; if (f.now.layers.layer[0].empty()) std::erase_if(all, [](auto& s) { return s.photo.empty(); }); } /* no picture set: the plain colour stays */ std::vector<std::shared_ptr<Picture>> loaded; for (auto& s : all) s.open(g, f, d, u, loaded); desktop = u; g_rebuild = false; say("attached, %s desktop", d.icons ? "new" : "old"); }
-      else { MsgWaitForMultipleObjects(0, nullptr, FALSE, 200, QS_ALLINPUT); continue; } // at sign-in Explorer is not up yet
+      mine.drop(); // at once, so that Explorer rearranges its desktop without them; until then it shows its own picture
+      if (g_switched) { // a switch, for example from the desk to a TV, comes in several steps: wait until a second passed without one
+        ULONGLONG t = GetTickCount64(); if (auto l = layout(); l != seen) { seen = l; g_switched = t; }
+        if (seen.empty() || t - g_switched < 1000) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 100, QS_ALLINPUT); continue; }
+      }
+      d = desk(); if (!d.parent) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 200, QS_ALLINPUT); continue; } // at sign-in Explorer is not up yet
+      auto now = layout(); auto next = monitors(); RECT u{}; for (auto& s : next) UnionRect(&u, &u, &s.r);
+      if (f.windows) {
+        f.now = chosen(); int missing = 0;
+        for (auto& s : next) { bool known = false; for (auto& [r, file] : f.now.screens) if (EqualRect(&r, &s.r)) { s.photo = file; known = true; } missing += !known; }
+        static int asked; if (missing && ++asked < 20) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 500, QS_ALLINPUT); continue; } // Explorer still tells of the monitors from before
+        if (missing) { say("Explorer does not know %d of the monitors", missing); if (f.now.span) for (auto& s : next) for (auto& [r, file] : f.now.screens) if (s.photo.empty()) s.photo = file; }
+        asked = 0; if (f.now.layers.layer[0].empty()) std::erase_if(next, [](auto& s) { return s.photo.empty(); }); // no picture set: the plain colour stays
+      }
+      std::vector<std::shared_ptr<Picture>> loaded; for (auto& s : next) s.load(g, f, u, loaded);
+      if (layout() != now) { g_switched = GetTickCount64(); continue; } // changed again meanwhile
+      all = std::move(next); for (auto& s : all) s.attach(g, f, d);
+      desktop = u; built = now; g_rebuild = false; g_switched = 0; say("attached, %s desktop", d.icons ? "new" : "old");
     }
+    if (static ULONGLONG checkedPlace; GetTickCount64() - checkedPlace > 1000) { checkedPlace = GetTickCount64(); if (layout() != built) { say("the monitors changed"); g_rebuild = true; g_switched = checkedPlace; continue; } for (auto& s : all) s.place(d); }
     if (f.windows) { static ULONGLONG looked; ULONGLONG t = GetTickCount64(); if (g_look ? t - looked > 700 : t - looked > 5000) { g_look = false; looked = t; if (chosen().sign != f.now.sign) { say("another picture was set"); g_rebuild = true; continue; } } }
     POINT p; if (!GetCursorPos(&p)) p = last; ULONGLONG t = GetTickCount64(); bool moved = p.x != last.x || p.y != last.y; last = p;
     float dt = moving ? std::min(.25f, (t - before) / 1000.f) : .008f; before = t; When w = now();
@@ -333,6 +374,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     }
     CreateMutexW(nullptr, TRUE, L"Local\\LumaWallpaper"); if (GetLastError() == ERROR_ALREADY_EXISTS) return 3;
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-    return run(g, f);
+    for (int again = 0;;) { // switching monitors can also restart the graphics driver, which ends every surface
+      ULONGLONG since = GetTickCount64();
+      try { return run(g, f); } catch (std::exception const& e) { say("FAILED: %s", e.what()); }
+      again = GetTickCount64() - since > 60000 ? 1 : again + 1; if (again > 10) return 4;
+      Sleep(1000); try { g = Gpu(); } catch (std::exception const& e) { say("FAILED: %s", e.what()); }
+    }
   } catch (std::exception const& e) { say("FAILED: %s", e.what()); return 4; }
 }
