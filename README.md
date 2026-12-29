@@ -79,6 +79,6 @@ Lighting needs the bundled Light Control app and "LAN Control" switched on for e
 ## Licences
 
 - `lightcontrol/`: MIT, see its `LICENSE`
-- `assets/` and `plugins/librewolf/chrome/icons/`: Tabler Icons, MIT, see `assets/TABLER-LICENSE.txt`
+- `assets/` and `plugins/librewolf/chrome/icons/`: Tabler Icons, MIT, see `assets/TABLER-LICENSE.txt`, and app logos from Simple Icons and others, see `assets/SIMPLE-ICONS-LICENSE.txt`
 
 No licence has been chosen for the rest yet, so please ask before reusing it.
