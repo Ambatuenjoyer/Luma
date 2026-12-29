@@ -347,6 +347,11 @@ class NativeTaskbar {
       if (object == OBJID_WINDOW && is_taskbar(w)) ShowWindow(w, SW_HIDE);
     }, pid, 0, WINEVENT_OUTOFCONTEXT);
   }
+  // For a taskbar that Explorer brought back without the hook seeing it. Never waits for Explorer.
+  static void keep_hidden() {
+    for (auto c : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"})
+      for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, c, nullptr)) != nullptr;) if (!ours(w) && IsWindowVisible(w)) ShowWindowAsync(w, SW_HIDE);
+  }
   static void restore() {
     if (hook) UnhookWinEvent(std::exchange(hook, nullptr));
     DWORD state;
