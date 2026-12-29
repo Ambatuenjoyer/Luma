@@ -23,6 +23,9 @@ jobs:
           call menu\build.cmd || exit /b 1
           call wallpaper\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
+      - name: Switch the screen to other sizes
+        shell: powershell
+        run: tests\display.ps1
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
@@ -33,9 +36,6 @@ jobs:
       - name: Games menu
         shell: powershell
         run: tests\games.ps1
-      - name: Switch the screen to other sizes
-        shell: powershell
-        run: tests\display.ps1
       - name: Bars and fullscreen windows
         shell: powershell
         run: tests\bars.ps1

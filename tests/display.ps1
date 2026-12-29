@@ -12,7 +12,7 @@ public static class D {
  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct Mode {
   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Name; public ushort Spec,Driver,Size,Extra; public uint Fields;
   public int X,Y; public uint Turn,Fixed; public short Color,Duplex,YRes,TT,Collate; [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Form;
-  public ushort Log; public uint Bits,W,H,Flags,Hz,a,b,c,d,e,f,g,h; }
+  public ushort Log; public uint Bits,W,H,Flags,Hz,u1,u2,u3,u4,u5,u6,u7,u8; }
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string d,int i,ref Mode m);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int ChangeDisplaySettingsW(ref Mode m,uint f);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool SystemParametersInfoW(uint a,uint b,string p,uint f);
