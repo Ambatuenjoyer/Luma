@@ -267,6 +267,14 @@ struct Screen {
     if (!pic) { pic = std::make_shared<Picture>(); pic->open(g, s2); loaded.push_back(pic); }
     if (f.windows && whole.cx && f.now.layers.layer[0].empty()) lower(g);
   }
+  // Explorer may make the window with its own, still picture only after ours is there, for example when it has just started, and
+  // then lays it on top. Ours belongs right under the icons.
+  void lift(Desk const& d) {
+    if (!d.icons) return; HWND still = nullptr;
+    for (HWND h = GetWindow(wnd, GW_HWNDPREV); h && h != d.icons; h = GetWindow(h, GW_HWNDPREV)) { wchar_t c[32]{}; GetClassNameW(h, c, 32); if (!wcscmp(c, L"WorkerW")) still = h; }
+    if (!still) return; say("the still picture lay on top");
+    SetWindowPos(wnd, d.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); SetWindowPos(still, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
   void place(Desk const& d) { // Explorer's window moves when a monitor to the left or above comes or goes
     RECT at; if (!GetWindowRect(wnd, &at) || EqualRect(&at, &r)) return; POINT o{r.left, r.top}; ScreenToClient(d.parent, &o);
     say("moved back from %ld,%ld", at.left, at.top); SetWindowPos(wnd, nullptr, o.x, o.y, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -326,7 +334,7 @@ static int run(Gpu& g, Album& f) {
       all = std::move(next); for (auto& s : all) s.attach(g, f, d);
       desktop = u; built = now; g_rebuild = false; g_switched = 0; say("attached, %s desktop", d.icons ? "new" : "old");
     }
-    if (static ULONGLONG checkedPlace; GetTickCount64() - checkedPlace > 1000) { checkedPlace = GetTickCount64(); if (layout() != built) { say("the monitors changed"); g_rebuild = true; g_switched = checkedPlace; continue; } for (auto& s : all) s.place(d); }
+    if (static ULONGLONG checkedPlace; GetTickCount64() - checkedPlace > 1000) { checkedPlace = GetTickCount64(); if (layout() != built) { say("the monitors changed"); g_rebuild = true; g_switched = checkedPlace; continue; } for (auto& s : all) { s.place(d); s.lift(d); } }
     if (f.windows) { static ULONGLONG looked; ULONGLONG t = GetTickCount64(); if (g_look ? t - looked > 700 : t - looked > 5000) { g_look = false; looked = t; if (chosen().sign != f.now.sign) { say("another picture was set"); g_rebuild = true; continue; } } }
     POINT p; if (!GetCursorPos(&p)) p = last; ULONGLONG t = GetTickCount64(); bool moved = p.x != last.x || p.y != last.y; last = p;
     float dt = moving ? std::min(.25f, (t - before) / 1000.f) : .008f; before = t; When w = now();
