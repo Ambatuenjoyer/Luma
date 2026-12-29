@@ -39,7 +39,7 @@
 #undef GetObject
 using namespace luma;
 constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
-constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15, TimerSetup = 16;
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15, TimerSetup = 16, TimerVolume = 17;
 constexpr UINT AfterSwitch = 10000; // Explorer starts again this long after the last change of the monitors.
 
 // Off unless --log is given. Never records window titles.
@@ -76,7 +76,20 @@ struct Graphics {
   }
 };
 
-// One window's GPU surface. Draws only when something changed.
+double now_ms();
+// Where the time of the last message went, for slow.txt.
+struct Slow {
+  static inline char const* part = "";
+  static inline double worst = 0, late = 0; // late: how long a window went without a new picture.
+  static void reset() { part = ""; worst = late = 0; }
+  template <class F> static auto time(char const* name, F&& f) {
+    struct End { char const* name; double began = now_ms(); ~End() { if (double t = now_ms() - began; t > worst) { worst = t; part = name; } } } end{name};
+    return f();
+  }
+};
+
+// One window's GPU surface. Draws only when something changed, and only when the screen has taken the picture before:
+// showing one more would wait for the screen, and with it everything else Luma does.
 class Surface {
   Graphics& g;
   com_ptr<IDXGISwapChain1> chain;
@@ -84,30 +97,54 @@ class Surface {
   com_ptr<IDCompositionTarget> target;
   com_ptr<IDCompositionVisual> visual;
   UINT w = 0, h = 0;
+  HWND wnd;
+  HANDLE room = nullptr; // Signalled while the chain takes another picture without waiting.
+  int misses = 0;
+  double since = 0;
+  // Waits for a frame at most, which paces what moves. After a miss it does not wait again but has the window draw a little later.
+  bool ready() {
+    if (!room || WaitForSingleObject(room, misses ? 0 : 30) == WAIT_OBJECT_0) {
+      if (misses) Slow::late = (std::max)(Slow::late, now_ms() - since);
+      misses = 0;
+      return true;
+    }
+    if (!misses++) since = now_ms();
+    SetTimer(wnd, 0x4C75, (std::min)(250, 10 << (std::min)(misses, 5)), [](HWND w, UINT, UINT_PTR id, DWORD) { KillTimer(w, id); InvalidateRect(w, nullptr, FALSE); });
+    return false;
+  }
  public:
+  Surface(Surface const&) = delete;
+  ~Surface() { if (room) CloseHandle(room); }
   std::unique_ptr<Canvas> canvas;
   std::unique_ptr<Glass> glass; // Only panels that open.
-  Surface(Graphics& graphics, HWND wnd, Theme const& t) : g(graphics) {
+  Surface(Graphics& graphics, HWND window, Theme const& t) : g(graphics), wnd(window) {
     check_hresult(g.device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ctx.put()));
     check_hresult(g.comp->CreateTargetForHwnd(wnd, TRUE, target.put()));
     check_hresult(g.comp->CreateVisual(visual.put()));
     check_hresult(target->SetRoot(visual.get()));
     canvas = std::make_unique<Canvas>(ctx.as<ID2D1RenderTarget>(), g.write, t);
   }
-  template <class F> void draw(UINT width, UINT height, UINT dpi, F&& paint) {
-    if (!width || !height) return;
+  // False: the screen is not ready, the window gets another WM_PAINT soon.
+  template <class F> bool draw(UINT width, UINT height, UINT dpi, F&& paint) {
+    if (!width || !height) return true;
+    if (!ready()) return false;
+    bool fresh = !chain;
     if (glass) glass->size(width, height, dpi);
     if (!chain || w != width || h != height) {
       ctx->SetTarget(nullptr);
-      if (chain) check_hresult(chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0));
+      if (chain) check_hresult(Slow::time("resize", [&] { return chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT); }));
       else {
         com_ptr<IDXGIAdapter> adapter;
         com_ptr<IDXGIFactory2> factory;
         check_hresult(g.d3d.as<IDXGIDevice>()->GetAdapter(adapter.put()));
         check_hresult(adapter->GetParent(IID_PPV_ARGS(factory.put())));
         DXGI_SWAP_CHAIN_DESC1 d{width, height, DXGI_FORMAT_B8G8R8A8_UNORM, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT, 2,
-          DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED, 0};
+          DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT};
         check_hresult(factory->CreateSwapChainForComposition(g.d3d.get(), &d, nullptr, chain.put()));
+        auto paced = chain.as<IDXGISwapChain2>();
+        check_hresult(paced->SetMaximumFrameLatency(1)); // Counted per window. Without this all windows share one queue.
+        room = paced->GetFrameLatencyWaitableObject();
+        if (room) WaitForSingleObject(room, 0); // This first picture takes the free place.
         check_hresult(visual->SetContent(chain.get()));
       }
       w = width; h = height;
@@ -122,11 +159,12 @@ class Surface {
     ctx->SetDpi(float(dpi), float(dpi));
     ctx->BeginDraw();
     paint(*canvas);
-    HRESULT hr = ctx->EndDraw();
+    HRESULT hr = Slow::time("draw", [&] { return ctx->EndDraw(); });
     ctx->SetTarget(nullptr);
     check_hresult(hr);
-    check_hresult(chain->Present(1, 0));
-    check_hresult(g.comp->Commit());
+    check_hresult(Slow::time("present", [&] { return chain->Present(1, 0); }));
+    if (fresh) check_hresult(Slow::time("commit", [&] { return g.comp->Commit(); })); // Later pictures need none.
+    return true;
   }
   // Ease-out slide, run by the compositor: no redraws and no timer here.
   void slide(float x, float y, int ms) {
@@ -407,7 +445,7 @@ class Shell {
     audio = std::make_unique<Audio>(hub);
     network = std::make_unique<luma::Network>(hub);
     desktops = std::make_unique<Desktops>(hub);
-    audio->read(model); luma::Network::read(model); desktops->read(model); load.read(model); clock();
+    audio->read(model); { auto n = luma::Network::look(); model.net = n.net; model.network = n.name; } desktops->read(model); load.read(model); clock();
     foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, on_window, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     track(GetForegroundWindow());
     if (!smoke) folder = own_folder();
@@ -436,7 +474,7 @@ class Shell {
     search = std::make_unique<Search>(*this);
     if (!smoke) search->finder.refresh();
     media = std::make_unique<luma::Media>(hub);
-    model.bluetooth = bluetooth_on();
+    ask_bluetooth(hub);
     ask_games(L"list");
     SetTimer(hub, TimerTick, 2000, nullptr);
     if (!smoke) {
@@ -980,7 +1018,7 @@ class Shell {
       popup_surface = std::make_unique<Surface>(graphics, popup, theme);
     }
     View none;
-    popup_surface->draw(w, h, y, [&](Canvas& c) { Painter(c, none).popup(volume_icon(model), model.volume, model.muted); });
+    if (!popup_surface->draw(w, h, y, [&](Canvas& c) { Painter(c, none).popup(volume_icon(model), model.volume, model.muted); })) SetTimer(hub, TimerVolume, 30, nullptr);
     if (fresh) { glides.start(popup, 14, 0, theme.motion + 50, false, true); ShowWindow(popup, SW_SHOWNOACTIVATE); }
     SetTimer(hub, TimerPopup, 1500, nullptr);
   }
@@ -1015,7 +1053,7 @@ class Shell {
     std::filesystem::create_directories(folder + L"\\update", e);
     HANDLE f = CreateFileW((folder + L"\\update\\now").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); // Read by the updater: do not wait for a quiet moment.
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-    ShellExecuteW(nullptr, L"open", L"schtasks.exe", L"/run /tn \"Luma update\"", nullptr, SW_HIDE);
+    luma::start(L"schtasks.exe", L"/run /tn \"Luma update\"", SW_HIDE);
     notice(L"Looking for updates", L"Luma restarts if there is one");
   }
   void ask(std::wstring request) {
@@ -1086,7 +1124,7 @@ class Shell {
   }
   void act(Hit h, Bar* bar = nullptr) {
     trace("act %d arg %d", int(h.act), h.arg);
-    auto open = [&](wchar_t const* uri) { close_flyout(); ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOW); };
+    auto open = [&](wchar_t const* uri) { close_flyout(); luma::start(uri, L"", SW_SHOW); };
     auto confirmed = [&] {
       if (model.confirm == h.act) return true;
       model.confirm = h.act;
@@ -1098,7 +1136,7 @@ class Shell {
     auto& set = model.set();
     bool light_ok = h.arg >= 0 && h.arg < int(set.size());
     auto ok = [&](auto& list) { return h.arg >= 0 && h.arg < int(list.size()); };
-    auto run = [&](std::wstring const& what, std::wstring const& args = L"") { close_flyout(); ShellExecuteW(nullptr, L"open", what.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNORMAL); };
+    auto run = [&](std::wstring const& what, std::wstring const& args = L"") { close_flyout(); luma::start(what, args); };
     auto drop = [&](Page p, int plugin = 0) { for (auto& b : bars) if (bar ? b.get() == bar : b->primary) { toggle_flyout(*b, p, plugin); break; } };
     switch (h.act) {
       case Act::App: if (h.arg < int(model.apps.size())) Apps::click(model.apps[h.arg]); break;
@@ -1436,7 +1474,8 @@ class Shell {
       case WM_AUDIO: {
         auto before = std::pair{percent(s.model.volume), s.model.muted};
         bool had = s.model.audio;
-        if (wp) s.audio->open();
+        if (wp == 1) { s.audio->open(); return 0; }
+        if (wp == 2) { std::unique_ptr<luma::Audio::State> n(reinterpret_cast<luma::Audio::State*>(lp)); s.audio->take(std::move(*n)); }
         s.audio->read(s.model);
         s.volume_keys();
         if (wp && s.flyout && s.model.page == Page::Outputs) s.size_flyout();
@@ -1506,7 +1545,14 @@ class Shell {
           s.show_volume(); // Also at the ends of the range, where nothing changes.
         }
         return 0;
-      case WM_NETWORK: luma::Network::read(s.model); s.redraw(); return 0;
+      case WM_NETWORK: {
+        if (!wp) { s.network->ask(w); return 0; }
+        std::unique_ptr<luma::Network::State> n(reinterpret_cast<luma::Network::State*>(lp));
+        s.network->take(w, std::move(*n), s.model);
+        s.redraw();
+        return 0;
+      }
+      case WM_RADIO: if (int b = int(wp); b != std::exchange(s.model.bluetooth, b)) s.redraw(); return 0;
       case WM_DESKTOPS: s.desktops->read(s.model); s.redraw(); SetTimer(w, TimerApps, 120, nullptr); return 0;
       case WM_LIGHTS: {
         std::unique_ptr<Lights::Reply> r(reinterpret_cast<Lights::Reply*>(lp));
@@ -1547,7 +1593,7 @@ class Shell {
         if (r->op == L"list" || r->op == L"now") s.games_asked = false;
         auto g = s.games();
         if (!g) return 0;
-        if (r->op == L"open") { if (!r->online) ShellExecuteW(nullptr, L"open", g->app.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
+        if (r->op == L"open") { if (!r->online) luma::start(g->app); return 0; }
         if (r->op == L"launch" && r->error == ERROR_FILE_NOT_FOUND && !r->key.empty()) { s.wake_nexus(r->key); return 0; } // It was just closed.
         if (r->op == L"launch") { if (!r->online || r->refused) s.notice(L"The game did not start", r->online ? L"Open Nexus and try again" : L"Nexus is not running"); return 0; }
         if (r->refused) { g->missed = 0; return 0; } // Busy, or still starting: what is shown stays.
@@ -1616,18 +1662,19 @@ class Shell {
         }
         if (wp == TimerTray) { KillTimer(w, wp); if (s.tray) { s.announced = GetTickCount64(); s.tray->announce(); } return 0; }
         if (wp == TimerPopup) { s.hide_popup(); return 0; }
+        if (wp == TimerVolume) { KillTimer(w, wp); if (s.popup && !s.wide) s.show_volume(); return 0; }
         if (wp == TimerLive) { KillTimer(w, TimerLive); if (!s.live.empty()) s.ask(std::exchange(s.live, L"")); return 0; }
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
           s.steady();
-          if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
+          if (!s.model.audio && s.ticks < 30) s.audio->open(); // WM_AUDIO brings the answer.
           // While its menu is open: every ten seconds, and every two while Nexus is away or still looks for games.
           if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || !g->online || g->missed || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
           bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
-          if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
+          if (++s.ticks % 15 == 0) ask_bluetooth(w);
           if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
           if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
@@ -1821,7 +1868,7 @@ void Search::menu(Found const& f, POINT at) {
   int pick = shell.popup_menu(m, wnd, at, 0, [&](UINT id, std::wstring const&) -> wchar_t { return id == 1 ? 0xE8A7 : id == 2 ? 0xE7EF : (id == 3 ? has : kept) ? 0xE77A : 0xE718; });
   DestroyMenu(m);
   if (!wnd) return;
-  if (pick == 1 || pick == 2) { close(); ShellExecuteW(nullptr, pick == 2 ? L"runas" : L"open", it.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+  if (pick == 1 || pick == 2) { close(); luma::start(it.target, L"", SW_SHOWNORMAL, pick == 2 ? L"runas" : L"open"); }
   if (pick == 4) {
     auto a = on_dock();
     if (kept) a->pinned = false; else if (a != shell.model.apps.end()) a->pinned = true; else shell.model.apps.push_back(app);
@@ -1856,8 +1903,8 @@ void Search::open(int i, bool folder) {
   auto f = all[i];
   close();
   if (f.target == UpdateLuma) { shell.update(); return; }
-  if (folder && f.file) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + f.target + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
-  else ShellExecuteW(nullptr, L"open", f.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (folder && f.file) luma::start(L"explorer.exe", L"/select,\"" + f.target + L"\"");
+  else luma::start(f.target);
 }
 LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   auto s = reinterpret_cast<Search*>(GetWindowLongPtrW(w, GWLP_USERDATA));
@@ -1888,8 +1935,8 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       auto h = s->view.hits[i];
       switch (h.act) {
         case Act::StartTab: q.tab = h.arg; q.scroll = 0; q.pick = -1; SetTimer(w, TimerIcons, 1, nullptr); InvalidateRect(w, nullptr, FALSE); break;
-        case Act::StartPin: if (h.arg < int(q.pins.size())) { auto t = q.pins[h.arg].target; s->close(); ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL); } break;
-        case Act::Folder: { auto t = h.arg == 3 ? std::wstring(L"ms-settings:") : known(h.arg == 0 ? FOLDERID_Documents : h.arg == 1 ? FOLDERID_Downloads : FOLDERID_Pictures); s->close(); ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL); break; }
+        case Act::StartPin: if (h.arg < int(q.pins.size())) { auto t = q.pins[h.arg].target; s->close(); luma::start(t); } break;
+        case Act::Folder: { auto t = h.arg == 3 ? std::wstring(L"ms-settings:") : known(h.arg == 0 ? FOLDERID_Documents : h.arg == 1 ? FOLDERID_Downloads : FOLDERID_Pictures); s->close(); luma::start(t); break; }
         case Act::Shutdown: case Act::Restart: case Act::Lock: case Act::Sleep: case Act::SignOut: s->session(h.act); break;
         default: s->open(h.arg, wp & MK_CONTROL);
       }
@@ -2468,17 +2515,20 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {
     double before = now_ms();
+    Slow::reset();
     TranslateMessage(&m);
     DispatchMessageW(&m);
     // Anything that holds the bar up is written down, with the message's number and nothing else.
-    if (double took = now_ms() - before; took > 400 && !smoke && !shell.folder.empty() && m.message != WM_RBUTTONUP) {
+    // "late" is a screen that took no new picture for that long, while Luma went on.
+    if (double took = now_ms() - before; (took > 400 || Slow::late > 400) && !smoke && !shell.folder.empty() && m.message != WM_RBUTTONUP) {
       FILE* f = nullptr;
       if (!_wfopen_s(&f, (shell.folder + L"\\slow.txt").c_str(), L"a") && f) {
         wchar_t c[64]{};
         GetClassNameW(m.hwnd, c, 64);
         SYSTEMTIME t;
         GetLocalTime(&t);
-        fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d %ls message %u/%llu took %.0f ms\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, c, m.message, ULONGLONG(m.wParam) & 0xFFFF, took);
+        fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d %ls message %u/%llu took %.0f ms, %hs %.0f ms, late %.0f ms\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, c, m.message, ULONGLONG(m.wParam) & 0xFFFF, took,
+          Slow::worst > 1 ? Slow::part : "drawing", Slow::worst, Slow::late);
         fclose(f);
       }
     }

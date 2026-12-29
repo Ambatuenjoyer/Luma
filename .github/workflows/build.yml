@@ -41,6 +41,9 @@ jobs:
       - name: Bars and fullscreen windows
         shell: powershell
         run: tests\bars.ps1
+      - name: Luma answers while the screen stands still
+        shell: powershell
+        run: tests\stalls.ps1
       - name: Pack
         shell: powershell
         run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }} -Setup
