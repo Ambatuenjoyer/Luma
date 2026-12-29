@@ -38,7 +38,7 @@
 #undef GetObject
 using namespace luma;
 constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
-constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14;
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15;
 
 // Off unless --log is given. Never records window titles.
 FILE* trace_file = nullptr;
@@ -267,7 +267,9 @@ struct Dock {
   void create();
   void reserve();
   int press = -1, from = 0; // App under the pressed button, and where the press began.
-  bool moving = false, peek = false;
+  bool moving = false;
+  bool under() const;
+  void cover(bool on);
   void place();
   void paint();
   void label();
@@ -315,6 +317,9 @@ struct Bar {
   ~Bar();
   void create();
   void reserve();
+  bool under() const;
+  void raise();
+  void cover(bool on);
   void place();
   void paint();
   static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -509,8 +514,8 @@ class Shell {
       if (GetMonitorInfoW(m, &i)) s.bars.push_back(std::make_unique<Bar>(s, m, (i.dwFlags & MONITORINFOF_PRIMARY) != 0));
       return TRUE;
     }, LPARAM(this));
-    for (auto& b : bars) b->create();
-    if (takeover || smoke) { dock = std::make_unique<Dock>(*this); dock->create(); }
+    for (auto& b : bars) { b->covered = full(b->monitor); b->create(); } // The screens may change while something is fullscreen.
+    if (takeover || smoke) { dock = std::make_unique<Dock>(*this); dock->covered = full(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); dock->create(); }
   }
   void redraw() {
     for (auto& b : bars) if (!b->covered) InvalidateRect(b->wnd, nullptr, FALSE);
@@ -534,8 +539,11 @@ class Shell {
     return pick;
   }
   // Start over a fullscreen program brings the bar and the taskbar along.
+  bool peeking = false;
   void peek(bool on);
+  bool full(HMONITOR);
   void cover();
+  void steady();
   // The person's order first, new icons behind.
   void read_tray() {
     if (!tray) return;
@@ -694,7 +702,9 @@ class Shell {
       GetClassNameW(w, cls, 64);
       DWORD pid = 0, tid = GetWindowThreadProcessId(w, &pid);
       // Title changes are only watched on the active window's thread, not system-wide.
-      naming = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, nullptr, on_window, pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+      // The same for its size: Steam Big Picture is in front first and fills the screen later.
+      static_assert(EVENT_OBJECT_LOCATIONCHANGE + 1 == EVENT_OBJECT_NAMECHANGE);
+      naming = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, nullptr, on_window, pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
       if (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Shell_TrayWnd")) InternalGetWindowText(w, s, 256);
     }
     // Start, Search and the notification panel are shell surfaces, not apps.
@@ -712,6 +722,7 @@ class Shell {
   }
   static void CALLBACK on_window(HWINEVENTHOOK, DWORD event, HWND w, LONG object, LONG, DWORD, DWORD) {
     if (!self || object != OBJID_WINDOW || w != GetForegroundWindow()) return;
+    if (event == EVENT_OBJECT_LOCATIONCHANGE) { SetTimer(self->hub, TimerCover, 100, nullptr); return; }
     if (event == EVENT_SYSTEM_FOREGROUND) {
       if (trace_file) { wchar_t c[64]{}; GetClassNameW(w, c, 64); trace("foreground %ls start %d", c, windows_start(w)); }
       // Windows' own Start still opens where Luma does not get the key, as in front of programs run as
@@ -1517,6 +1528,7 @@ class Shell {
           SetTimer(w, TimerApps, 120, nullptr); // Also looks whether a fullscreen program covers the new bars.
           return 0;
         }
+        if (wp == TimerCover) { KillTimer(w, wp); s.cover(); return 0; }
         if (wp == TimerApps) { KillTimer(w, TimerApps); s.refresh_apps(); s.cover(); return 0; }
         if (wp == TimerExplorer) { // Only at sign-in, until Explorer shows its taskbar.
           HWND now = NativeTaskbar::native();
@@ -1546,6 +1558,7 @@ class Shell {
         if (wp == TimerLive) { KillTimer(w, TimerLive); if (!s.live.empty()) s.ask(std::exchange(s.live, L"")); return 0; }
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
+          s.steady();
           if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
           // While its menu is open: every ten seconds, and every two while Nexus is away or still looks for games.
           if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || !g->online || g->missed || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
@@ -1584,28 +1597,61 @@ class Shell {
   }
 };
 
-// Windows tells an appbar when a fullscreen window comes and goes, but not reliably after its Start was open.
-void Shell::cover() {
-  HWND f = GetForegroundWindow();
-  DWORD pid = 0;
-  RECT r{};
-  wchar_t c[64]{};
-  if (smoke || !f || !GetWindowThreadProcessId(f, &pid) || pid == GetCurrentProcessId() || !GetWindowRect(f, &r)) return;
-  GetClassNameW(f, c, 64);
-  if (!wcscmp(c, L"Windows.UI.Core.CoreWindow") || !wcscmp(c, L"XamlExplorerHostIslandWindow") || !wcscmp(c, L"Shell_TrayWnd")) return;
-  HMONITOR mon = MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST);
+// Is this monitor taken by a fullscreen window? The window in front decides for its own monitor, the topmost app
+// window for every other one. Windows tells an appbar too, but not reliably, and never what was there before the bar.
+bool Shell::full(HMONITOR mon) {
   MONITORINFO i{sizeof i};
-  GetMonitorInfoW(mon, &i);
-  bool full = wcscmp(c, L"Progman") && wcscmp(c, L"WorkerW") && IsWindowVisible(f) && !IsIconic(f) && r.left <= i.rcMonitor.left && r.top <= i.rcMonitor.top && r.right >= i.rcMonitor.right && r.bottom >= i.rcMonitor.bottom;
-  for (auto& b : bars) if (b->covered != full && MonitorFromWindow(b->wnd, MONITOR_DEFAULTTONEAREST) == mon) SendMessageW(b->wnd, WM_APPBAR, ABN_FULLSCREENAPP, full);
-  if (dock && dock->wnd && dock->covered != full && mon == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)) SendMessageW(dock->wnd, WM_APPBAR, ABN_FULLSCREENAPP, full);
+  if (smoke || !GetMonitorInfoW(mon, &i)) return false;
+  struct Look { HMONITOR mon; RECT m; bool full; } look{mon, i.rcMonitor, false};
+  static auto fills = [](HWND w, RECT const& m) {
+    RECT r{};
+    if (!GetWindowRect(w, &r)) return false;
+    // A maximized window reaches over the edges with its frame while no space is reserved for the bar. That is not fullscreen.
+    if (IsZoomed(w) && (GetWindowLongPtrW(w, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && r.left < m.left && r.top < m.top) return false;
+    return r.left <= m.left + 2 && r.top <= m.top + 2 && r.right >= m.right - 2 && r.bottom >= m.bottom - 2; // Some leave a row free.
+  };
+  static auto ours = [](HWND w) { DWORD pid = 0; return !GetWindowThreadProcessId(w, &pid) || pid == GetCurrentProcessId(); };
+  static auto desktop = [](wchar_t const* c) { return !wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW"); };
+  HWND f = GetForegroundWindow();
+  wchar_t c[64]{};
+  RECT r{};
+  DWORD cloaked = 0;
+  if (f) { GetClassNameW(f, c, 64); GetWindowRect(f, &r); DwmGetWindowAttribute(f, DWMWA_CLOAKED, &cloaked, sizeof cloaked); }
+  bool shell_part = desktop(c);
+  for (auto part : {L"Windows.UI.Core.CoreWindow", L"XamlExplorerHostIslandWindow", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"}) shell_part |= !wcscmp(c, part);
+  if (f && !shell_part && !cloaked && !ours(f) && IsWindowVisible(f) && !IsIconic(f) && r.right - r.left > 1 && r.bottom - r.top > 1 &&
+      MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST) == mon) return fills(f, i.rcMonitor);
+  EnumWindows([](HWND w, LPARAM p) -> BOOL { // From the top down.
+    auto& l = *reinterpret_cast<Look*>(p);
+    wchar_t c[64]{};
+    GetClassNameW(w, c, 64);
+    if (desktop(c) && IsWindowVisible(w)) return FALSE; // "Show desktop" puts it above the windows.
+    if (ours(w) || IsIconic(w) || !Apps::on_taskbar(w) || MonitorFromWindow(w, MONITOR_DEFAULTTONULL) != l.mon) return TRUE;
+    l.full = fills(w, l.m);
+    return FALSE;
+  }, LPARAM(&look));
+  return look.full;
+}
+void Shell::cover() {
+  if (smoke) return;
+  for (auto& b : bars) if (bool on = full(b->monitor); on != b->covered) b->cover(on);
+  if (dock) if (bool on = full(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); on != dock->covered) dock->cover(on);
+}
+// Every two seconds: puts right what a switch of screens or a restart of Explorer left behind without telling.
+void Shell::steady() {
+  if (smoke || switching) return;
+  if (explorer && takeover) NativeTaskbar::keep_hidden();
+  for (auto& b : bars) if (!b->reserved && explorer) { b->reserve(); if (b->reserved) b->place(); }
+  if (dock) dock->reserve();
+  cover();
+  auto sunk = [](HWND w) { return !(GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST); };
+  for (auto& b : bars) if (!b->under() && sunk(b->wnd)) { trace("bar was sunk"); b->raise(); }
+  if (dock && !dock->under() && sunk(dock->wnd)) { trace("dock was sunk"); dock->place(); }
 }
 void Shell::peek(bool on) {
-  for (auto& b : bars) if (b->covered) {
-    SetWindowPos(b->wnd, on ? HWND_TOPMOST : HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    InvalidateRect(b->wnd, nullptr, FALSE);
-  }
-  if (dock && dock->peek != on) { dock->peek = on; if (dock->covered) dock->place(); }
+  if (std::exchange(peeking, on) == on) return;
+  for (auto& b : bars) if (b->covered) b->raise();
+  if (dock && dock->covered) dock->place();
 }
 void Search::toggle(bool start, Bar* side) {
   if (wnd) { bool same = query.start == start; close(); if (same) return; }
@@ -1870,6 +1916,16 @@ void Bar::reserve() {
   APPBARDATA a{sizeof a, wnd, WM_APPBAR};
   reserved = SHAppBarMessage(ABM_NEW, &a) != 0;
 }
+bool Bar::under() const { return covered && !shell.peeking; } // Behind a fullscreen window.
+void Bar::raise() {
+  SetWindowPos(wnd, under() ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  if (!under()) InvalidateRect(wnd, nullptr, FALSE);
+}
+void Bar::cover(bool on) {
+  trace("bar covered %d", on);
+  covered = on;
+  raise();
+}
 void Bar::place() {
   if (placing || !wnd || shell.switching) return; // Its monitor may be gone, and Explorer would keep space free in the wrong place.
   placing = true;
@@ -1887,7 +1943,7 @@ void Bar::place() {
     SHAppBarMessage(ABM_SETPOS, &a);
     r = a.rc;
   } else { GetWindowRect(wnd, &r); r.bottom = r.top + h; }
-  SetWindowPos(wnd, covered ? HWND_BOTTOM : HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+  SetWindowPos(wnd, under() ? HWND_BOTTOM : HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
   InvalidateRect(wnd, nullptr, FALSE);
   placing = false;
 }
@@ -1904,11 +1960,7 @@ LRESULT CALLBACK Bar::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   switch (m) {
     case WM_APPBAR:
       if (wp == ABN_POSCHANGED) b->place();
-      if (wp == ABN_FULLSCREENAPP) {
-        b->covered = lp != 0;
-        SetWindowPos(w, b->covered ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if (!b->covered) InvalidateRect(w, nullptr, FALSE);
-      }
+      if (wp == ABN_FULLSCREENAPP) SetTimer(b->shell.hub, TimerCover, 100, nullptr); // Only a hint: Shell::full looks itself.
       return 0;
     case WM_PAINT: ValidateRect(w, nullptr); b->paint(); return 0;
     case WM_ERASEBKGND: return 1;
@@ -1974,9 +2026,10 @@ bool Dock::crowded() const {
   return false;
 }
 void Dock::show() {
-  trace("dock show, away %d covered %d peek %d", away, covered, peek);
-  if (!wnd || (covered && !peek) || !std::exchange(away, false)) return; // Behind a fullscreen window it stays away.
+  trace("dock show, away %d covered %d peek %d", away, covered, shell.peeking);
+  if (!wnd || under() || !std::exchange(away, false)) return; // Behind a fullscreen window it stays away.
   shell.glides.start(wnd, zone.bottom - zone.top, 0, shell.theme.motion + 90);
+  SetWindowPos(wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // Above other windows that stay on top.
   ShowWindow(wnd, SW_SHOWNOACTIVATE);
   InvalidateRect(wnd, nullptr, FALSE);
 }
@@ -2005,6 +2058,13 @@ LRESULT CALLBACK Dock::edge_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
   return DefWindowProcW(w, m, wp, lp);
 }
+bool Dock::under() const { return covered && !shell.peeking; }
+void Dock::cover(bool on) {
+  trace("dock covered %d", on);
+  covered = on;
+  place();
+  if (!on) settle();
+}
 void Dock::place() {
   if (placing || !wnd || shell.switching) return;
   placing = true;
@@ -2022,10 +2082,10 @@ void Dock::place() {
   if (edge && !shell.smoke) {
     // Only as wide as the dock and a bit, so corners and side panels keep their own edge.
     int half = (std::max)(w, int(600 * s)) / 2, mid = (r.left + r.right) / 2;
-    SetWindowPos(edge, HWND_TOPMOST, mid - half, r.bottom - 2, 2 * half, 2, SWP_NOACTIVATE | (covered && !peek ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+    SetWindowPos(edge, HWND_TOPMOST, mid - half, r.bottom - 2, 2 * half, 2, SWP_NOACTIVATE | (under() ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
   }
   int left = (r.left + r.right - w) / 2;
-  SetWindowPos(wnd, covered && !peek ? HWND_BOTTOM : HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE | (shell.glides.rest(wnd, left, top) ? SWP_NOMOVE : 0));
+  SetWindowPos(wnd, under() ? HWND_BOTTOM : HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE | (shell.glides.rest(wnd, left, top) ? SWP_NOMOVE : 0));
   InvalidateRect(wnd, nullptr, FALSE);
   placing = false;
 }
@@ -2053,11 +2113,7 @@ LRESULT CALLBACK Dock::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   switch (m) {
     case WM_APPBAR:
       if (wp == ABN_POSCHANGED) d->place();
-      if (wp == ABN_FULLSCREENAPP) {
-        d->covered = lp != 0;
-        trace("dock covered %d", d->covered);
-        d->place();
-      }
+      if (wp == ABN_FULLSCREENAPP) SetTimer(d->shell.hub, TimerCover, 100, nullptr);
       return 0;
     case WM_PAINT: ValidateRect(w, nullptr); d->paint(); return 0;
     case WM_ERASEBKGND: return 1;

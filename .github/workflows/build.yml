@@ -36,6 +36,9 @@ jobs:
       - name: Switch the screen to other sizes
         shell: powershell
         run: tests\display.ps1
+      - name: Bars and fullscreen windows
+        shell: powershell
+        run: tests\bars.ps1
       - name: Pack
         shell: powershell
         run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }} -Setup

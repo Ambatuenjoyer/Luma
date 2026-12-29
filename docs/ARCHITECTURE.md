@@ -27,7 +27,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Windows' own Start | Kept closed | `WinKey` answers the key and Ctrl+Esc first. In front of programs run as administrator that needs the helper in `keys/`; without it Luma sees Start come to the front, closes it and opens its own. |
 | Key helper (`keys/`) | Own program, optional, **administrator rights** | Same code as the shell (`shell/winkey.hpp`). Installed by `install/keys.ps1` into Program Files and started by a scheduled task. |
 | Right-click menu (`menu/`) | Own program | Documented low-level mouse hook and shell interfaces. Shift + right-click opens Microsoft's. A click handed back to Windows is noted with its reason in `%LOCALAPPDATA%\Luma\menu.txt`. |
-| Wallpaper (`wallpaper/`) | Own program, **undocumented** place | Its window lies behind the desktop icons, inside Explorer's `Progman`. It reads the picture set in Windows and follows changes; the setting itself stays untouched. The depth of a picture lies in `%LOCALAPPDATA%\Luma\wallpaper`. `wallpaper/photo.py` makes it for mountain photos with a forest in front; without one, lower counts as nearer. |
+| Wallpaper (`wallpaper/`) | Own program, **undocumented** place | Its window lies behind the desktop icons, inside Explorer's `Progman`. It reads the picture set in Windows and follows changes; the setting itself stays untouched. The depth of a picture lies in `%LOCALAPPDATA%\Luma\wallpaper`. `wallpaper/photo.py` makes it for mountain photos with a forest in front; without one, lower counts as nearer. A rendered scene made for one desktop is cropped for others, such as a single TV. When the monitors change, its windows leave Explorer at once and return a second after the last change, with their pictures already loaded. |
 | Workspace list and switching | Undocumented | Windows has no public API for this. Reads Explorer's registry state and sends Ctrl+Win+Arrow. Isolated in `Desktops` in `shell/system.hpp`. |
 | Start (`Search` in `main.cpp`) | Own window | Pinned and all apps, recent files, search, session buttons. Pins are in `%LOCALAPPDATA%\Luma\start.txt`; Windows has no public API to read its own Start pins. |
 | Windows key, Win+S, Win+N, Win+A | Own, with `--dock` | Documented low-level keyboard hook (`WinKey` in `winkey.hpp`). It compares key codes and stores nothing. While a program run as administrator is in front, Windows does not pass it keys; that is what the key helper is for. `--keep-windows-key` turns it off. |
@@ -56,6 +56,10 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 - `main.cpp`: windows, input, AppBar, animation and lifecycle.
 
 The colours are in `themes/graphite.json`. The installer copies it next to the shell as `state.json`, which is read at startup; `--theme FILE` takes another one.
+
+## Fullscreen windows
+
+`Shell::full` decides per monitor whether the bar and the dock step back: the window in front for its own monitor, the topmost app window for the others. Windows' own appbar message is only a hint to look again. Luma also looks when the window in front changes or changes its size, before it builds the bars anew for other screens, and every two seconds (`Shell::steady`), which also hides an Explorer taskbar that came back and asks for lost space again. `tests/bars.ps1` tries this.
 
 ## Games
 

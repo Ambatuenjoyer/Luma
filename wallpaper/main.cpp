@@ -296,11 +296,11 @@ static void cover(std::vector<Screen>& all) { // a maximized or fullscreen windo
 }
 static std::vector<Screen> monitors() { std::vector<Screen> all; EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR, HDC, LPRECT r, LPARAM p) { ((std::vector<Screen>*)p)->emplace_back().r = *r; return TRUE; }, (LPARAM)&all); return all; }
 static std::wstring layout() { std::wstring s; for (auto& m : monitors()) for (long v : {m.r.left, m.r.top, m.r.right, m.r.bottom}) s += std::to_wstring(v) + L" "; return s; }
-struct Windows { std::vector<Screen> all; HWND ctl = nullptr; void drop() { for (auto& s : all) if (IsWindow(s.wnd)) DestroyWindow(s.wnd); all.clear(); } ~Windows() { drop(); if (ctl) DestroyWindow(ctl); } }; // gone also after a fault
+struct Live { std::vector<Screen> all; HWND ctl = nullptr; void drop() { for (auto& s : all) if (IsWindow(s.wnd)) DestroyWindow(s.wnd); all.clear(); } ~Live() { drop(); if (ctl) DestroyWindow(ctl); } }; // gone also after a fault
 static int run(Gpu& g, Album& f) {
   HINSTANCE in = GetModuleHandleW(nullptr); WNDCLASSW a{}; a.lpfnWndProc = surface; a.hInstance = in; a.lpszClassName = Class; RegisterClassW(&a); a.lpfnWndProc = control; a.lpszClassName = Control; RegisterClassW(&a);
   g_taskbar = RegisterWindowMessageW(L"TaskbarCreated"); HWND ctl = CreateWindowExW(WS_EX_TOOLWINDOW, Control, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, in, nullptr); if (!ctl) return 5;
-  Windows mine; mine.ctl = ctl; auto& all = mine.all; std::wstring built, seen; g_rebuild = true;
+  Live mine; mine.ctl = ctl; auto& all = mine.all; std::wstring built, seen; g_rebuild = true;
   HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   RECT desktop{}; Desk d; POINT last{-99999, 0}; ULONGLONG checked = 0, before = 0; bool moving = false;
   for (;;) {

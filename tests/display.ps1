@@ -59,14 +59,23 @@ $run=@()
 try{
  if(![D]::Wallpaper("$t\picture.png")){throw 'The wallpaper was not set'}
  $run+=Start-Process "$repo\local\shell\luma-shell.exe" "--dock --log `"$t\shell.log`"" -PassThru
+ $wall=Start-Process "$repo\local\wallpaper\luma-wallpaper.exe" "--windows --log `"$t\first.log`"" -PassThru
+ Until 'the wallpaper tells where it wants its depth' 25 {(Get-Content "$t\first.log" -Raw) -match 'expected in (\S.*?)\r?\n'}
+ $scene=([regex]'expected in (\S.*?)\r?\n').Match((Get-Content "$t\first.log" -Raw)).Groups[1].Value
+ Start-Process "$repo\local\wallpaper\luma-wallpaper.exe" --exit -Wait;$wall.WaitForExit()
+ # A rendered scene for this one size. The other sizes should use it too.
+ New-Item -ItemType Directory -Force $scene|Out-Null
+ foreach($n in 'color-0','color-1','color-2','depth','depth-1','depth-2'){$p=New-Object Drawing.Bitmap ([int]$first.W+96),([int]$first.H+96);$g=[Drawing.Graphics]::FromImage($p);$g.Clear([Drawing.Color]::DimGray);$p.Save("$scene\$n.png");$g.Dispose();$p.Dispose()}
  $run+=Start-Process "$repo\local\wallpaper\luma-wallpaper.exe" "--windows --log `"$t\wallpaper.log`"" -PassThru
  Fits $start
  foreach($s in $others+$start){$w,$h=$s -split 'x';if([D]::Set($w,$h)){throw "Windows refused $s"};Fits $s}
  # There and back at once, before anything has settled.
  foreach($s in $others[0],$start,$others[0]){$w,$h=$s -split 'x';[void][D]::Set($w,$h);Start-Sleep -Milliseconds 300}
  Fits $others[0]
+ $uses=@(Get-Content "$t\wallpaper.log"|Select-String 'screen \d+x\d+ uses (\S+)'|ForEach-Object{$_.Matches[0].Groups[1].Value}|Select-Object -Unique)
+ if("$uses" -ne (Split-Path $scene -Leaf)){throw "FAILED the scene is not kept on every size: $uses"};'ok    the scene keeps its depth on every size'
  if($run|Where-Object HasExited){throw 'FAILED a part of Luma ended'}
- "ok    both still run";Get-Content "$t\wallpaper.log"|Select-String 'attached|FAILED|moved|changed|know'|Out-Host
+ "ok    both still run";Get-Content "$t\wallpaper.log"|Select-String 'screen|attached|FAILED|moved|changed|know'|Out-Host
 }finally{
  [void][D]::Set($first.W,$first.H)
  Start-Process "$repo\local\wallpaper\luma-wallpaper.exe" --exit -Wait;Start-Process "$repo\local\shell\luma-shell.exe" --exit -Wait
