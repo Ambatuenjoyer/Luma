@@ -18,7 +18,7 @@ namespace Gdiplus { using std::max; using std::min; }
 class Skin {
 public:
   static constexpr COLORREF Back = RGB(13, 13, 15), Hover = RGB(43, 43, 48), Text = RGB(236, 237, 240), Dim = RGB(112, 113, 120), Line = RGB(42, 42, 47);
-  struct Row { std::wstring text, keys; HBITMAP icon = nullptr; wchar_t glyph = 0; bool line = false, sub = false, foreign = false, callback = false, danger = false; ULONG_PTR data = 0; UINT id = 0; };
+  struct Row { std::wstring text, keys; HBITMAP icon = nullptr; wchar_t glyph = 0; bool line = false, sub = false, foreign = false, callback = false, danger = false; ULONG_PTR data = 0; UINT id = 0, type = 0; HBITMAP bitmap = nullptr; };
   std::function<wchar_t(UINT id, std::wstring const& text)> glyph;           // picks a line icon for an entry
   std::function<bool(UINT, WPARAM, LPARAM, LRESULT*)> foreign;               // lets a shell extension fill or draw its own part
 
@@ -38,16 +38,25 @@ public:
     for (int i = 0, n = GetMenuItemCount(m); i < n; i++) {
       wchar_t t[512]{}; MENUITEMINFOW q{sizeof q}; q.fMask = MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_BITMAP | MIIM_DATA; q.dwTypeData = t; q.cch = 511; if (!GetMenuItemInfoW(m, i, TRUE, &q)) continue;
       if (q.fType & MFT_OWNERDRAW && std::any_of(rows_.begin(), rows_.end(), [&](Row& r) { return (ULONG_PTR)&r == q.dwItemData; })) continue;
-      Row& r = rows_.emplace_back(); r.text = t; r.line = q.fType & MFT_SEPARATOR; r.sub = q.hSubMenu; r.id = q.wID; r.data = q.dwItemData; r.foreign = (q.fType & MFT_OWNERDRAW) && r.text.empty() && !r.line;
+      Row& r = rows_.emplace_back(); r.text = t; r.line = q.fType & MFT_SEPARATOR; r.sub = q.hSubMenu; r.id = q.wID; r.data = q.dwItemData; r.type = q.fType; r.bitmap = q.hbmpItem; r.foreign = (q.fType & MFT_OWNERDRAW) && r.text.empty() && !r.line;
       if (auto tab = r.text.find(L'\t'); tab != r.text.npos) { r.keys = r.text.substr(tab + 1); r.text.resize(tab); }
       r.callback = q.hbmpItem == HBMMENU_CALLBACK; if (q.hbmpItem && !r.callback && (UINT_PTR)q.hbmpItem > 16) r.icon = q.hbmpItem;
       if (glyph && !r.line) r.glyph = glyph(r.id, r.text);
       q.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_BITMAP; q.fType = (q.fType & (MFT_SEPARATOR | MFT_RADIOCHECK)) | MFT_OWNERDRAW; q.dwItemData = (ULONG_PTR)&r; q.hbmpItem = nullptr; SetMenuItemInfoW(m, i, TRUE, &q);
     }
   }
+  // Gives the entries back as their makers left them. Windows' New menu finds the file to make in the data of the entry,
+  // so this comes before an extension fills its menu again and before a command runs.
+  void undress(HMENU m, bool deep = true) {
+    for (int i = 0, n = GetMenuItemCount(m); i < n; i++) {
+      MENUITEMINFOW q{sizeof q}; q.fMask = MIIM_FTYPE | MIIM_SUBMENU | MIIM_DATA; if (!GetMenuItemInfoW(m, i, TRUE, &q)) continue; if (deep && q.hSubMenu) undress(q.hSubMenu);
+      auto r = std::find_if(rows_.begin(), rows_.end(), [&](Row& x) { return (ULONG_PTR)&x == q.dwItemData; }); if (!(q.fType & MFT_OWNERDRAW) || r == rows_.end()) continue;
+      q.fMask = MIIM_FTYPE | MIIM_DATA | MIIM_BITMAP; q.fType = r->type; q.dwItemData = r->data; q.hbmpItem = r->bitmap; SetMenuItemInfoW(m, i, TRUE, &q);
+    }
+  }
   // For the window that owns the menu. True when the message was handled.
   bool message(HWND, UINT msg, WPARAM w, LPARAM l, LRESULT* out) {
-    if (msg == WM_INITMENUPOPUP && !HIWORD(l)) { if (foreign) foreign(msg, w, l, out); dress((HMENU)w); *out = 0; return true; }
+    if (msg == WM_INITMENUPOPUP && !HIWORD(l)) { if (foreign) { undress((HMENU)w, false); foreign(msg, w, l, out); } dress((HMENU)w); *out = 0; return true; }
     if (msg == WM_MEASUREITEM) { auto m = (MEASUREITEMSTRUCT*)l; if (m->CtlType != ODT_MENU) return false; Row& r = *(Row*)m->itemData; SIZE s = measure(r, m->itemID); m->itemWidth = s.cx; m->itemHeight = s.cy; *out = TRUE; return true; }
     if (msg == WM_DRAWITEM) { auto d = (DRAWITEMSTRUCT*)l; if (d->CtlType != ODT_MENU) return false; draw(*d, *(Row*)d->itemData); *out = TRUE; return true; }
     if (msg == WM_MENUCHAR) { *out = find((HMENU)l, (wchar_t)LOWORD(w)); return true; }
