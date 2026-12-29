@@ -144,6 +144,7 @@ Home Assistant would belong behind the same protocol.
 - Per-monitor workspaces are not possible with Windows virtual desktops, which span all monitors.
 - The lock screen has no supported way to be replaced.
 - A guard process starts the shell again after a crash. After three restarts in a row, each within a minute, it brings the Windows taskbar back instead.
+- Ten seconds after a switch to other monitors, such as from the desk to a TV, the shell starts Explorer again (`restart_explorer`), because Explorer often keeps the old scale and places. It waits while Explorer copies files or a fullscreen program runs. Another resolution on the same monitors does not count.
 - Exclusive-fullscreen games cannot be covered by the bar or Start.
 
 ## Commands

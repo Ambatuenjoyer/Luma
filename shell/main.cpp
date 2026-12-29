@@ -5,6 +5,7 @@
 //   luma-shell --restore-taskbar  bring the Windows taskbar back by hand
 //   luma-shell --exit [--updating]  close a running instance and release its screen space; the updater keeps the Windows taskbar hidden
 //   luma-shell --open [lights|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
+//   luma-shell --restart-explorer  what the running instance does by itself after a switch to other monitors
 //   luma-shell --told [updated|current|failed]  used by the updater: show how it went
 //   luma-shell --keep-windows-key  leave the Windows key to Windows
 //   luma-shell --lights NAME  use another local pipe for lighting, for tests
@@ -30,6 +31,7 @@
 #include <windowsx.h>
 #include <powrprof.h>
 #include <psapi.h>
+#include <restartmanager.h>
 #include <atomic>
 #include <cstdio>
 #include <share.h>
@@ -38,7 +40,8 @@
 #undef GetObject
 using namespace luma;
 constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
-constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15;
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15, TimerSetup = 16;
+constexpr UINT AfterSwitch = 10000; // Explorer starts again this long after the last change of the monitors.
 
 // Off unless --log is given. Never records window titles.
 FILE* trace_file = nullptr;
@@ -337,6 +340,8 @@ class Shell {
   int looked = 0;
   bool keys_held = false;
   bool switching = false; // Monitors are changing: bars and dock stay as they are until build().
+  std::wstring setup = monitors(); // The monitors in use when Explorer last started or was looked at.
+  bool stale = false; // They changed since, and Explorer has not been started again yet.
   std::wstring screens; // The monitors as last seen, see layout().
   UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   std::vector<std::unique_ptr<Bar>> bars;
@@ -493,6 +498,62 @@ class Shell {
     SetTimer(hub, TimerApps, 120, nullptr);
   }
 
+  // Which monitors are in use, whatever their size. Empty while there is none, for example asleep.
+  static std::wstring monitors() {
+    std::vector<std::wstring> all;
+    DISPLAY_DEVICEW card{sizeof card};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &card, 0); i++) {
+      if (!(card.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+      DISPLAY_DEVICEW m{sizeof m};
+      for (DWORD j = 0; EnumDisplayDevicesW(card.DeviceName, j, &m, EDD_GET_DEVICE_INTERFACE_NAME); j++) if (m.StateFlags & DISPLAY_DEVICE_ACTIVE) all.push_back(m.DeviceID);
+    }
+    std::sort(all.begin(), all.end());
+    std::wstring s;
+    for (auto& m : all) s += m + L"\n";
+    return s;
+  }
+  // After a switch to other monitors Explorer starts again: it often keeps the old scale and places.
+  // Not for another size of the same ones, as games ask for.
+  void settled() {
+    KillTimer(hub, TimerSetup);
+    auto now = monitors();
+    if (now.empty()) return; // The next change starts the wait again.
+    if (std::exchange(setup, now) != now) stale = true;
+    if (!stale) return;
+    bool busy = FindWindowW(L"OperationStatusWindow", nullptr) != nullptr; // Explorer is copying, which a restart would break off.
+    for (auto& b : bars) busy |= b->covered; // A game or Big Picture could lose the focus.
+    trace("other monitors, busy %d", busy);
+    if (busy) { SetTimer(hub, TimerSetup, AfterSwitch, nullptr); return; }
+    stale = false;
+    restart_explorer();
+  }
+  // Through the Restart Manager, as installers do: Explorer saves its state and closes by itself.
+  static void restart_explorer() {
+    static std::atomic<bool> running = false;
+    HWND tray = NativeTaskbar::native();
+    DWORD pid = 0;
+    if (tray) GetWindowThreadProcessId(tray, &pid);
+    if (!pid || running.exchange(true)) return;
+    trace("explorer restarts");
+    std::thread([pid, tray] {
+      auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+      DWORD session = 0, failed = ERROR_INVALID_HANDLE;
+      wchar_t key[CCH_RM_SESSION_KEY + 1]{};
+      RM_UNIQUE_PROCESS it{pid, {}};
+      FILETIME a, b, c;
+      bool open = process && GetProcessTimes(process, &it.ProcessStartTime, &a, &b, &c) && !RmStartSession(&session, 0, key);
+      if (open && !(failed = RmRegisterResources(session, 0, nullptr, 1, &it, 0, nullptr))) failed = RmShutdown(session, 0, nullptr);
+      if (failed && process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT) TerminateProcess(process, 1); // Windows itself starts it again then.
+      DWORD back = open && !failed ? RmRestart(session, 0, nullptr) : failed;
+      if (open) RmEndSession(session);
+      if (process) CloseHandle(process);
+      auto up = [&] { for (int i = 0; i < 50; i++) { HWND now = NativeTaskbar::native(); if (now && now != tray) return true; Sleep(200); } return false; };
+      bool there = up();
+      if (!there && !NativeTaskbar::native()) { ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL); there = up(); }
+      trace("explorer closed %lu started %lu, there %d", failed, back, there);
+      running = false;
+    }).detach();
+  }
   // Every monitor with its place, size and scale.
   static std::wstring layout() {
     std::wstring s;
@@ -1513,7 +1574,7 @@ class Shell {
       }
       case WM_TRAY: if (s.carried.empty()) s.read_tray(); return 0;
       case WM_GLIDE: s.glides.frame(); return 0;
-      case WM_DISPLAYCHANGE: s.switching = true; SetTimer(w, TimerRebuild, 500, nullptr); return 0;
+      case WM_DISPLAYCHANGE: s.switching = true; SetTimer(w, TimerRebuild, 500, nullptr); if (s.takeover) SetTimer(w, TimerSetup, AfterSwitch, nullptr); return 0;
       case WM_TIMER:
         if (wp == TimerRebuild) {
           // A switch, for example from the desk to a TV, comes in steps and the scale last. Look again until nothing changes any more.
@@ -1528,6 +1589,7 @@ class Shell {
           SetTimer(w, TimerApps, 120, nullptr); // Also looks whether a fullscreen program covers the new bars.
           return 0;
         }
+        if (wp == TimerSetup) { s.settled(); return 0; }
         if (wp == TimerCover) { KillTimer(w, wp); s.cover(); return 0; }
         if (wp == TimerApps) { KillTimer(w, TimerApps); s.refresh_apps(); s.cover(); return 0; }
         if (wp == TimerExplorer) { // Only at sign-in, until Explorer shows its taskbar.
@@ -1584,6 +1646,7 @@ class Shell {
         if (wp == 20) { s.notice(L"Luma was updated", L"You have the newest version"); return 0; }
         if (wp == 21) { s.notice(L"Luma is up to date", L"You have the newest version"); return 0; }
         if (wp == 22) { s.notice(L"Luma was not updated", L"The version you have stays"); return 0; }
+        if (wp == 23) { Shell::restart_explorer(); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
           s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : Page::Overview);
@@ -2329,6 +2392,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_OPEN, how == L"updated" ? 20 : how == L"current" ? 21 : 22, 0);
     return 0;
   }
+  if (has(L"--restart-explorer")) { auto w = FindWindowW(HubClass, nullptr); if (w) PostMessageW(w, WM_OPEN, 23, 0); return w ? 0 : 5; }
   int again = _wtoi(after(L"--again").c_str());
   if (has(L"--guard")) return NativeTaskbar::guard(DWORD(_wtoi(after(L"--guard").c_str())), HubClass, again, has(L"--keep-windows-key") ? L"--dock --keep-windows-key" : L"--dock");
   if (has(L"--restore-taskbar")) { NativeTaskbar::restore(); return 0; }

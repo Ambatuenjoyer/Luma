@@ -74,6 +74,15 @@ try{
  Fits $others[0]
  $uses=@(Get-Content "$t\wallpaper.log"|Select-String 'screen \d+x\d+ uses (\S+)'|ForEach-Object{$_.Matches[0].Groups[1].Value}|Select-Object -Unique)
  if("$uses" -ne (Split-Path $scene -Leaf)){throw "FAILED the scene is not kept on every size: $uses"};'ok    the scene keeps its depth on every size'
+ # Only other monitors restart Explorer, not another size. This machine has one monitor, so the restart itself is asked for.
+ function Desktop{(Get-Process explorer -ErrorAction SilentlyContinue|Sort-Object Id|ForEach-Object Id) -join ' '}
+ $old=Desktop;Start-Sleep 12
+ if((Desktop) -ne $old -or (Get-Content "$t\shell.log" -Raw) -match 'explorer restarts'){throw 'FAILED another size alone restarted Explorer'};'ok    another size alone leaves Explorer running'
+ Start-Process "$repo\local\shell\luma-shell.exe" --restart-explorer -Wait
+ Until 'Explorer started again' 60 {(Get-Content "$t\shell.log" -Raw) -match 'explorer closed \d+ started \d+, there 1' -and (Desktop) -and (Desktop) -ne $old}
+ Get-Content "$t\shell.log"|Select-String 'explorer (closed|restarts)'|Out-Host
+ Start-Sleep 3
+ Fits $others[0]
  if($run|Where-Object HasExited){throw 'FAILED a part of Luma ended'}
  "ok    both still run";Get-Content "$t\wallpaper.log"|Select-String 'screen|attached|FAILED|moved|changed|know'|Out-Host
 }finally{
