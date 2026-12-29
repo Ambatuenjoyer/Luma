@@ -15,7 +15,7 @@
 #include <mutex>
 #include <thread>
 namespace luma {
-constexpr UINT WM_AUDIO = WM_APP + 1, WM_NETWORK = WM_APP + 2, WM_DESKTOPS = WM_APP + 3, WM_LIGHTS = WM_APP + 4, WM_MEDIA = WM_APP + 5;
+constexpr UINT WM_AUDIO = WM_APP + 1, WM_NETWORK = WM_APP + 2, WM_DESKTOPS = WM_APP + 3, WM_LIGHTS = WM_APP + 4, WM_MEDIA = WM_APP + 5, WM_RADIO = WM_APP + 11;
 
 // UNDOCUMENTED, replaceable: Windows has no public API to choose the output device. This is the interface its own settings use.
 struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) OutputPolicy : IUnknown {
@@ -43,31 +43,44 @@ class Audio {
     HRESULT __stdcall OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) noexcept override { return S_OK; }
   };
   com_ptr<Events> events;
+  bool looking = false, again = false;
  public:
+  struct State { com_ptr<IAudioEndpointVolume> endpoint; std::vector<Output> outputs; };
   explicit Audio(HWND w) : owner(w), events(winrt::make_self<Events>(w)) {
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))))
       devices->RegisterEndpointNotificationCallback(events.get());
-    open();
+    take(look(devices)); // Only at the start; later changes go through open().
   }
   ~Audio() {
     if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
     if (devices) devices->UnregisterEndpointNotificationCallback(events.get());
   }
+  // Devices that come and go can keep Windows' sound service busy for seconds, so it is asked on a thread of its own.
+  // Replies with WM_AUDIO 2 and an owned State, for take().
   void open() {
-    if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
-    endpoint = nullptr;
-    com_ptr<IMMDevice> d;
-    if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, d.put())) &&
-        SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, endpoint.put_void())))
-      endpoint->RegisterControlChangeNotify(events.get());
-    list(d.get());
+    if (looking) { again = true; return; }
+    looking = true;
+    std::thread([w = owner, devices = devices] {
+      auto s = new State(look(devices));
+      if (!PostMessageW(w, WM_AUDIO, 2, LPARAM(s))) delete s;
+    }).detach();
   }
-  void list(IMMDevice* current) {
-    outputs.clear();
+  void take(State s) {
+    if (auto old = std::exchange(endpoint, std::move(s.endpoint))) std::thread([old, events = events] { old->UnregisterControlChangeNotify(events.get()); }).detach();
+    if (endpoint) endpoint->RegisterControlChangeNotify(events.get());
+    outputs = std::move(s.outputs);
+    looking = false;
+    if (std::exchange(again, false)) open(); // Something changed meanwhile.
+  }
+  static State look(com_ptr<IMMDeviceEnumerator> const& devices) {
+    State s;
+    com_ptr<IMMDevice> current;
+    if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, current.put())) &&
+        FAILED(current->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, s.endpoint.put_void()))) s.endpoint = nullptr;
     auto id = [](IMMDevice* d) { LPWSTR s = nullptr; std::wstring out; if (d && SUCCEEDED(d->GetId(&s))) { out = s; CoTaskMemFree(s); } return out; };
     com_ptr<IMMDeviceCollection> all;
     UINT n = 0;
-    if (!devices || FAILED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, all.put())) || FAILED(all->GetCount(&n))) return;
+    if (!devices || FAILED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, all.put())) || FAILED(all->GetCount(&n))) return s;
     static constexpr PROPERTYKEY Name{{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14}; // PKEY_Device_FriendlyName
     for (UINT i = 0; i < n; i++) {
       com_ptr<IMMDevice> d;
@@ -75,9 +88,10 @@ class Audio {
       if (FAILED(all->Item(i, d.put())) || FAILED(d->OpenPropertyStore(STGM_READ, store.put()))) continue;
       PROPVARIANT v;
       PropVariantInit(&v);
-      if (SUCCEEDED(store->GetValue(Name, &v)) && v.vt == VT_LPWSTR) outputs.push_back({id(d.get()), v.pwszVal, id(d.get()) == id(current)});
+      if (SUCCEEDED(store->GetValue(Name, &v)) && v.vt == VT_LPWSTR) s.outputs.push_back({id(d.get()), v.pwszVal, id(d.get()) == id(current.get())});
       PropVariantClear(&v);
     }
+    return s;
   }
   // For everything, as in Windows' own settings: media, system sounds and calls.
   static bool choose(std::wstring const& id) {
@@ -108,15 +122,33 @@ class Network {
  public:
   explicit Network(HWND w) { try { token = Info::NetworkStatusChanged([w](auto&&) { PostMessageW(w, WM_NETWORK, 0, 0); }); } catch (...) {} } // The service may still be starting at sign-in.
   ~Network() { if (token) Info::NetworkStatusChanged(token); }
-  static void read(Model& m) {
-    m.net = Net::None; m.network = L"Offline";
+  struct State { Net net = Net::None; std::wstring name = L"Offline"; };
+  static State look() {
+    State s;
     try {
       if (auto p = Info::GetInternetConnectionProfile()) {
-        m.net = p.IsWlanConnectionProfile() ? Net::Wifi : Net::Wired;
-        m.network = p.ProfileName();
+        s.net = p.IsWlanConnectionProfile() ? Net::Wifi : Net::Wired;
+        s.name = p.ProfileName();
       }
     } catch (...) {}
+    return s;
   }
+  // Just after sleep the answer can take seconds. Replies with WM_NETWORK 1 and an owned State, for take().
+  void ask(HWND w) {
+    if (looking) { again = true; return; }
+    looking = true;
+    std::thread([w] {
+      auto s = new State(look());
+      if (!PostMessageW(w, WM_NETWORK, 1, LPARAM(s))) delete s;
+    }).detach();
+  }
+  void take(HWND w, State s, Model& m) {
+    m.net = s.net; m.network = std::move(s.name);
+    looking = false;
+    if (std::exchange(again, false)) ask(w);
+  }
+ private:
+  bool looking = false, again = false;
 };
 
 // Graphics card and network, from Windows' performance counters. On a thread of its own, as reading them can take a while.
@@ -348,6 +380,8 @@ inline int bluetooth_on() {
   BluetoothFindRadioClose(find);
   return 1;
 }
+// Replies with WM_RADIO and the answer.
+inline void ask_bluetooth(HWND w) { std::thread([w] { PostMessageW(w, WM_RADIO, WPARAM(bluetooth_on()), 0); }).detach(); }
 
 // Lighting stays in Light Control, the only program that talks to the lights. Luma sends it one JSON
 // request at a time over a local pipe and gets the whole state back. See lightcontrol/LightHub.cs.
