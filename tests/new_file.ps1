@@ -19,6 +19,11 @@ public static class Win {
  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
  [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m,int i);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m,uint i,StringBuilder s,int n,uint f);
+ [StructLayout(LayoutKind.Sequential)] struct P { public int X,Y; }
+ [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
+ [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint f);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h,StringBuilder s,int n);
+ public static string At(int x,int y){var p=new P();p.X=x;p.Y=y;var s=new StringBuilder(64);GetClassNameW(GetAncestor(WindowFromPoint(p),2),s,64);return s.ToString();} // the class of the window there
  static string Text(IntPtr m,int i){var s=new StringBuilder(256);GetMenuStringW(m,(uint)i,s,256,0x400);return s.ToString().Replace("&","");}
  static IntPtr Top(){var h=FindWindowW("#32768",null);return h!=IntPtr.Zero&&IsWindowVisible(h)?h:IntPtr.Zero;}
  public static bool Open(){return Top()!=IntPtr.Zero;}
@@ -70,9 +75,12 @@ try{
  $types=@($all|Where-Object{$_ -notin 'Folder','Shortcut'})
  if($types.Count -lt 2){throw 'FAILED fewer than two file types to try'}
  foreach($type in $types){Make 'folder' $t 600 520 $type}
- $w.Quit();Start-Sleep 1
- $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
- Make 'desktop' ([Environment]::GetFolderPath('Desktop')) ([int]($area.Width*.6)) ([int]($area.Height*.6)) 'Text Document'
+ $w.Quit();$shell.MinimizeAll();Start-Sleep 1
+ $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea;$spot=$null;$seen=@()
+ foreach($fy in .6,.8,.4,.2){foreach($fx in .6,.8,.4,.95){if(!$spot){$x=[int]($area.Width*$fx);$y=[int]($area.Height*$fy);$c=[Win]::At($x,$y);$seen+=$c;if($c -in 'Progman','WorkerW'){$spot=$x,$y}}}}
+ if(!$spot){throw "FAILED the desktop is covered by: $(($seen|Select-Object -Unique) -join ', ')"}
+ "desktop at $spot, on the way there: $(($seen|Select-Object -Unique) -join ', ')"
+ Make 'desktop' ([Environment]::GetFolderPath('Desktop')) $spot[0] $spot[1] 'Text Document'
  if($luma.HasExited){throw 'FAILED the menu program ended'}
  if($bad){throw "FAILED $bad"}
 }catch{Get-Content $log|Select-Object -Last 60|Out-Host;throw}
