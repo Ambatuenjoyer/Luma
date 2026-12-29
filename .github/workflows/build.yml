@@ -21,7 +21,6 @@ jobs:
         run: |
           call shell\build.cmd || exit /b 1
           call menu\build.cmd || exit /b 1
-          call wallpaper\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
       - name: Switch the screen to other sizes
         shell: powershell

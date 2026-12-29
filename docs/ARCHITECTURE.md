@@ -7,7 +7,6 @@
 | `shell/` | Top bar, taskbar, Start, search and panels |
 | `menu/` | Right-click menu |
 | `keys/` | Optional key helper |
-| `wallpaper/` | Wallpaper with depth |
 | `lightcontrol/` | Light Control, the lighting app: code in `src/` |
 | `plugins/`, `themes/`, `assets/` | Top bar plugins, colours, icon font |
 | `install/` | Install and uninstall scripts |
@@ -27,7 +26,6 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Windows' own Start | Kept closed | `WinKey` answers the key and Ctrl+Esc first. In front of programs run as administrator that needs the helper in `keys/`; without it Luma sees Start come to the front, closes it and opens its own. |
 | Key helper (`keys/`) | Own program, optional, **administrator rights** | Same code as the shell (`shell/winkey.hpp`). Installed by `install/keys.ps1` into Program Files and started by a scheduled task. |
 | Right-click menu (`menu/`) | Own program | Documented low-level mouse hook and shell interfaces. Shift + right-click opens Microsoft's. A click handed back to Windows is noted with its reason in `%LOCALAPPDATA%\Luma\menu.txt`. |
-| Wallpaper (`wallpaper/`) | Own program, **undocumented** place | Its window lies behind the desktop icons, inside Explorer's `Progman`. It reads the picture set in Windows and follows changes; the setting itself stays untouched. The depth of a picture lies in `%LOCALAPPDATA%\Luma\wallpaper`. `wallpaper/photo.py` makes it for mountain photos with a forest in front; without one, lower counts as nearer. A rendered scene made for one desktop is cropped for others, such as a single TV. When the monitors change, its windows leave Explorer at once and return a second after the last change, with their pictures already loaded. |
 | Workspace list and switching | Undocumented | Windows has no public API for this. Reads Explorer's registry state and sends Ctrl+Win+Arrow. Isolated in `Desktops` in `shell/system.hpp`. |
 | Start (`Search` in `main.cpp`) | Own window | Pinned and all apps, recent files, search, session buttons. Pins are in `%LOCALAPPDATA%\Luma\start.txt`; Windows has no public API to read its own Start pins. |
 | Windows key, Win+S, Win+N, Win+A | Own, with `--dock` | Documented low-level keyboard hook (`WinKey` in `winkey.hpp`). It compares key codes and stores nothing. While a program run as administrator is in front, Windows does not pass it keys; that is what the key helper is for. `--keep-windows-key` turns it off. |
@@ -74,7 +72,7 @@ Nexus writes its own path to `HKCU\Software\Nexus` (`Path`), which is how Luma o
 
 ## Start
 
-`install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma wallpaper") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
+`install.ps1` registers one scheduled task per part ("Luma", "Luma menu") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
 
 ## Setup
 
@@ -153,10 +151,9 @@ Home Assistant would belong behind the same protocol.
 
     shell\build.cmd                          build the shell
     menu\build.cmd                           build the right-click menu
-    wallpaper\build.cmd                      build the wallpaper program
     keys\build.cmd                           build the key helper
     install\keys.ps1                         install the key helper; -Remove
-    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -Wallpaper, -NoWallpaper, -ProgramFiles, -Remove
+    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -ProgramFiles, -Remove
     install\package.ps1 -Build N             pack the built parts as GitHub does; -Setup adds Luma-Setup.exe
     tests\update.ps1                         install, update and roll back; only on the build machine
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s

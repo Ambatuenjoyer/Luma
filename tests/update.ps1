@@ -30,8 +30,15 @@ Update 2
 Check 'a damaged download is refused' ((Build) -eq 1 -and (Runs))
 
 $v.sha256=$right;$v|ConvertTo-Json|Set-Content "$t\2\version.json"
+# Stands in for the wallpaper part that earlier versions had.
+New-Item -ItemType Directory "$to\wallpaper"|Out-Null
+Add-Type -OutputType WindowsApplication -OutputAssembly "$to\wallpaper\luma-wallpaper.exe" -TypeDefinition 'static class W{static void Main(string[] a){if(a.Length==0||a[0]!="--exit")System.Threading.Thread.Sleep(-1);}}'
+Register-ScheduledTask 'Luma wallpaper' -Action (New-ScheduledTaskAction "$to\wallpaper\luma-wallpaper.exe" '--windows')|Out-Null
+Start-ScheduledTask 'Luma wallpaper';Start-Sleep 2
+Check 'the old wallpaper part runs' (Get-Process luma-wallpaper -ErrorAction SilentlyContinue)
 $before=@(Get-Process luma-shell).Id
 Update 2
+Check 'the wallpaper part is gone' (!(Get-Process luma-wallpaper -ErrorAction SilentlyContinue) -and !(Test-Path "$to\wallpaper") -and !(Get-ScheduledTask 'Luma wallpaper' -ErrorAction SilentlyContinue))
 Check 'build 2 is installed' ((Build) -eq 2)
 Check 'Luma was restarted' ((Runs) -and !@(Get-Process luma-shell|Where-Object{$_.Id -in $before}).Count)
 Check 'the taskbar stayed hidden' (Hidden)
