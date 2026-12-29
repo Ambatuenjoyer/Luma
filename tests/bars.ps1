@@ -55,8 +55,11 @@ try{
  Start-Sleep 1
  Mode full
  Until 'a window that grows to fullscreen covers the bar' 5 {Behind}
+ function Rebuilds{@(Get-Content "$t\luma.log"|Select-String '^\d+ screens ').Count}
+ $n=Rebuilds
  [void][Bars]::PostMessageW([Bars]::Find('LumaHub'),0x7E,[IntPtr]32,[IntPtr]::Zero)
- Start-Sleep 1
+ Until 'the bars are built again' 10 {(Rebuilds) -gt $n} # About a second later, once the screens have settled.
+ Start-Sleep -Milliseconds 500
  Stays 'it still does after a change of screens' {Behind}
  Mode small
  Until 'the bar comes back' 5 {InFront}
