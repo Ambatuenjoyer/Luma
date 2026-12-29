@@ -19,7 +19,6 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
 | **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
 | **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
-| **Wallpaper depth** | Optional: your wallpaper moves slightly with the pointer, near parts more than far ones |
 
 ### Calendar, notifications, downloads and tray
 
@@ -68,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 
 The key helper needs `keys\build.cmd` first. A copy you built yourself does not update itself, so your changes stay. It goes to `%LOCALAPPDATA%\Programs\Luma` without administrator rights, or replaces the one in Program Files if there is one. `install\install.ps1 -Remove` removes it.
 
-Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app and the wallpaper part is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Good to know
 
