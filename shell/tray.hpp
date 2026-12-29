@@ -26,6 +26,7 @@ class Tray {
   struct Message { DWORD signature, what; Data32 data; };
   std::mutex lock;
   std::vector<TrayIcon> icons;
+  std::map<std::wstring, std::wstring> files; // Each icon's program.
   std::thread thread;
   HWND hub, wnd = nullptr;
   HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -64,13 +65,13 @@ class Tray {
     DestroyIcon(mine);
     return out;
   }
-  static std::wstring key(HWND owner, Data32 const& d) { // The same after a restart of the program.
+  static std::wstring key(HWND owner, Data32 const& d, std::wstring& file) { // The same after a restart of the program.
     DWORD pid = 0;
     wchar_t path[1024]{};
     DWORD n = 1024;
     GetWindowThreadProcessId(owner, &pid);
     if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { if (!QueryFullProcessImageNameW(p, 0, path, &n)) path[0] = 0; CloseHandle(p); }
-    std::wstring name = lower(path);
+    std::wstring name = file = lower(path);
     if (auto cut = name.rfind(L'\\'); cut != std::wstring::npos) name = name.substr(cut + 1);
     wchar_t g[40]{};
     if (d.flags & NIF_GUID) StringFromGUID2(d.guid, g, 40);
@@ -94,7 +95,9 @@ class Tray {
         if (i == icons.end()) {
           if (!(d.flags & NIF_ICON)) return;
           TrayIcon t;
-          t.key = key(owner, d); t.id = d.id;
+          std::wstring file;
+          t.key = key(owner, d, file);
+          files[t.key] = file; t.id = d.id;
           if (d.flags & NIF_GUID) { t.has_guid = true; t.guid = d.guid; }
           icons.push_back(t);
           i = icons.end() - 1;
@@ -155,6 +158,7 @@ class Tray {
   }
   // The documented request to all programs to hand in their icons again.
   void announce() { if (wnd) SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(L"TaskbarCreated"), 0, 0); }
+  std::wstring program(std::wstring const& key) { std::scoped_lock l(lock); auto i = files.find(key); return i == files.end() ? L"" : i->second; }
   std::vector<TrayIcon> list() { std::scoped_lock l(lock); auto all = icons; std::erase_if(all, [](TrayIcon& t) { return t.hidden || !t.image; }); return all; }
 
   // Tells the program about a click the way the Windows taskbar does.

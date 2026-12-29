@@ -60,14 +60,14 @@ struct Theme {
   }
 };
 
-// The app icon font beside the program. Without the file `fonts` is empty and apps keep their own icons.
+// The app icon fonts beside the program: Tabler's line icons and the logos of Simple Icons. Without the file `fonts` is empty.
 struct SimpleIcons { com_ptr<IDWriteFontCollection1> fonts; std::wstring name; };
-inline SimpleIcons const& simple_icons() {
-  static SimpleIcons const all = [] {
+inline SimpleIcons const& simple_icons(bool logos = false) {
+  static auto const load = [](wchar_t const* ttf) {
     SimpleIcons s;
     wchar_t exe[MAX_PATH]{};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    auto file = std::filesystem::path(exe).parent_path() / L"tabler-icons-300.ttf";
+    auto file = std::filesystem::path(exe).parent_path() / ttf;
     com_ptr<IDWriteFactory3> write;
     com_ptr<IDWriteFontFaceReference> face;
     com_ptr<IDWriteFontSetBuilder> builder;
@@ -83,8 +83,9 @@ inline SimpleIcons const& simple_icons() {
         SUCCEEDED(family->GetFamilyNames(names.put())) && SUCCEEDED(names->GetString(0, name, 128))) s.name = name;
     else s.fonts = nullptr;
     return s;
-  }();
-  return all;
+  };
+  static SimpleIcons const line = load(L"tabler-icons-300.ttf"), logo = load(L"simple-icons.ttf");
+  return logos ? logo : line;
 }
 // Segoe Fluent Icons code points.
 namespace icon {
@@ -127,10 +128,10 @@ class Canvas {
   std::map<int, com_ptr<IDWriteTextFormat>> formats;
   std::map<IWICBitmap*, std::pair<com_ptr<IWICBitmap>, com_ptr<ID2D1Bitmap>>> images; // Holds the source so a key is never reused.
 
-  IDWriteTextFormat* format(float size, bool bold, bool glyph, bool simple = false) {
-    auto& f = formats[int(size * 10) * 8 + simple * 4 + bold * 2 + glyph];
+  IDWriteTextFormat* format(float size, bool bold, bool glyph, int simple = 0) {
+    auto& f = formats[int(size * 10) * 16 + simple * 4 + bold * 2 + glyph];
     if (!f) {
-      check_hresult(write->CreateTextFormat(simple ? simple_icons().name.c_str() : glyph ? L"Segoe Fluent Icons" : theme.font.c_str(), simple ? simple_icons().fonts.get() : nullptr,
+      check_hresult(write->CreateTextFormat(simple ? simple_icons(simple == 2).name.c_str() : glyph ? L"Segoe Fluent Icons" : theme.font.c_str(), simple ? simple_icons(simple == 2).fonts.get() : nullptr,
         bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, size, L"", f.put()));
       f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -220,11 +221,11 @@ class Canvas {
     draw(g, r, Align::Center, rgb, alpha, size, false, true);
   }
   void draw(std::wstring const& s, Rect r, Align a, unsigned rgb, float alpha, float size, bool bold, bool glyph) {
-    bool simple = glyph && s[0] == 1; // Marked in app_icons.hpp.
+    int simple = glyph && s[0] <= 2 ? s[0] : 0; // Marked in app_icons.hpp and brand_icons.hpp.
     auto f = format(size, bold, glyph, simple);
     f->SetTextAlignment(a == Align::Left ? DWRITE_TEXT_ALIGNMENT_LEADING
       : a == Align::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_CENTER);
-    rt->DrawText(s.c_str() + simple, UINT32(s.size() - simple), f, r, paint(rgb, alpha), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    rt->DrawText(s.c_str() + (simple > 0), UINT32(s.size() - (simple > 0)), f, r, paint(rgb, alpha), D2D1_DRAW_TEXT_OPTIONS_CLIP);
   }
   float measure(std::wstring const& s, bool bold = false, float delta = 0) {
     com_ptr<IDWriteTextLayout> l;

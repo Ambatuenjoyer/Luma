@@ -359,7 +359,7 @@ class Shell {
   std::unique_ptr<Agenda> agenda;
   std::unique_ptr<WinKey> winkey;
   Plugins plugins;
-  std::map<std::wstring, com_ptr<IWICBitmap>> note_icons;
+  std::map<std::wstring, com_ptr<IWICBitmap>> note_icons, tray_icons;
   long long seen = 0; // Newest notification the person has looked at.
   std::wstring folder;
   bool wide = false; // The pop-up is a reminder, not the volume.
@@ -520,7 +520,12 @@ class Shell {
     for (auto& t : all) {
       auto exe = t.key.substr(0, t.key.find(L'|'));
       if (!simple_icons().fonts || exe == L"explorer.exe") continue; // Windows' own are plain already and show a state.
-      t.glyph = Apps::symbol(L"\\" + exe); // Without one, the program's own icon shows.
+      t.glyph = Apps::symbol(L"\\" + exe);
+      auto path = t.glyph ? L"" : tray->program(t.key);
+      if (path.empty()) continue;
+      auto i = tray_icons.find(path); // Simplified, and read once per program.
+      if (i == tray_icons.end()) i = tray_icons.emplace(path, Apps::bare(path) ? nullptr : Apps::image(wic.get(), path)).first;
+      if (i->second) t.image = i->second;
     }
     bool resize = all.size() != model.tray.size();
     if (resize) for (auto& t : all) trace("tray %ls", t.key.c_str());
@@ -696,7 +701,7 @@ class Shell {
     std::vector<std::wstring> from{home / L"plugins", home.parent_path().parent_path() / L"plugins"};
     if (!smoke) from.push_back(folder + L"\\plugins");
     model.plugins = plugins.load(from, !smoke && slurp(folder + L"\\games.txt").starts_with("steam"));
-    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name) : nullptr) p.symbol = g;
+    for (auto& p : model.plugins) if (auto g = p.symbol.empty() && simple_icons().fonts ? Apps::symbol(p.name, p.name) : nullptr) p.symbol = g;
     auto g = games();
     if (!g) return;
     // The games shown last stay until Nexus answers, also over a restart of Luma.
@@ -1319,7 +1324,7 @@ class Shell {
         bool open = s.flyout && s.model.page == Page::Notes;
         for (auto& o : n->notes) {
           o.when = ago(now - o.at);
-          if (o.glyph = Apps::symbol(o.aumid + L" " + o.app); o.glyph) continue;
+          if (o.glyph = Apps::symbol(o.aumid + L" " + o.app, o.app); o.glyph) continue;
           auto i = s.note_icons.find(o.aumid);
           if (i == s.note_icons.end()) i = s.note_icons.emplace(o.aumid, Apps::image(s.wic.get(), L"shell:AppsFolder\\" + o.aumid)).first;
           o.icon = i->second;
@@ -2024,7 +2029,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   Model m;
   m.time = L"19:42"; m.date = L"Sun 27 Dec"; m.network = L"Ethernet"; m.net = Net::Wired;
   m.desktops = 4; m.current = 1; m.audio = true; m.bluetooth = 1; m.volume = .66f; m.cpu = .12f; m.memory = .47f; m.disk = .6f;
-  auto line = [](std::wstring const& part) -> wchar_t const* { for (auto& i : AppIcons) if (part == i.part) return i.glyph; return AnyApp; };
+  auto line = [](std::wstring const& part) -> wchar_t const* { for (auto& i : AppIcons) if (part == i.part) return i.glyph; auto g = Apps::brand(part); return g ? g : AnyApp; };
   auto some = [&](std::initializer_list<std::pair<wchar_t const*, wchar_t const*>> list) {
     std::vector<Found> out;
     for (auto [name, part] : list) out.push_back({name, L"App", L"", line(part)});

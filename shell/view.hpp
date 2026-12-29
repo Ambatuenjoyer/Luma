@@ -359,7 +359,7 @@ class Painter {
   // An app's mark: its line icon, else its own picture, else a box.
   void mark(com_ptr<IWICBitmap> const& image, wchar_t const* glyph, std::wstring const& /*name*/, Rect r, float size, float alpha = 1) {
     float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
-    if (glyph) c.glyph(glyph, r, c.theme.accent, alpha, size + (glyph[0] == 1 ? 2.f : 0)); // Tabler leaves a margin around its icons.
+    if (glyph) c.glyph(glyph, r, c.theme.accent, alpha, size + (glyph[0] == 1 ? 2.f : glyph[0] == 2 ? -3.f : 0)); // Tabler leaves a margin around its icons, logos fill theirs.
     else if (image) c.image(image, {x - size / 2 - 1, y - size / 2 - 1, x + size / 2 + 1, y + size / 2 + 1}, 0, alpha);
     else c.glyph(icon::Box, r, c.theme.accent, alpha, size);
   }
