@@ -36,6 +36,7 @@ public static class S {
 '@
 $bar=([regex]'BarClass\[\]\s*=\s*L"(\w+)"').Match((Get-Content "$repo\shell\main.cpp" -Raw)).Groups[1].Value
 Get-Process luma-shell -ErrorAction SilentlyContinue|Stop-Process -Force
+$slow="$env:LOCALAPPDATA\Luma\slow.txt";$before=@(Get-Content $slow -ErrorAction SilentlyContinue).Count
 $run=Start-Process "$repo\local\shell\luma-shell.exe" "--dock --log `"$log`"" -PassThru
 try{
  for($i=0;$i -lt 50 -and [S]::FindWindowW($bar,$null) -eq [IntPtr]::Zero;$i++){Start-Sleep -Milliseconds 200}
@@ -48,7 +49,11 @@ try{
  $after=[S]::Longest($bar,3000);if($after -gt 400){throw "FAILED Luma did not recover: $after ms"}
  "ok    and afterwards: $after ms"
  if($run.HasExited){throw 'FAILED Luma has stopped'}
-}catch{Get-Content $log -ErrorAction SilentlyContinue|Select-Object -Last 40;Get-Content "$env:LOCALAPPDATA\Luma\slow.txt" -ErrorAction SilentlyContinue|Select-Object -Last 20;throw}
+ # Written only once the bar has drawn again.
+ $late=Get-Content $slow -ErrorAction SilentlyContinue|Select-Object -Skip $before|Where-Object{$_ -match "^\S+ \S+ $bar .* late (\d+) ms" -and [int]$Matches[1] -gt 3000}
+ if(!$late){throw 'FAILED the bar did not draw again'}
+ "ok    the bar draws again: $(@($late)[0])"
+}catch{Get-Content $log -ErrorAction SilentlyContinue|Select-Object -Last 40;Get-Content $slow -ErrorAction SilentlyContinue|Select-Object -Last 20;throw}
 finally{
  & "$repo\local\shell\luma-shell.exe" --exit;Start-Sleep 3
  Get-Process luma-shell -ErrorAction SilentlyContinue|Stop-Process -Force
