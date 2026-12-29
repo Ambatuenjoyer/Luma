@@ -1,4 +1,4 @@
-# New > Text Document in Luma's right-click menu makes the file, in a folder window and on the desktop.
+# Every file type under New in Luma's right-click menu makes its file in a folder window, and a text document on the desktop too.
 # Moves the mouse and writes to the desktop: made for the throwaway Windows machine of .github/workflows/build.yml.
 $ErrorActionPreference='Stop'
 if(!$env:CI){throw 'This clicks and types on the desktop. Only for the build machine.'}
@@ -6,52 +6,74 @@ $repo=Split-Path $PSScriptRoot;$t="$env:TEMP\luma-new-test";$log="$env:TEMP\luma
 if(Test-Path $t){Remove-Item $t -Recurse}
 New-Item -ItemType Directory $t|Out-Null
 $t=(Get-Item $t).FullName
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient,UIAutomationTypes
 Add-Type @'
-using System;using System.Runtime.InteropServices;
+using System;using System.Collections.Generic;using System.Runtime.InteropServices;using System.Text;
 public static class Win {
- [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c,string t);
- [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowW(string c,string t);
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f,int x,int y,uint d,UIntPtr e);
+ [DllImport("user32.dll")] static extern IntPtr SendMessageW(IntPtr h,uint m,IntPtr w,IntPtr l);
+ [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
+ [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m,int i);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m,uint i,StringBuilder s,int n,uint f);
+ static string Text(IntPtr m,int i){var s=new StringBuilder(256);GetMenuStringW(m,(uint)i,s,256,0x400);return s.ToString().Replace("&","");}
+ static IntPtr Top(){var h=FindWindowW("#32768",null);return h!=IntPtr.Zero&&IsWindowVisible(h)?h:IntPtr.Zero;}
+ public static bool Open(){return Top()!=IntPtr.Zero;}
+ public static IntPtr Menu(){var h=Top();return h==IntPtr.Zero?h:SendMessageW(h,0x1E1,IntPtr.Zero,IntPtr.Zero);} // MN_GETHMENU
+ public static string[] New(IntPtr menu){ // what New offers, without the lines between; filled once it has been opened
+  var o=new List<string>();
+  for(int i=0;i<GetMenuItemCount(menu);i++)if(Text(menu,i)=="New"){var s=GetSubMenu(menu,i);for(int k=0;k<GetMenuItemCount(s);k++){var n=Text(s,k);if(n!="")o.Add(n);}}
+  return o.ToArray();
+ }
 }
 '@
 [void][Win]::SetProcessDPIAware()
-function Picture($name){New-Item -ItemType Directory "$repo\local\pictures" -Force|Out-Null;$s=[Windows.Forms.SystemInformation]::VirtualScreen;$b=New-Object Drawing.Bitmap $s.Width,$s.Height;$g=[Drawing.Graphics]::FromImage($b);$g.CopyFromScreen($s.X,$s.Y,0,0,$b.Size);$b.Save("$repo\local\pictures\$name.png");$g.Dispose();$b.Dispose()}
+function Keys($k){[Windows.Forms.SendKeys]::SendWait($k)}
 function Dialog{ # the words of a message box, if one is open
  $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty,'#32770')
  foreach($d in [Windows.Automation.AutomationElement]::RootElement.FindAll('Children',$c)){$d.Current.Name;foreach($e in $d.FindAll('Descendants',[Windows.Automation.Condition]::TrueCondition)){$e.Current.Name}}
 }
-function Menu{$h=[Win]::FindWindowW('#32768',[NullString]::Value);$h -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($h)}
-function New-Text($what,$folder,$x,$y){
- $before=@(Get-ChildItem $folder -Filter *.txt|ForEach-Object Name)
- [void][Win]::SetCursorPos($x,$y);Start-Sleep -Milliseconds 300
+function Open-New($x,$y){ # opens New and returns what it offers
+ for($i=0;$i -lt 20 -and [Win]::Open();$i++){Keys '{ESC}';Start-Sleep -Milliseconds 150}
+ [void][Win]::SetCursorPos($x,$y);Start-Sleep -Milliseconds 200
  [Win]::mouse_event(8,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 50;[Win]::mouse_event(16,0,0,0,[UIntPtr]::Zero)
- for($i=0;$i -lt 60 -and !(Menu);$i++){Start-Sleep -Milliseconds 100}
- if(!(Menu)){Picture "$what-no-menu";Get-Content $log|Out-Host;throw "FAILED $what`: no menu"}
- Start-Sleep -Milliseconds 700;[Windows.Forms.SendKeys]::SendWait('w');Start-Sleep 2;Picture "$what-menu"
- [Windows.Forms.SendKeys]::SendWait('t')
- for($i=0;$i -lt 50;$i++){
-  $made=@(Get-ChildItem $folder -Filter *.txt|Where-Object{$_.Name -notin $before})
-  if($made){"ok    $what`: $($made[0].Name)";return}
-  Start-Sleep -Milliseconds 200
+ for($i=0;$i -lt 80 -and ![Win]::Open();$i++){Start-Sleep -Milliseconds 100}
+ if(![Win]::Open()){throw 'FAILED no menu'}
+ Start-Sleep -Milliseconds 400;$menu=[Win]::Menu();Keys 'w'
+ for($i=0;$i -lt 30;$i++){Start-Sleep -Milliseconds 100;$n=[Win]::New($menu);if($n.Count -gt 2){break}}
+ Start-Sleep -Milliseconds 300;$n
+}
+$script:bad=0
+function Make($where,$folder,$x,$y,$type){
+ $before=@(Get-ChildItem $folder -Force|ForEach-Object Name)
+ $at=[Array]::IndexOf(@(Open-New $x $y),$type);if($at -lt 0){throw "FAILED $where`: $type is not offered"}
+ if($at){Keys "{DOWN $at}"};Keys '{ENTER}'
+ for($i=0;$i -lt 40;$i++){
+  Start-Sleep -Milliseconds 150
+  $made=@(Get-ChildItem $folder -Force|Where-Object{$_.Name -notin $before})
+  if($made){"ok    $where, $type`: $($made[0].Name)";return}
  }
- Picture "$what-failed";Get-Content $log|Out-Host
- throw "FAILED $what`: no file. On screen: $(@(Dialog) -join ' | ')"
+ $script:bad++;"FAILED $where, $type`: no file. On screen: $(@(Dialog) -join ' | ')";Keys '{ESC}'
 }
 $luma=Start-Process "$repo\local\menu\luma-menu.exe" "--log `"$log`"" -PassThru
 try{
- Start-Sleep 2
+ Start-Sleep 1
  $shell=New-Object -ComObject Shell.Application;$shell.MinimizeAll();Start-Sleep 1
  $shell.Open($t);$w=$null
  for($i=0;$i -lt 100 -and !$w;$i++){Start-Sleep -Milliseconds 200;$w=$shell.Windows()|Where-Object{$_.Document.Folder.Self.Path -eq $t}|Select-Object -First 1}
  if(!$w){throw 'FAILED no folder window'}
- $w.Left=60;$w.Top=40;$w.Width=850;$w.Height=600;Start-Sleep 2
- New-Text 'folder' $t 600 480
+ $w.Left=60;$w.Top=40;$w.Width=850;$w.Height=600;Start-Sleep 1
+ $all=@(Open-New 600 520);"New offers: $($all -join ', ')"
+ $types=@($all|Where-Object{$_ -notin 'Folder','Shortcut'})
+ if($types.Count -lt 2){throw 'FAILED fewer than two file types to try'}
+ foreach($type in $types){Make 'folder' $t 600 520 $type}
  $w.Quit();Start-Sleep 1
  $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
- New-Text 'desktop' ([Environment]::GetFolderPath('Desktop')) ([int]($area.Width*.6)) ([int]($area.Height*.6))
-}finally{
- if(!$luma.HasExited){Stop-Process $luma -Force}
-}
+ Make 'desktop' ([Environment]::GetFolderPath('Desktop')) ([int]($area.Width*.6)) ([int]($area.Height*.6)) 'Text Document'
+ if($luma.HasExited){throw 'FAILED the menu program ended'}
+ if($bad){throw "FAILED $bad"}
+}catch{Get-Content $log|Select-Object -Last 60|Out-Host;throw}
+finally{if(!$luma.HasExited){Stop-Process $luma -Force}}

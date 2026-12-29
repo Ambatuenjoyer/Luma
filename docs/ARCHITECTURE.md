@@ -158,6 +158,7 @@ Home Assistant would belong behind the same protocol.
     tests\update.ps1                         install, update and roll back; only on the build machine
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s
     tests\live_admin_keys.ps1                elevated: the same in front of Task Manager, 20 s
+    tests\new_file.ps1                       every file type under New; only on the build machine
     tests\live_menu.ps1                      right-click desktop and files, 15 s
     local\shell\luma-shell.exe               run
     local\shell\luma-shell.exe --exit        close and release the reserved space
