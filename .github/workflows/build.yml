@@ -23,6 +23,9 @@ jobs:
           call menu\build.cmd || exit /b 1
           call wallpaper\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
+      - name: Icons in the taskbar
+        shell: powershell
+        run: tests\icons.ps1
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1

@@ -201,11 +201,11 @@ class Canvas {
     check_hresult(f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr, 0, round.put()));
     rt->DrawGeometry(path.get(), paint(rgb, 1), width, round.get());
   }
-  void image(com_ptr<IWICBitmap> const& src, Rect r, float radius = 0) {
+  void image(com_ptr<IWICBitmap> const& src, Rect r, float radius = 0, float alpha = 1) {
     if (images.size() > 64) images.clear();
     auto& i = images[src.get()];
     if (!i.second) { i.first = src; if (FAILED(rt->CreateBitmapFromWicBitmap(src.get(), nullptr, i.second.put()))) return; }
-    if (!radius) return rt->DrawBitmap(i.second.get(), r, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    if (!radius) return rt->DrawBitmap(i.second.get(), r, alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     auto size = i.second->GetSize();
     com_ptr<ID2D1BitmapBrush> b;
     if (FAILED(rt->CreateBitmapBrush(i.second.get(), b.put()))) return;

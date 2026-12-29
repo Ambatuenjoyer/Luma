@@ -353,15 +353,15 @@ class Painter {
     return out;
   }
   void slot(Model const& m, Slot s, Rect r, float size) {
-    if (s.act == Act::Plugin) { auto& g = m.plugins[s.arg]; mark(g.icon, g.symbol.empty() ? nullptr : g.symbol.c_str(), g.name, r, size); }
-    else { auto& t = m.tray[s.arg]; mark(t.image, t.glyph, t.key, r, size); }
+    if (s.act == Act::Plugin) { auto& g = m.plugins[s.arg]; mark(g.icon, g.symbol.empty() ? nullptr : g.symbol.c_str(), r, size); }
+    else { auto& t = m.tray[s.arg]; mark(t.image, t.glyph, r, size); }
   }
-  // An app's mark: its line icon, else its flat shape, else its first letter.
-  void mark(com_ptr<IWICBitmap> const& image, wchar_t const* glyph, std::wstring const& name, Rect r, float size, float alpha = 1) {
+  // An app's mark: its line icon, else its own picture, else a box.
+  void mark(com_ptr<IWICBitmap> const& image, wchar_t const* glyph, Rect r, float size, float alpha = 1) {
     float x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
     if (glyph) c.glyph(glyph, r, c.theme.accent, alpha, size + (glyph[0] == 1 ? 2.f : 0)); // Tabler leaves a margin around its icons.
-    else if (image) c.image(image, {x - size / 2 - 1, y - size / 2 - 1, x + size / 2 + 1, y + size / 2 + 1});
-    else c.text(name.substr(0, 1), r, Align::Center, alpha, true, size - 15);
+    else if (image) c.image(image, {x - size / 2 - 1, y - size / 2 - 1, x + size / 2 + 1, y + size / 2 + 1}, 0, alpha);
+    else c.glyph(icon::Box, r, c.theme.accent, alpha, size);
   }
   void meter(wchar_t const* name, float value, float& x) {
     float y = (Top + Bottom) / 2;
@@ -390,7 +390,7 @@ class Painter {
       auto& a = m.apps[i];
       control({x + 1, 6, x + cell - 1, 52}, Act::App, i, a.active ? .12f : 0);
       float lift = 2 * glow(), mid = x + cell / 2;
-      mark(a.icon, a.glyph, a.name, {x, 4 - lift, x + cell, 50 - lift}, 24 + lift, a.windows.empty() ? .75f : 1);
+      mark(a.icon, a.glyph, {x, 4 - lift, x + cell, 50 - lift}, 24 + lift, a.windows.empty() ? .75f : 1);
       if (a.active) c.fill({mid - 7, 47.5f, mid + 7, 50}, 1.25f, c.theme.accent);
       else if (a.windows.size() == 1) c.dot(mid, 48.5f, 1.8f, c.theme.text, .7f);
       else if (a.windows.size() > 1) { c.dot(mid - 3, 48.5f, 1.8f, c.theme.text, .7f); c.dot(mid + 3, 48.5f, 1.8f, c.theme.text, .7f); }
@@ -419,7 +419,7 @@ class Painter {
     for (int i = 0; i < int(q.pins.size()) && i < 16; i++) {
       float x = 8 + i % 4 * 86.f, y = 94 + i / 4 * 81.f;
       control({x, y, x + 86, y + 79}, Act::StartPin, i);
-      mark(q.pins[i].icon, q.pins[i].glyph, q.pins[i].name, {x, y + 6, x + 86, y + 50}, 24 + 2 * glow());
+      mark(q.pins[i].icon, q.pins[i].glyph, {x, y + 6, x + 86, y + 50}, 24 + 2 * glow());
       c.text(q.pins[i].name, {x + 5, y + 52, x + 81, y + 72}, Align::Center, .85f, false, -2);
     }
     float x = 0, w = (L - 32) / 5;
@@ -457,7 +457,7 @@ class Painter {
     for (int i = q.scroll; i < (std::min)(int(all.size()), q.scroll + StartRows); i++) {
       float y = 50 + (i - q.scroll) * 46.f;
       control({R + 6, y, StartWidth - 6, y + 44}, Act::StartItem, i, i == q.pick ? .12f : 0);
-      mark(all[i].icon, all[i].glyph, all[i].name, {R + 12, y, R + 50, y + 44}, 18);
+      mark(all[i].icon, all[i].glyph, {R + 12, y, R + 50, y + 44}, 18);
       auto& note = all[i].note;
       float side = q.text.empty() && !q.tab ? 0.f : 96.f;
       c.text(all[i].name, {R + 58, y, StartWidth - 18 - side, y + 44}, Align::Left, 1, i == q.pick);
@@ -491,7 +491,7 @@ class Painter {
       auto& f = q.found[i];
       float y = 70 + i * 48.f;
       control({6, y, SearchWidth - 6, y + 46}, Act::Result, i, i == q.pick ? .12f : 0);
-      mark(f.icon, f.glyph, f.name, {14, y, 50, y + 46}, 19);
+      mark(f.icon, f.glyph, {14, y, 50, y + 46}, 19);
       c.text(f.name, {60, y, 360, y + 46}, Align::Left, 1, i == q.pick);
       c.text(f.note, {370, y, SearchWidth - 20, y + 46}, Align::Right, .5f, false, -1);
     }
@@ -612,7 +612,7 @@ class Painter {
       auto& n = m.notes[i];
       float y = 54 + (i - m.scroll) * 72.f;
       control({Pad - 6, y, FlyoutWidth - Pad + 6, y + 68}, Act::NoteOpen, i, .05f);
-      mark(n.icon, n.glyph, n.app, {Pad, y + 8, Pad + 32, y + 40}, 17);
+      mark(n.icon, n.glyph, {Pad, y + 8, Pad + 32, y + 40}, 17);
       c.text(n.app, {Pad + 42, y + 6, 220, y + 22}, Align::Left, .6f, false, -2);
       c.text(n.when, {200, y + 6, FlyoutWidth - Pad - 24, y + 22}, Align::Right, .5f, false, -2);
       c.text(n.title, {Pad + 42, y + 23, FlyoutWidth - Pad - 4, y + 43}, Align::Left, 1, true, -1);

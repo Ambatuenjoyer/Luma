@@ -14,6 +14,8 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"tailscale", L"\1\xEABA"}, // grid-dots
   {L"rtkaud", L"\1\xEB51"}, // volume
   {L"nahimic", L"\1\xEB51"}, // volume
+  {L"nexus launcher", L"\1\xF1D2"}, // device-gamepad-2
+  {L"\\nexus.exe", L"\1\xF1D2"}, // device-gamepad-2
   {L"rungameid", L"\1\xF1D2"}, // device-gamepad-2
   {L"steamapps", L"\1\xF1D2"}, // device-gamepad-2
   {L"epic games", L"\1\xF1D2"}, // device-gamepad-2
@@ -74,7 +76,6 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"\\obs64", L"\1\xED22"}, // video
   {L"\\vlc", L"\1\xEAFA"}, // movie
 };
-// For apps without an icon of their own: their first letter in the same line style.
-constexpr wchar_t const* LetterIcons[] = {L"\1\xF5AE", L"\1\xF5AF", L"\1\xF5B0", L"\1\xF5B1", L"\1\xF5B2", L"\1\xF5B3", L"\1\xF5B4", L"\1\xF5B5", L"\1\xF5B6", L"\1\xF5B7", L"\1\xF5B8", L"\1\xF5B9", L"\1\xF5BA", L"\1\xF5BB", L"\1\xF5BC", L"\1\xF5BD", L"\1\xF5BE", L"\1\xF5BF", L"\1\xF5C0", L"\1\xF5C1", L"\1\xF5C2", L"\1\xF5C3", L"\1\xF5C4", L"\1\xF5C5", L"\1\xF5C6", L"\1\xF5C7"};
+// For apps that bring no icon at all.
 constexpr wchar_t const* AnyApp = L"\1\xEFE6";
 }
