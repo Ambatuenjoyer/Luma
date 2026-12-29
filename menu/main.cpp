@@ -7,6 +7,7 @@
 #include "skin.hpp"
 #include <exdisp.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shlguid.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
@@ -81,7 +82,46 @@ static wchar_t sign(UINT id, std::wstring const&) {
   static const struct { const wchar_t* verb; wchar_t c; } k[] = {{L"open", 0xE8E5}, {L"opennewwindow", 0xE8A7}, {L"opennewtab", 0xE8A7}, {L"edit", 0xE70F}, {L"print", 0xE749}, {L"runas", 0xE7EF}, {L"cut", 0xE8C6}, {L"copy", 0xE8C8}, {L"paste", 0xE77F}, {L"delete", 0xE74D}, {L"rename", 0xE8AC}, {L"link", 0xE71B}, {L"properties", 0xE946}, {L"copyaspath", 0xE8C8}, {L"pintohome", 0xE718}, {L"pintostartscreen", 0xE718}, {L"PinToStartScreen", 0xE718}, {L"Windows.ModernShare", 0xE72D}, {L"display", 0xE7F4}, {L"Personalize", 0xE771}, {L"openas", 0xE7AC}, {L"find", 0xE721}, {L"cmd", 0xE756}, {L"Powershell", 0xE756}, {L"setdesktopwallpaper", 0xE91B}, {L"undo", 0xE7A7}};
   for (auto& e : k) if (!_wcsicmp(e.verb, v)) return e.c; return 0;
 }
-enum { Big = 0x8000, Medium, Small, Arrange, Refresh, Paste, ByName, BySize, ByType, ByDate, Display, Personal, Terminal, ViewMenu, SortMenu };
+enum { Big = 0x8000, Medium, Small, Arrange, Refresh, Paste, ByName, BySize, ByType, ByDate, Display, Personal, Terminal, ViewMenu, SortMenu, MakeFolder };
+
+// The shell's NewFolder extension can silently do nothing outside Explorer.
+// Create atomically, then let the original shell view handle inline rename.
+static DWORD make_folder(const std::wstring& parent, std::wstring& created) {
+  if (parent.empty()) return ERROR_PATH_NOT_FOUND;
+  const auto base = parent + (parent.back() == L'\\' ? L"" : L"\\") + L"New folder";
+  for (unsigned i = 1; i <= 10000; ++i) {
+    auto candidate = i == 1 ? base : base + L" (" + std::to_wstring(i) + L")";
+    if (CreateDirectoryW(candidate.c_str(), nullptr)) {
+      created = candidate;
+      return ERROR_SUCCESS;
+    }
+    DWORD error = GetLastError();
+    if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return error;
+  }
+  return ERROR_ALREADY_EXISTS;
+}
+
+static void new_folder(Place& p, HWND root, const std::wstring& path) {
+  SetForegroundWindow(root);
+  std::wstring created;
+  if (DWORD error = make_folder(path, created)) {
+    wchar_t message[512]{};
+    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                   nullptr, error, 0, message, 512, nullptr);
+    MessageBoxW(root, *message ? message : L"Unable to create the folder.", L"New folder", MB_ICONERROR);
+    return;
+  }
+  SHChangeNotify(SHCNE_MKDIR, SHCNF_PATHW | SHCNF_FLUSH, created.c_str(), nullptr);
+  PIDLIST_ABSOLUTE id = nullptr;
+  if (SUCCEEDED(SHParseDisplayName(created.c_str(), nullptr, &id, 0, nullptr))) {
+    for (int i = 0; i < 10; ++i) {
+      if (p.view->SelectItem(ILFindLastID(id), SVSI_EDIT | SVSI_SELECT | SVSI_FOCUSED |
+                              SVSI_DESELECTOTHERS | SVSI_ENSUREVISIBLE) == S_OK) break;
+      Sleep(30);
+    }
+    CoTaskMemFree(id);
+  }
+}
 static void add(HMENU m, UINT id, const wchar_t* t, wchar_t c = 0, UINT flags = 0) { AppendMenuW(m, MF_STRING | flags, id, t); if (c) g_own[id] = c; }
 static void drop(HMENU m, UINT id, const wchar_t* t, wchar_t c, HMENU sub) { MENUITEMINFOW q{sizeof q}; q.fMask = MIIM_ID | MIIM_STRING | MIIM_SUBMENU; q.wID = id; q.hSubMenu = sub; q.dwTypeData = const_cast<wchar_t*>(t); InsertMenuItemW(m, GetMenuItemCount(m), TRUE, &q); g_own[id] = c; }
 
@@ -95,6 +135,9 @@ static void show() {
   if (p.desktop && (on == Hit::Other || on == Hit::Unknown)) { note("desktop: unclear spot, taken as empty"); on = Hit::Empty; } // the desktop has no other parts
   if (on == Hit::Text) return native("text is being edited"); if (on == Hit::Unknown) return native("Explorer did not answer"); if (on == Hit::Other) return native("not a file or empty space"); if (on == Hit::Empty) p.view->SelectItem(nullptr, SVSI_DESELECTOTHERS);
   ComPtr<IShellItem> here; if (FAILED(p.folder->GetFolder(IID_PPV_ARGS(&here)))) return native("no folder"); PWSTR name = nullptr; std::wstring path; if (SUCCEEDED(here->GetDisplayName(SIGDN_FILESYSPATH, &name))) { path = name; CoTaskMemFree(name); }
+  if (p.desktop && on == Hit::Empty && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &name))) {
+    path = name; CoTaskMemFree(name);
+  }
   ComPtr<IShellItemArray> chosen; DWORD count = 0; g_menu.Reset(); g_own.clear();
   if (on == Hit::Item) { for (int i = 0; i < 20 && !count; i++) { chosen.Reset(); if (SUCCEEDED(p.folder->GetSelection(FALSE, &chosen)) && chosen) chosen->GetCount(&count); if (!count) Sleep(10); } if (!count || FAILED(chosen->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&g_menu)))) return native("no menu for this item"); }
   else { ComPtr<IShellFolder> f; if (SUCCEEDED(here->BindToHandler(nullptr, BHID_SFObject, IID_PPV_ARGS(&f)))) f->CreateViewObject(g_wnd, IID_PPV_ARGS(&g_menu)); }
@@ -107,6 +150,7 @@ static void show() {
     drop(m, ViewMenu, L"View", 0xE8A9, v); drop(m, SortMenu, L"Sort by", 0xE8CB, s); add(m, Refresh, L"Refresh", 0xE72C); AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     add(m, Paste, L"Paste\tCtrl+V", 0xE77F, !path.empty() && (IsClipboardFormatAvailable(CF_HDROP) || IsClipboardFormatAvailable(RegisterClipboardFormatW(CFSTR_SHELLIDLIST))) ? 0 : MF_GRAYED); AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
   }
+  if (on == Hit::Empty && !path.empty()) add(m, MakeFolder, L"New folder\tCtrl+Shift+N", 0xE8F4);
   if (g_menu) g_menu->QueryContextMenu(m, GetMenuItemCount(m), 1, 0x7000, CMF_NORMAL | (on == Hit::Item ? CMF_CANRENAME | CMF_ITEMMENU | (p.desktop ? 0 : CMF_EXPLORE) : CMF_NODEFAULT));
   say("entries read"); auto has = [&](const wchar_t* verb) { wchar_t v[128]; for (int i = GetMenuItemCount(m); g_menu && i-- > 0;) { UINT id = GetMenuItemID(m, i); v[0] = 0; if (id >= 1 && id <= 0x7000 && SUCCEEDED(g_menu->GetCommandString(id - 1, GCS_VERBW, nullptr, (LPSTR)v, 127)) && !_wcsicmp(v, verb)) return true; } return false; };
   if (on == Hit::Empty) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); if (!path.empty()) add(m, Terminal, L"Open Terminal here", 0xE756); if (p.desktop && !has(L"display")) add(m, Display, L"Display settings", 0xE7F4); if (p.desktop && !has(L"Personalize")) add(m, Personal, L"Personalize", 0xE771); }
@@ -117,11 +161,13 @@ static void show() {
   if (pick >= 1 && pick <= 0x7000) {
     wchar_t v[128]{}; g_menu->GetCommandString(pick - 1, GCS_VERBW, nullptr, (LPSTR)v, 127); ComPtr<IShellItem> one; if (count == 1) chosen->GetItemAt(0, &one); SFGAOF a = 0; if (one) one->GetAttributes(SFGAO_FOLDER | SFGAO_STREAM, &a);
     PIDLIST_ABSOLUTE id = nullptr; if (one) SHGetIDListFromObject(one.Get(), &id);
-    if (!_wcsicmp(v, L"rename") && id) { SetForegroundWindow(root); p.view->SelectItem(ILFindLastID(id), SVSI_EDIT | SVSI_SELECT | SVSI_FOCUSED | SVSI_DESELECTOTHERS); }
+    if (on == Hit::Empty && !path.empty() && !_wcsicmp(v, L"NewFolder")) new_folder(p, root, path);
+    else if (!_wcsicmp(v, L"rename") && id) { SetForegroundWindow(root); p.view->SelectItem(ILFindLastID(id), SVSI_EDIT | SVSI_SELECT | SVSI_FOCUSED | SVSI_DESELECTOTHERS); }
     else if (!_wcsicmp(v, L"open") && !p.desktop && id && (a & (SFGAO_FOLDER | SFGAO_STREAM)) == SFGAO_FOLDER) p.browser->BrowseObject(id, SBSP_SAMEBROWSER | SBSP_ABSOLUTE);
     else { char dir[MAX_PATH]{}; WideCharToMultiByte(CP_ACP, 0, path.c_str(), -1, dir, MAX_PATH - 1, nullptr, nullptr); CMINVOKECOMMANDINFOEX c{sizeof c}; c.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE | CMIC_MASK_ASYNCOK; c.hwnd = g_wnd; c.lpVerb = (LPCSTR)(UINT_PTR)(pick - 1); c.lpVerbW = (LPCWSTR)(UINT_PTR)(pick - 1); if (!path.empty()) { c.lpDirectory = dir; c.lpDirectoryW = path.c_str(); } c.nShow = SW_SHOWNORMAL; c.ptInvoke = at; HRESULT r = g_menu->InvokeCommand((CMINVOKECOMMANDINFO*)&c); say("command result 0x%08lx", (unsigned long)r); }
     if (id) CoTaskMemFree(id);
   } else switch (pick) {
+    case MakeFolder: new_folder(p, root, path); break;
     case Big: p.folder->SetViewModeAndIconSize(FVM_ICON, 96); break; case Medium: p.folder->SetViewModeAndIconSize(FVM_ICON, 48); break; case Small: p.desktop ? p.folder->SetViewModeAndIconSize(FVM_ICON, 32) : p.folder->SetCurrentViewMode(FVM_DETAILS); break;
     case Arrange: { DWORD f = 0; p.folder->GetCurrentFolderFlags(&f); p.folder->SetCurrentFolderFlags(FWF_AUTOARRANGE, f & FWF_AUTOARRANGE ? 0 : FWF_AUTOARRANGE); break; }
     case Refresh: p.view->Refresh(); break;
