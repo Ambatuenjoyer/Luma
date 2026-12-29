@@ -11,9 +11,10 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"govee", L"\1\xEFAB"}, // lamp
   {L"galaxyclient", L"\1\xFCB6"}, // galaxy
   {L"nextcloud", L"\1\xF4D8"}, // brand-nextcloud
-  {L"tailscale", L"\1\xEABA"}, // grid-dots
   {L"rtkaud", L"\1\xEB51"}, // volume
   {L"nahimic", L"\1\xEB51"}, // volume
+  {L"nexus launcher", L"\1\xF1D2"}, // device-gamepad-2
+  {L"\\nexus.exe", L"\1\xF1D2"}, // device-gamepad-2
   {L"rungameid", L"\1\xF1D2"}, // device-gamepad-2
   {L"steamapps", L"\1\xF1D2"}, // device-gamepad-2
   {L"epic games", L"\1\xF1D2"}, // device-gamepad-2
@@ -25,7 +26,6 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"chatgpt", L"\1\xF78E"}, // brand-openai
   {L"openai", L"\1\xF78E"}, // brand-openai
   {L"claude", L"\1\U00010569"}, // brand-claude
-  {L"librewolf", L"\1\xECFD"}, // brand-firefox
   {L"firefox", L"\1\xECFD"}, // brand-firefox
   {L"chrome", L"\1\xEC18"}, // brand-chrome
   {L"msedge", L"\1\xECFC"}, // brand-edge
@@ -42,7 +42,10 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"whatsapp", L"\1\xEC74"}, // brand-whatsapp
   {L"telegram", L"\1\xEC26"}, // brand-telegram
   {L"slack", L"\1\xEC72"}, // brand-slack
-  {L"teams", L"\1\xFADF"}, // brand-teams
+  {L"msteams", L"\1\xFADF"}, // brand-teams
+  {L"ms-teams", L"\1\xFADF"}, // brand-teams
+  {L"\\teams", L"\1\xFADF"}, // brand-teams
+  {L"microsoft teams", L"\1\xFADF"}, // brand-teams
   {L"\\zoom", L"\1\xF215"}, // brand-zoom
   {L"notion", L"\1\xEF7B"}, // brand-notion
   {L"figma", L"\1\xEC93"}, // brand-figma
@@ -71,10 +74,7 @@ constexpr struct { wchar_t const *part, *glyph; } AppIcons[] = {
   {L"outlook", L"\1\xEAE5"}, // mail
   {L"windowscamera", L"\1\xEA54"}, // camera
   {L"windowsalarms", L"\1\xEA70"}, // clock
-  {L"\\obs64", L"\1\xED22"}, // video
-  {L"\\vlc", L"\1\xEAFA"}, // movie
 };
-// For apps without an icon of their own: their first letter in the same line style.
-constexpr wchar_t const* LetterIcons[] = {L"\1\xF5AE", L"\1\xF5AF", L"\1\xF5B0", L"\1\xF5B1", L"\1\xF5B2", L"\1\xF5B3", L"\1\xF5B4", L"\1\xF5B5", L"\1\xF5B6", L"\1\xF5B7", L"\1\xF5B8", L"\1\xF5B9", L"\1\xF5BA", L"\1\xF5BB", L"\1\xF5BC", L"\1\xF5BD", L"\1\xF5BE", L"\1\xF5BF", L"\1\xF5C0", L"\1\xF5C1", L"\1\xF5C2", L"\1\xF5C3", L"\1\xF5C4", L"\1\xF5C5", L"\1\xF5C6", L"\1\xF5C7"};
+// For apps that bring no icon at all.
 constexpr wchar_t const* AnyApp = L"\1\xEFE6";
 }

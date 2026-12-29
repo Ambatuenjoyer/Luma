@@ -77,7 +77,7 @@ class Finder {
         { std::lock_guard g(ahead.lock); ahead.apps = all; ahead.recent = std::move(files); ahead.ready = true; }
         if (auto maker = winrt::try_create_instance<IWICImagingFactory>(CLSID_WICImagingFactory)) for (auto& a : all) {
           if (quit) break;
-          if (have.count(a.target) || Apps::symbol(a.target + L" " + a.name)) continue;
+          if (have.count(a.target) || Apps::symbol(a.target + L" " + a.name, a.name)) continue;
           auto made = Apps::image(maker.get(), a.target);
           std::lock_guard g(ahead.lock);
           ahead.icons[a.target] = std::move(made);
@@ -103,7 +103,7 @@ class Finder {
   // Icons are slow the first time, so they are fetched one by one for what is on screen.
   bool dress(Found& f) {
     if (f.icon || f.glyph) return false;
-    f.glyph = Apps::symbol(f.target + L" " + f.name);
+    f.glyph = Apps::symbol(f.target + L" " + f.name, f.name);
     if (f.glyph) return true;
     auto i = icons.find(f.target);
     if (i == icons.end()) { { std::lock_guard g(ahead.lock); icons.merge(ahead.icons); } i = icons.find(f.target); }
@@ -112,7 +112,7 @@ class Finder {
     return true;
   }
   // Only what is there already, without waiting.
-  void dress_ready(Found& f) { if (icons.count(f.target) || Apps::symbol(f.target + L" " + f.name)) dress(f); }
+  void dress_ready(Found& f) { if (icons.count(f.target) || Apps::symbol(f.target + L" " + f.name, f.name)) dress(f); }
   std::vector<Found> every() const {
     std::vector<Found> out;
     for (auto& a : apps) out.push_back({a.name, L"App", a.target});
