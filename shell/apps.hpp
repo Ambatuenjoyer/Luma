@@ -197,7 +197,7 @@ class Apps {
     return out;
   }
   static wchar_t const* logo(std::string const& name) {
-    auto i = std::lower_bound(std::begin(BrandIcons), std::end(BrandIcons), name, [](auto& a, std::string const& b) { return a.name < b; });
+    auto i = std::lower_bound(std::begin(BrandIcons), std::end(BrandIcons), name, [](BrandIcon const& a, std::string const& b) { return a.name < b; });
     return i != std::end(BrandIcons) && name == i->name && simple_icons(i->glyph[0] == 2).fonts ? i->glyph : nullptr;
   }
   // The logo for a program's name: as it is, without what makers add to it, or its maker's.

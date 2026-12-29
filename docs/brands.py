@@ -117,9 +117,10 @@ for kit, icon in MORE.values():
     f"simple-icons.ttf holds logos of Simple Icons {version}, https://simpleicons.org, cut down and centred by docs/brands.py.\n"
     "Simple Icons is released under CC0 1.0. The logos are trademarks of their owners, who have nothing to do with Luma.\n"
     "These logos have a licence of their own:\n\n" + "\n".join(credits) + "\n", "utf-8", newline="\n")
-rows = "".join(f'  {{"{k}", L"\\{f}\\x{c:X}"}},\n' if c < 0x10000 else f'  {{"{k}", L"\\{f}\\U{c:08X}"}},\n' for k, (f, c) in sorted(names.items()))
+rows = "".join(f'  {{"{k}", L"\\{f}\\x{c:X}"}},\n' if c < 0x10000 else f'  {{"{k}", L"\\{f}\\U{c:08X}"}},\n' for k, (f, c) in sorted(names.items()) if len(k) < 32)
 (here.parent / "shell/brand_icons.hpp").write_text(
     "// App logos by name, sorted. Made by docs/brands.py, do not edit.\n"
     "// \\1: Tabler Icons, \\2: Simple Icons (assets/SIMPLE-ICONS-LICENSE.txt).\n"
-    "#pragma once\nnamespace luma {\nconstexpr struct { char const* name; wchar_t const* glyph; } BrandIcons[] = {\n" + rows + "};\n}\n", "utf-8", newline="\n")
+    "#pragma once\nnamespace luma {\nstruct BrandIcon { char name[32]; wchar_t glyph[4]; }; // Arrays: thousands of single strings are too many for the compiler's object file.\n"
+    "constexpr BrandIcon BrandIcons[] = {\n" + rows + "};\n}\n", "utf-8", newline="\n")
 print(len(names), "names,", len(used), "logos")

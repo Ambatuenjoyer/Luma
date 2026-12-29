@@ -2,7 +2,8 @@
 // \1: Tabler Icons, \2: Simple Icons (assets/SIMPLE-ICONS-LICENSE.txt).
 #pragma once
 namespace luma {
-constexpr struct { char const* name; wchar_t const* glyph; } BrandIcons[] = {
+struct BrandIcon { char name[32]; wchar_t glyph[4]; }; // Arrays: thousands of single strings are too many for the compiler's object file.
+constexpr BrandIcon BrandIcons[] = {
   {"1001tracklists", L"\2\xEA06"},
   {"1111", L"\2\xEA04"},
   {"11ty", L"\2\xED72"},
@@ -679,7 +680,6 @@ constexpr struct { char const* name; wchar_t const* glyph; } BrandIcons[] = {
   {"commodore", L"\2\xEC66"},
   {"commonlisp", L"\2\xEC67"},
   {"commonworkflowlanguage", L"\2\xEC68"},
-  {"compagniedestransportsstrasbourgeois", L"\2\xECAC"},
   {"compilerexplorer", L"\2\xEC69"},
   {"composer", L"\2\xEC6A"},
   {"comptia", L"\2\xEC6B"},
@@ -1851,7 +1851,6 @@ constexpr struct { char const* name; wchar_t const* glyph; } BrandIcons[] = {
   {"lichess", L"\2\xF099"},
   {"lidl", L"\2\xF09A"},
   {"lifx", L"\2\xF09B"},
-  {"lightandversatilegraphicslibrary", L"\2\xF0E0"},
   {"lightburn", L"\2\xF09C"},
   {"lighthouse", L"\2\xF09D"},
   {"lightning", L"\2\xF09E"},
