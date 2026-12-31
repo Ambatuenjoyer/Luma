@@ -346,7 +346,9 @@ def ok(what): print('ok   ', what, flush=True)
 def managed(pc):
     """Lets the server manage the tablet, the way a person does it in Android's own settings, and restarts it."""
     def setting(): return adb('shell', 'settings get global adb_wifi_enabled').strip()
-    def port(): return int(adb('shell', 'getprop service.adb.tls.port').strip() or 0)
+    def port():
+        """Where wireless debugging listens. 5555 is the emulator's own."""
+        return next((int(p) for p in re.findall(r'\*:(\d+) ', adb('shell', 'ss -ltn').decode()) if p != '5555'), 0)
     adb('shell', 'settings put global development_settings_enabled 1; svc wifi enable')
     tap('Settings')
     tap('Set it up')
@@ -364,14 +366,13 @@ def managed(pc):
     adb('shell', 'settings put global adb_wifi_enabled 1')
     tap('Always allow on this network')
     tap('Allow')
-    time.sleep(3)
-    print('--   ', setting(), adb('shell', 'getprop | grep -i adb; dumpsys adb | head -60; ss -ltnp 2>/dev/null').decode(), sorted({t for n in screen() for t in n[0]}), flush=True)
     wait(lambda: port(), "Android's wireless debugging is on")
+    main_door = port()
     tap('Wireless debugging')
     tap('Pair device with pairing code')
     find('Wi')
     code = next(t for n in screen() for t in n[0] if re.fullmatch(r'\d{6}', t))
-    door = next(int(m[1]) for n in screen() for t in n[0] if (m := re.fullmatch(r'[\d.]+:(\d+)', t)) and int(m[1]) != port())
+    door = next(int(m[1]) for n in screen() for t in n[0] if (m := re.fullmatch(r'[\d.]+:(\d+)', t)) and int(m[1]) != main_door)
     adb('shell', 'cmd statusbar expand-notifications')
     shot('code')
     tap('Type the code')
@@ -382,8 +383,8 @@ def managed(pc):
     tap('Send')
     wait(lambda: pc.managed, 'the code goes to Luma Server from the notification', 30)
     told = pc.reports[-1]
-    if (told['port'], told['pair']) != (port(), {'port': door, 'code': code}):
-        raise SystemExit(f'FAILED other ports than Android has: {told["port"]} {told["pair"]}, {port()} {door}')
+    if (told['port'], told['pair']) != (main_door, {'port': door, 'code': code}):
+        raise SystemExit(f'FAILED other ports than Android has: {told["port"]} {told["pair"]}, {main_door} {door}')
     ok('with the ports that Android uses at the moment')
     if told['names'].get('com.android.settings') != 'Settings':
         raise SystemExit(f'FAILED the names of the apps: {told["names"]}')
