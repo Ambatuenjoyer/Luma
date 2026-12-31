@@ -18,6 +18,7 @@ namespace GoveeDreamView
             Application.SetCompatibleTextRenderingDefault(false);
 
             if (args.Length > 0 && args[0] == "--calibrate") { CliCalibrate(); return; }
+            if (args.Length > 2 && args[0] == "--oled") { OledScreen.Dump(args[1], args[2], args.Length > 3); return; }
 
             // Light control without the tray, the stream or the real config. For tests:
             //   --hub PIPE FILE CONTROLPORT REPLYPORT IP...
@@ -138,7 +139,7 @@ namespace GoveeDreamView
         private readonly ToolStripMenuItem _statusItem;
         private readonly Icon _trayLogo;
 
-        private readonly OledDashboard _oled = new OledDashboard();
+        private readonly OledScreen _oled = new OledScreen();
         private Form _controlWindow;
         private Config _cfg;
         private SteelSeriesService _steel;
@@ -198,10 +199,11 @@ namespace GoveeDreamView
             var oled = new ToolStripMenuItem("Keyboard OLED");
             var oledStatus = new ToolStripMenuItem { Enabled = false };
             oled.DropDownItems.Add(oledStatus);
-            oled.DropDownItems.Add("Start dashboard", null, (s, e) => StartOled(true));
-            oled.DropDownItems.Add("Reload dashboard scripts", null, (s, e) => { try { _oled.Reload(); } catch (Exception ex) { Notify(ex.Message, ToolTipIcon.Error); } });
-            oled.DropDownItems.Add("Open OmniLED settings folder", null, (s, e) => OpenOledConfig());
-            oled.DropDownOpening += (s, e) => oledStatus.Text = _oled.IsRunning ? "OmniLED running" : "OmniLED stopped";
+            var oledOn = Tickbox("Play a GIF", _cfg.OledGif, on => { _cfg.OledGif = on; SaveCfg(); PlayOled(); });
+            oled.DropDownItems.Add(oledOn);
+            oled.DropDownItems.Add("Choose GIF...", null, (s, e) => ChooseOled());
+            oled.DropDownItems.Add(Tickbox("Fill the screen, cut off the edges", _cfg.OledFill, on => { _cfg.OledFill = on; SaveCfg(); PlayOled(); }));
+            oled.DropDownOpening += (s, e) => { oledStatus.Text = "Screen: " + _oled.Status; oledOn.Checked = _cfg.OledGif; };
             menu.Items.Add(oled);
             var steelStatus = new ToolStripMenuItem("SteelSeries: starting") { Enabled = false };
             menu.Items.Add(steelStatus);
@@ -261,7 +263,7 @@ namespace GoveeDreamView
 
             _steel.SetEnabled(_cfg.SteelSeriesProtection);
             _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-            _startupTimer.Tick += (s,e) => { _startupTimer.Stop(); StartOled(false); if (!_hub.Resume()) StartWithRetry(); };
+            _startupTimer.Tick += (s,e) => { _startupTimer.Stop(); PlayOled(); if (!_hub.Resume()) StartWithRetry(); };
             _startupTimer.Start();
             if (!background) ShowControlWindow();
         }
@@ -322,7 +324,6 @@ namespace GoveeDreamView
             if (e.Mode != PowerModes.Resume) return;
             _usb.Reset();
             _stream.Rearm(); _rearm.Change(15000, Timeout.Infinite); // again once the network is back
-            StartOled(false);
             if (!_running && (_pausedByLock || _pausedByDisplay))
             {
                 Log.Write("Resume while paused -> rediscover on unlock/display-on");
@@ -344,6 +345,7 @@ namespace GoveeDreamView
         // session is locked: then the pause passes to the lock, and unlock resumes.
         private void OnDisplayChanged(bool on)
         {
+            _oled.Sleep(!on);
             if (!on)
             {
                 if (!_running || !_cfg.PauseOnDisplayOff) return;
@@ -901,6 +903,7 @@ namespace GoveeDreamView
             if (was) Stop();
             _cfg = Config.Load();
             _steel.SetEnabled(_cfg.SteelSeriesProtection);
+            PlayOled();
             if (was) Start();
             Notify("Config reloaded", ToolTipIcon.Info);
         }
@@ -983,13 +986,13 @@ namespace GoveeDreamView
                     WrapContents = false
                 };
                 var ambient = new Button { Width = 330, Height = 34 };
-                var oled = new Button { Text = "Start keyboard OLED dashboard", Width = 330, Height = 34 };
+                var oled = new Button { Text = "Choose a GIF for the keyboard's screen", Width = 330, Height = 34 };
                 var hide = new Button { Text = "Hide to tray", Width = 330, Height = 34 };
                 var quit = new Button { Text = "Exit Light Control", Width = 330, Height = 34 };
                 var refresh = new System.Windows.Forms.Timer { Interval = 500 };
                 Action update = () => ambient.Text = _running ? "Stop ambient lights" : "Start ambient lights";
                 ambient.Click += (s, e) => { Toggle(); update(); };
-                oled.Click += (s, e) => StartOled(true);
+                oled.Click += (s, e) => ChooseOled();
 #if LUMA_AGENT
                 _controlWindow.Text = "Luma Lighting";
                 hide.Text = "Advanced settings and calibration";
@@ -1012,20 +1015,28 @@ namespace GoveeDreamView
             _controlWindow.Activate();
         }
 
-        private void StartOled(bool showError)
+        private void PlayOled()
         {
-            try { _oled.Start(); }
-            catch (Exception ex)
-            {
-                Log.Write("OmniLED: " + ex.Message);
-                if (showError) MessageBox.Show(ex.Message, "Light Control");
-            }
+            try { _oled.Play(_cfg.OledGif ? OledScreen.Load(_cfg.OledFill) : null); }
+            catch (Exception ex) { Log.Write("Keyboard screen: " + ex.Message); }
         }
 
-        private void OpenOledConfig()
+        // Keeps a copy, so the GIF still plays when the file is moved or deleted.
+        private void ChooseOled()
         {
-            try { Process.Start("explorer.exe", "\"" + OledDashboard.ConfigDirectory + "\""); }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "Light Control"); }
+            using (var pick = new OpenFileDialog { Title = "GIF for the keyboard's screen (128 x 40 fits exactly)", Filter = "GIF|*.gif" })
+            {
+                if (pick.ShowDialog() != DialogResult.OK) return;
+                try
+                {
+                    var bytes = System.IO.File.ReadAllBytes(pick.FileName);
+                    var gif = new OledGif(new System.IO.MemoryStream(bytes), _cfg.OledFill); // stops here if it is not a picture
+                    System.IO.File.WriteAllBytes(OledScreen.OwnGif, bytes);
+                    _cfg.OledGif = true; SaveCfg();
+                    _oled.Play(gif);
+                }
+                catch (Exception ex) { MessageBox.Show("This GIF cannot be used: " + ex.Message, "Keyboard OLED"); }
+            }
         }
 
         private void ExitApp()
@@ -1046,7 +1057,7 @@ namespace GoveeDreamView
             _usb.Dispose();
             _steel?.Dispose();
             _display.Dispose();
-            _oled.Stop();
+            _oled.Dispose();
 
             CancelRetry();
             Stop();

@@ -1,7 +1,4 @@
 #define AppName "Light Control"
-#ifndef OmniLedSource
-  #define OmniLedSource "OLED"
-#endif
 [Setup]
 AppId=LightControl.GoveeDreamView
 AppName={#AppName}
@@ -24,7 +21,6 @@ RestartApplications=no
 Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 [Files]
 Source: "bin\Release\net48\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#OmniLedSource}\*"; DestDir: "{app}\OLED"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{group}\Light Control"; Filename: "{app}\Light Control.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall Light Control"; Filename: "{uninstallexe}"
