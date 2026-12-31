@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+      - name: Build and test Luma services
+        shell: powershell
+        run: install\build-services.ps1 -Test
       - name: Build
         shell: cmd
         run: |
@@ -23,6 +26,11 @@ jobs:
           call menu\build.cmd || exit /b 1
           call wallpaper\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
+      - name: Remove and restore a light in the Desktop panel
+        shell: powershell
+        run: |
+          $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
+          python tests\lights_ui.py --removal
       - name: Icons in the taskbar
         shell: powershell
         run: tests\icons.ps1

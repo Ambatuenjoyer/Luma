@@ -13,7 +13,7 @@ enum class Act {
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
-  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, MediaBack, MediaSkip,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, MediaBack, MediaSkip,
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
@@ -50,7 +50,7 @@ struct Plugin { std::wstring name, note, source; com_ptr<IWICBitmap> icon; std::
   std::wstring app; Playing now; bool online = false, other = false; int missed = 0; }; // missed: questions in a row without an answer
 struct TrayIcon { std::wstring key, tip; HWND owner = nullptr; UINT id = 0, message = 0, version = 0; GUID guid{}; bool has_guid = false, hidden = false; com_ptr<IWICBitmap> image; wchar_t const* glyph = nullptr; };
 enum class Net { None, Wired, Wifi };
-enum class Page { Overview, Lights, Device, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match };
+enum class Page { Overview, Lights, Device, Removed, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match };
 struct Model {
   std::wstring title, time, date, network = L"Offline";
   Net net = Net::None;
@@ -72,7 +72,7 @@ struct Model {
   std::vector<App> apps;
   Page page = Page::Overview;
   int device = 0, scroll = 0;
-  std::vector<Scene> scenes;
+  std::vector<Scene> scenes, removed;
   std::wstring scene, editing, field; // Active scene id, scene id being edited, text being typed.
   bool dirty = false, typing = false;
   float hue = 0, sat = 1; // Kept apart from the colour, so grey does not lose its hue.
@@ -510,6 +510,7 @@ class Painter {
     return m.page == Page::Lights ? (std::max)(0, int(m.lights.size() + 1) / 2 - LightRows)
       : m.page == Page::Effects ? (std::max)(0, int(m.effects.size()) - FxRows)
       : m.page == Page::Effect ? (std::max)(0, int(m.fx.settings.size()) - SettingRows)
+      : m.page == Page::Removed ? (std::max)(0, int(m.removed.size()) - SceneRows)
       : m.page == Page::Scenes ? (std::max)(0, int(m.scenes.size()) - SceneRows)
       : m.page == Page::SceneEdit ? (std::max)(0, int(m.open.size()) - EditRows) : m.page == Page::Notes ? (std::max)(0, int(m.notes.size()) - NoteRows)
       : m.page == Page::Downloads ? (std::max)(0, int(m.downloads.size()) - DownloadRows)
@@ -533,10 +534,11 @@ class Painter {
   }
   static float flyout_height(Model const& m) {
     switch (m.page) {
-      case Page::Lights: return m.lightsOnline && !m.lights.empty() ? 56 + light_rows(m) * 120.f + 102 : 196.f;
+      case Page::Lights: return (m.lightsOnline && !m.lights.empty() ? 56 + light_rows(m) * 120.f + 102 : 196.f) + (m.removed.empty() ? 0.f : 42.f);
+      case Page::Removed: return 66 + 44.f * (std::min)(SceneRows, int(m.removed.size()));
       case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
       case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + (m.fx.light.empty() ? 108 : 82); // light: its own settings, a line of text more and a row less
-      case Page::Device: return m.in_scene ? 390.f : 506.f;
+      case Page::Device: return m.in_scene ? 390.f : 548.f;
       case Page::Match: return 408.f;
       case Page::Scenes: return 56 + (m.scenes.empty() ? 56 : scene_rows(m) * 44.f) + 8 + 44 + 10;
       case Page::SceneEdit: return 126 + (std::min)(EditRows, int(m.open.size())) * 46.f + 3 * 46 + 12;
@@ -569,6 +571,7 @@ class Painter {
     plate({0, 0, FlyoutWidth, flyout_height(m)});
     switch (m.page) {
       case Page::Device: return device(m);
+      case Page::Removed: return removed_lights(m);
       case Page::Scenes: return scenes(m);
       case Page::Effects: return effects(m);
       case Page::Match: return match(m);
@@ -843,12 +846,25 @@ class Painter {
     float h = (bottom - top) * shown_rows / all, y = top + (bottom - top) * m.scroll / all;
     c.layer({FlyoutWidth - 8, y, FlyoutWidth - 5, y + h}, 1.5f, .3f);
   }
+  void removed_lights(Model const& m) {
+    header(L"Removed lights");
+    for (int i = m.scroll; i < (std::min)(int(m.removed.size()), m.scroll + SceneRows); i++) {
+      float y = 52 + (i - m.scroll) * 44.f;
+      c.text(m.removed[i].name, {Pad, y, FlyoutWidth - Pad - 100, y + 38}, Align::Left, 1, true);
+      chip({FlyoutWidth - Pad - 90, y + 3, FlyoutWidth - Pad, y + 35}, L"Restore", false, Act::LightRestore, i);
+    }
+    bar_mark(m, 52, 52 + SceneRows * 44.f, SceneRows, int(m.removed.size()));
+  }
   void lights(Model const& m) {
     header(L"Lighting");
+    if (m.lightsOnline && !m.removed.empty()) {
+      float top = m.lights.empty() ? 162.f : 56 + light_rows(m) * 120.f + 104;
+      chip({Pad, top, FlyoutWidth - Pad, top + 32}, L"Removed lights", false, Act::RemovedPage, 0);
+    }
     if (!m.lightsOnline || m.lights.empty()) {
       c.glyph(icon::Bulb, {Pad, 70, FlyoutWidth - Pad, 100}, c.theme.text, .4f, 24);
-      c.text(m.lightsOnline ? L"No lights found yet" : L"Light Control is not connected", {Pad, 108, FlyoutWidth - Pad, 130}, Align::Center, 1, true);
-      c.text(m.lightsOnline ? L"Turn on LAN Control for each light in Govee Home." : L"Start the updated Light Control app.",
+      c.text(m.lightsOnline ? L"No lights found yet" : L"Luma Agent is not connected", {Pad, 108, FlyoutWidth - Pad, 130}, Align::Center, 1, true);
+      c.text(m.lightsOnline ? L"Turn on LAN Control for each light in Govee Home." : L"Start Luma Agent to connect your lights.",
              {Pad, 132, FlyoutWidth - Pad, 152}, Align::Center, .6f, false, -1);
       return;
     }
@@ -1012,6 +1028,8 @@ class Painter {
     else if (!l.effect.empty()) effect(l);
     else color(m, l);
     if (m.in_scene) return;
+    chip({Pad, 496, FlyoutWidth - Pad, 530}, m.confirm == Act::LightRemove ?
+         L"Press again to remove from Luma and scenes" : L"Remove from Luma", false, Act::LightRemove, 0);
     float y = 382;
     label(L"Name and icon", L"", y);
     if (l.usb && l.own) {
@@ -1083,7 +1101,7 @@ class Painter {
     }
     if (l.tuned) {
       c.text(L"These bars use the screen areas and color", {Pad, 206, FlyoutWidth - Pad, 226}, Align::Center, .7f, false, -1);
-      c.text(L"tuning you set in Light Control.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);
+      c.text(L"tuning you set in Luma.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);
       return;
     }
     label(L"Part of the screen", L"", 180);

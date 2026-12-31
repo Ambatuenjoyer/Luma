@@ -14,7 +14,8 @@ namespace GoveeDreamView
         private static readonly Regex Library = new Regex(@"\\(steamapps\\common|GOG Galaxy\\Games|GOG Games|Epic Games|XboxGames|EA Games|Origin Games|Ubisoft Game Launcher\\games|Riot Games)\\", RegexOptions.IgnoreCase);
         private static readonly Regex Not = new Regex(@"\\Epic Games\\Launcher\\|\\(wallpaper_engine|Wallpaper Engine|SteamVR|Blender|Aseprite|Soundpad|OBS Studio|Steamworks Shared)\\|(launcher|crash|report|setup|install|redist|settings|config)[^\\]*\.exe$", RegexOptions.IgnoreCase);
         private readonly Action<string> _change; private readonly Timer _timer; private readonly string _pretend;
-        private int _in; private uint _seen; private IntPtr _game; private bool _on;
+        public int GamePid => _game == IntPtr.Zero ? 0 : (int)_seen;
+        private int _in; private uint _seen; private IntPtr _game; private string _last;
 
         public GameWatch(Action<string> change, string pretend = null) // the file that stands for a running game in tests
         { _change = change; _pretend = pretend; _timer = new Timer(_ => Look(), null, 1000, pretend == null ? 2000 : 200); }
@@ -49,7 +50,7 @@ namespace GoveeDreamView
             catch (Exception ex) { Log.Write("Game watch: " + ex.Message); }
             finally { Volatile.Write(ref _in, 0); }
         }
-        private void Say(string game) { if (_on == (game != null)) return; _on = game != null; _change(game); }
+        private void Say(string game) { if (_last == game) return; _last = game; _change(game); }
         public void Dispose() { _timer.Dispose(); if (_game != IntPtr.Zero) CloseHandle(_game); }
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
