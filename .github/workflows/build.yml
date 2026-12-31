@@ -38,6 +38,12 @@ jobs:
         run: |
           $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
           python tests\lights_ui.py --removal
+      - name: Lights, scenes and effects against pretend lamps
+        shell: powershell
+        run: |
+          $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
+          python tests\lights.py; if ($LASTEXITCODE) { exit 1 }
+          python tests\effects.py; if ($LASTEXITCODE) { exit 1 }
       - name: Icons in the taskbar
         shell: powershell
         run: tests\icons.ps1

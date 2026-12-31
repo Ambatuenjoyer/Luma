@@ -29,7 +29,7 @@ namespace GoveeDreamView
                 var plain = new Config();
                 var home = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(args[2]));
                 using (var usb = Environment.GetEnvironmentVariable("LIGHTCONTROL_TEST_USB") == null ? new UsbLights() : new UsbLights(new TestUsb()))
-                using (var scripts = new ScriptHost(home, new string[0], () => new TestScreen(), int.Parse(args[3]) + 100))
+                using (var scripts = new ScriptHost(home, new string[0], () => new TestScreen(args[2] + ".grey"), int.Parse(args[3]) + 100))
                 using (var stream = new RoomStream(() => plain, _ => new TestScreen(), int.Parse(args[3]), usb, scripts))
                 using (var hub = new LightHub(args[2], int.Parse(args[3]), int.Parse(args[4]), ips, stream, usb, scripts))
                 using (new GameWatch(hub.Game, args[2] + ".game"))

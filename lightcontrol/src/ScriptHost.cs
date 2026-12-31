@@ -121,7 +121,7 @@ namespace GoveeDreamView
         private SynchronizationContext _ui; private CoreWebView2Environment _env; private bool _starting; private volatile bool _stop;
         private readonly Saved _saved; private readonly AudioLevel _audio = new AudioLevel();
         private readonly EventServer _server;
-        private IScreen _shot; private long _palette;
+        private IScreen _shot; private long _palette; private bool _grey;
 
         public ScriptHost(string data, string[] folders, Func<IScreen> screen, int eventPort)
         {
@@ -389,6 +389,9 @@ namespace GoveeDreamView
                 var c = new byte[9];
                 for (int i = 0; i < 3; i++) _shot.AverageRegion(.1 + i * .8 / 3, .12, .1 + (i + 1) * .8 / 3, .82, c, i * 3, .9);
                 if (c.All(v => v == 0)) return null; // protected or not captured
+                // A screen without colour would turn every light into the same grey. The effect then stays with its own colours.
+                int vivid = Enumerable.Range(0, 3).Max(i => c.Skip(i * 3).Take(3).Max() - c.Skip(i * 3).Take(3).Min());
+                if (_grey = vivid < (_grey ? 48 : 32)) return null;
                 return "palette:" + string.Join(":", Enumerable.Range(0, 3).Select(i => string.Concat(c.Skip(i * 3).Take(3).Select(v => v.ToString("X2")))));
             }
             catch (Exception ex) { if (_said != ex.Message) Log.Write("Screen colours: " + (_said = ex.Message)); _shot?.Dispose(); _shot = null; _palette = now + 5000; return null; }

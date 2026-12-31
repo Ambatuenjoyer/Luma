@@ -28,6 +28,15 @@ try{if(window.chrome.webview.hostObjects.sync.x)bad=1;}catch(e){}
 engine.vision;engine.getSensorValue;
 function draw(){requestAnimationFrame(draw);c.fillStyle=bad?'#f00':done===3?'#0f0':'#00f';c.fillRect(0,0,320,200);}draw();</script></html>''' % (CONTROL + 200, CONTROL + 200))
 open(os.path.join(home, 'hang.html'), 'w').write('<html><canvas id="exCanvas" width="320" height="200"></canvas><script>requestAnimationFrame(function(){for(;;);});</script></html>')
+# A bright band across the middle, and below and above it the other way round: averaged over the height every segment would be the same.
+open(os.path.join(home, 'band.html'), 'w').write('''<html><canvas id="exCanvas" width="320" height="200"></canvas><script>
+var c=document.getElementById('exCanvas').getContext('2d');function r(a,b,y,h){c.fillStyle=a;c.fillRect(0,y,160,h);c.fillStyle=b;c.fillRect(160,y,160,h);}
+function draw(){requestAnimationFrame(draw);r('#00f','#f00',0,200);r('#f00','#00f',60,80);}draw();</script></html>''')
+# Copies the screen, as Adaptive Gaming does: green is its own colour.
+open(os.path.join(home, 'copies.html'), 'w').write('''<html><canvas id="exCanvas" width="320" height="200"></canvas><script>
+var c=document.getElementById('exCanvas').getContext('2d'),palette=['00FF00','00FF00','00FF00'];
+function onCanvasApiEvent(e){if(e.event.indexOf('palette:')===0)palette=e.event.split(':').slice(1);}
+function draw(){requestAnimationFrame(draw);for(var i=0;i<3;i++){c.fillStyle='#'+palette[i];c.fillRect(i*107,0,107,200);}}draw();</script></html>''')
 mine = glob.glob(os.path.expanduser('~/Documents/WhirlwindFX/Effects/*.html'))
 for f in mine: open(os.path.join(home, os.path.basename(f)), 'wb').write(open(f, 'rb').read())
 knocks = []
@@ -87,6 +96,11 @@ try:
     ask(op='set', id=A, vivid=0); check('colour strength', soon(lambda: max(a.seg[0]) - min(a.seg[0]) < 3), a.seg[:1])
     ask(op='set', id=A, vivid=100); ask(op='match'); check('and back to the effect', soon(lambda: near(a.seg[0], (0, 255, 0))), a.seg[:1])
     check('sandbox: no network, no files', soon(lambda: near(at(frame('nosy.html'), .5), (0, 255, 0)), 8) and not knocks, '%s %s' % (at(frame('nosy.html'), .5), knocks))
+    ask(op='set', id=A, effect='html:band.html'); check('segments come from the middle of the picture', soon(lambda: near(a.seg[0], (255, 0, 0)) and near(a.seg[9], (0, 0, 255)), 8), a.seg[:1] + a.seg[-1:])
+    open(store + '.grey', 'w').close(); ask(op='set', id=A, effect='html:copies.html'); time.sleep(4)
+    check('a grey screen leaves an effect its own colours', near(a.seg[0], (0, 255, 0)) and near(a.seg[9], (0, 255, 0)), a.seg[:1] + a.seg[-1:])
+    os.remove(store + '.grey'); check('a colourful one is copied', soon(lambda: near(a.seg[0], (255, 0, 0)) and near(a.seg[9], (0, 0, 255))), a.seg[:1] + a.seg[-1:])
+    ask(op='set', id=A, effect='html:plain.html')
     m = ask(op='effect.info', id='nosy.html')['missing']; check('missing functions are named', 'engine.vision' in m and 'engine.getSensorValue' in m, m)
     k = ask(op='effect.info', id='plain.html')['frames']; time.sleep(2); k = (ask(op='effect.info', id='plain.html')['frames'] - k) / 2; check('steady pace', 22 < k < 36, '%.0f pictures a second' % k)
     ask(op='effect.frame', id='hang.html'); time.sleep(3); k = ask(op='effect.info', id='plain.html')['frames']; time.sleep(1); check('a hanging effect does not stop the others', ask(op='effect.info', id='plain.html')['frames'] - k > 15)
@@ -96,7 +110,7 @@ try:
     ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, effect='html:plain.html')
     time.sleep(3); check('the others go on after it was closed', near(at(frame('plain.html'), .2), (0, 255, 0)))
     ask(op='set', id=B, color='#102030'); time.sleep(3); p.kill(); p.wait(); a.seg = [(0, 0, 0)]; p = start()
-    check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0))) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '')
+    check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0)), 15) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['effect'])) # the browser starts anew, as slowly as at first
     ask(op='set', id=A, color='#FFFFFF'); ask(op='set', id=B, color='#FFFFFF'); ask(op='release', id='usb:test')
     check('USB light goes back to its own lighting', not look('usb:test')['own']); time.sleep(6)
     check('nothing runs when no light shows it', not ask(op='effect.info', id='plain.html')['running'])
