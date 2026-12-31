@@ -12,12 +12,12 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 
 | | |
 |---|---|
-| **Top bar** | Workspaces, what is playing, processor and memory, sound, network, clock. An ultrawide adds the open windows, a larger music display, system graphs, the weather and your next appointment. Other monitors get Start, search, the tray and the clock |
+| **Top bar** | A gear for Luma's own settings: lighting, displays, tablet and phone, weather, updates. Workspaces, what is playing, processor and memory, sound, network, clock. An ultrawide adds the open windows, a larger music display, system graphs, the weather and your next appointment. Other monitors get Start, search, the tray and the clock |
 | **Taskbar** | Simple line icons. Drag to reorder, right-click to pin or remove. Slides away while a window is open |
 | **Start and search** | On the Windows key and Alt+Space: apps, recent files, power buttons |
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
-| **Lighting** | Search for **Luma Lighting** or open it from the quick settings. Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs. Plays a GIF of your choice on the screen of an Apex Pro TKL keyboard |
+| **Lighting** | Open it from the quick settings; its options are under **Lighting** in Luma's settings. Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs. Plays a GIF of your choice on the screen of an Apex Pro TKL keyboard |
 | **Activity** | Click processor and memory in the bar, or search for **Activity**. What programs use now, where your time went, frame rates of your games, and a note when an app or game behaves differently from its own past. Everything stays on this PC. Frame rates need a right that you give once with **Allow** |
 | **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
 

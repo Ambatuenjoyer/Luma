@@ -139,40 +139,39 @@ $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path 
 [IO.File]::WriteAllText("$homeDir\apps.json",'{"Notepad":"C:\\Windows\\System32\\notepad.exe"}')
 $remote=Invoke-RestMethod "$base/remote" -Headers $owner
 Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body (@{enabled=$true;adapter=$remote.adapters[0].id}|ConvertTo-Json)
-$signal=[Threading.EventWaitHandle]::OpenExisting('Local\Luma.Agent.v1.Devices')
-try { [void]$signal.Set() } finally { $signal.Dispose() }
-for($i=0;$i -lt 30;$i++){
-    $window=(Get-Process luma-agent).MainWindowTitle
-    if($window -eq 'Luma Devices'){break}
-    Start-Sleep -Milliseconds 250
+function Ask-Pages($request) {
+    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','LightControl.v1',[IO.Pipes.PipeDirection]::InOut)
+    try {
+        $pipe.Connect(5000);$pipe.ReadMode='Message'
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($request|ConvertTo-Json -Depth 4 -Compress));$pipe.Write($bytes,0,$bytes.Length)
+        $buffer=New-Object byte[] 65536;$n=$pipe.Read($buffer,0,$buffer.Length)
+        [Text.Encoding]::UTF8.GetString($buffer,0,$n)|ConvertFrom-Json
+    } finally { $pipe.Dispose() }
 }
-Assert-True ($window -eq 'Luma Devices') 'Agent opens the devices window'
-Start-Sleep 3
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
-$root=[Windows.Automation.AutomationElement]::FromHandle((Get-Process luma-agent).MainWindowHandle)
-function Find-Control($name) {
-    $root.FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$name)))
-}
-Add-Type -Namespace Native -Name Click -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr w,uint m,System.IntPtr a,System.IntPtr b);'
-# BM_CLICK: these buttons draw themselves and have no Invoke pattern in PowerShell.
-$button=Find-Control 'Pair a device'
-Assert-True ($button -and $button.Current.IsEnabled) 'a device can be paired once access is on'
-[void][Native.Click]::PostMessage([IntPtr]$button.Current.NativeWindowHandle,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
-Start-Sleep 3
-$shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
-New-Item -ItemType Directory -Force $shots | Out-Null
-$area=[Windows.Forms.SystemInformation]::VirtualScreen
-$picture=New-Object Drawing.Bitmap $area.Width,$area.Height
-$paint=[Drawing.Graphics]::FromImage($picture)
-$paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
-$picture.Save("$shots\devices.png");$paint.Dispose();$picture.Dispose()
-Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'the button makes a code'
-[void](Get-Process luma-agent).CloseMainWindow()
-for($i=0;$i -lt 10;$i++){
-    Start-Sleep 1
-    if(!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing){break}
-}
-Assert-True (!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'closing the window withdraws the code'
+function Row($page,$key) { $page.settings|Where-Object key -eq $key }
+$page=Ask-Pages @{op='setup';id='devices'}
+Assert-True ((Row $page 'enabled').value -and (Row $page 'pair')) 'a device can be paired once access is on'
+$profile_=Get-NetConnectionProfile|Where-Object InterfaceAlias -eq $remote.adapters[0].name
+$public="$($profile_.NetworkCategory)" -eq 'Public'
+for($i=0;$i -lt 20;$i++){ $page=Ask-Pages @{op='setup';id='devices'};if([bool](Row $page 'network') -eq $public){break};Start-Sleep 1 }
+Assert-True ([bool](Row $page 'network') -eq $public -and ($page.note -like '*public*') -eq $public) "the page tells a public network ($($profile_.NetworkCategory))"
+$page=Ask-Pages @{op='setup.do';id='devices';key='pair'}
+Assert-True ((Row $page 'code').label -match '^\w{4}-\w{4}-\w{4}$' -and (Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'the button makes a code'
+$page=Ask-Pages @{op='setup';id='devices'}
+Assert-True ((Row $page 'code').label.Length -eq 14) 'the code is still there when the page is opened again'
+$page=Ask-Pages @{op='setup.do';id='devices';key='withdraw'}
+Assert-True (!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing -and !(Row $page 'code')) 'the code can be withdrawn'
+$page=Ask-Pages @{op='setup';id='devices.apps'}
+Assert-True ((Row $page 'devices.app:Notepad').hint -like '*notepad.exe') 'the page lists the approved programs'
+$page=Ask-Pages @{op='setup.do';id='devices.apps';key='program';path="$env:SystemRoot\System32\whoami.exe"}
+Assert-True ($page.picked -and @($page.settings).Count -eq 3) 'a program can be added'
+[void](Ask-Pages @{op='setup.do';id='devices.app:Notepad';key='forget'})
+Assert-True (!(Get-Content "$homeDir\apps.json" -Raw).Contains('notepad.exe')) 'and removed'
+$page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$false}}
+Assert-True (!(Row $page 'enabled').value -and !(Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'access can be turned off'
+$page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$true}}
+Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'and on again'
+Assert-True ((Ask-Pages @{op='setup.do';id='devices';key='nothing'}).error) 'unknown buttons are refused'
 Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body '{"enabled":false}'
 Remove-Item "$homeDir\apps.json"
 # A program that draws, in a folder where games lie: found as a game, with its frame rate, and shown by the panel.

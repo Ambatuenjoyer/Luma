@@ -15,7 +15,6 @@ namespace GoveeDreamView
         private readonly LightHub hub;
         private readonly LumaPipe pipe;
         private readonly DisplayPanel displays;
-        private readonly DevicePanel devices;
         internal readonly Activity Activity = new Activity();
         private readonly int session = Process.GetCurrentProcess().SessionId;
         private readonly Dictionary<string, Process> launched = new Dictionary<string, Process>();
@@ -29,7 +28,7 @@ namespace GoveeDreamView
         {
             hub = lights;
             displays = new DisplayPanel(ui);
-            devices = new DevicePanel(ui);
+            hub.Devices = new DevicePages().Handle;
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
         }
@@ -179,7 +178,7 @@ namespace GoveeDreamView
         public void Dispose()
         {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
-            pipe.Dispose(); Activity.Dispose(); displays.Dispose(); devices.Dispose();
+            pipe.Dispose(); Activity.Dispose(); displays.Dispose();
             lock (launched) foreach (var p in launched.Values) p.Dispose();
         }
     }

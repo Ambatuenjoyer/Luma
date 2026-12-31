@@ -106,7 +106,7 @@ function Restore-Legacy {
  }
 }
 # Lets paired devices reach Core from a private network. Nothing listens there until network access is turned on in
-# Luma Devices. Without administrator rights Windows asks by itself at that moment.
+# Luma's settings. Without administrator rights Windows asks by itself at that moment.
 $rule='Luma-Core'
 function Remove-Rule{if($ProgramFiles){Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue|Remove-NetFirewallRule}}
 function Add-Rule{

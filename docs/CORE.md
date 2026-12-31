@@ -4,7 +4,7 @@
 
 The installer starts Core and Agent at interactive sign-in under the installing user's limited token. They stay up when the shell closes. They stop at logout. There is no pre-login service in Session 0. One Windows account and one active session per machine are supported. Core owns the loopback socket, command policy, event stream, routines and SQLite database. Agent owns Win32, foreground observation, application handles, power prompts and lighting hardware. No additional launcher is needed.
 
-Search for **Luma Lighting** on Desktop to open the lighting panel. The shell opens it itself; its settings are pages the lighting engine in Agent describes over the LightControl.v1 pipe. `lighting.settings` asks Agent, which tells the running shell to open those pages. Session and automation workers run under separate supervisors. A failed worker is restarted after five seconds.
+The gear in the top bar, or a search for **Luma settings**, opens Luma's settings; **Lighting** there leads to those of the lights. They are pages the lighting engine in Agent describes over the LightControl.v1 pipe. `lighting.settings` asks Agent, which tells the running shell to open those pages. Session and automation workers run under separate supervisors. A failed worker is restarted after five seconds.
 
 The shell, menu, key helper and wallpaper stay native C++. Luma Agent targets .NET Framework 4.8 and compiles the MIT lighting sources directly. The old LightControl.v1 pipe now terminates in Agent. The shell's existing worker thread, scene editor, effects and settings format stay compatible. Core reads the same hub and applies scenes through Agent. The separate Light Control project remains buildable for compatibility. Avoid running its old installer alongside Luma. Setup pauses the recognized Light Control Autostart task and restores it on removal. Unrecognized third-party startup mechanisms can still compete for the lighting mutex. The optional SteelSeries protection dependency is not installed by Luma. OmniLED, which used to draw on the keyboard's screen, is no longer used.
 
@@ -67,12 +67,12 @@ For a local read-only client, POST to /devices with `{"id":"desk","scopes":["rea
 
 ## Access from the network
 
-Search for **Luma Devices** on Desktop. Choose the network adapter, turn access on and choose *Pair a device*. The window also lists paired devices and the programs they may open.
+Open Luma's settings with the gear in the top bar and choose **Tablet and phone**. Choose the network, turn access on and choose *Pair a device*. The code stays valid when the panel closes, for its five minutes; *Withdraw the code* ends it earlier. The page also lists paired devices and the programs they may open.
 
 - Core then listens on port 17644 of that adapter only, with TLS 1.2 or 1.3. It follows the adapter when its address changes. Only private IPv4 addresses are offered and only private callers are accepted.
 - The certificate is self-signed and lasts until 2075. Its key lies in `network.dpapi`, protected like the owner credential. Clients pin it.
 - The owner credential and local tokens are refused there. Paired devices never reach settings, routines, devices or pairing. The power scope cannot be granted, because Agent asks for approval at the PC.
-- An installation in Program Files adds a firewall rule for this program and port, for the local subnet on private networks. Elsewhere Windows asks when access is first turned on. On a network that Windows treats as public the firewall keeps devices out, and the window says so.
+- An installation in Program Files adds a firewall rule for this program and port, for the local subnet on private networks. Elsewhere Windows asks when access is first turned on. On a network that Windows treats as public the firewall keeps devices out, and the page says so, with a button to that Windows setting. Luma changes neither the network nor the firewall by itself.
 
 ### Pairing
 

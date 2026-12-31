@@ -16,6 +16,7 @@ enum class Act {
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
   Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, MediaBack, MediaSkip,
   Activity, ActivityTab, ActivitySpan, ActivityGame, ActivityMark, ActivityAllow, // Mark: a place in a chart, only for pointing at
+  LumaSettings, LumaSetting, // The settings of Luma itself; Settings is the one of Windows.
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
@@ -80,7 +81,7 @@ struct Activity {
   struct { std::wstring title; double seconds = 0, fps = -1, average = -1, low = -1; std::vector<Rate> frames; } live;
 };
 enum class Net { None, Wired, Wifi };
-enum class Page { Overview, Lights, Device, Removed, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match, Outputs, Weather, Activity, Setup };
+enum class Page { Overview, Lights, Device, Removed, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match, Outputs, Weather, Activity, Setup, Settings };
 struct Model {
   std::wstring title, time, date, network = L"Offline";
   Net net = Net::None;
@@ -106,6 +107,7 @@ struct Model {
   bool gaming = false; std::wstring game; // the effect that is shown while a game runs
   bool fx_back = false; // the settings were opened from the light, not from the list
   Page setup_from = Page::Lights; // where the light settings were opened
+  std::wstring version = L"Luma";
   int fx_light = -1; // which light an effect is being chosen for, -1 = all
   std::vector<App> apps;
   Page page = Page::Overview;
@@ -323,8 +325,8 @@ class Painter {
 
     float limit = middle + w + 20; // Parts are left out, least important last in line, where the bar is short.
     // Shortcuts sit bare on the glass, so the pills stay the things with a value.
-    for (auto [g, act] : {std::pair{icon::Bell, Act::Notifications}, {icon::Down, Act::Downloads}, {icon::Snip, Act::Snip}, {icon::Clipboard, Act::Clipboard}}) {
-      if (width < 1200 && act != Act::Notifications && act != Act::Downloads) continue;
+    for (auto [g, act] : {std::pair{icon::Bell, Act::Notifications}, {icon::Down, Act::Downloads}, {icon::Snip, Act::Snip}, {icon::Clipboard, Act::Clipboard}, {icon::Gear, Act::LumaSettings}}) {
+      if (width < 1200 && (act == Act::Snip || act == Act::Clipboard)) continue;
       control({x - 28, Top, x, Bottom}, act, 0, 0, 14);
       c.glyph(g, {x - 28, Top, x, Bottom}, c.theme.text, .9f, 14);
       if (act == Act::Notifications && m.unseen) c.dot(x - 8, Top + 7, 3, 0xFF6B5E);
@@ -749,6 +751,7 @@ class Painter {
       case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
       case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + (m.fx.light.empty() ? 108 : 82); // light: its own settings, a line of text more and a row less
       case Page::Setup: return 56 + (m.fx.note.empty() ? 0 : 44) + (m.fx.settings.empty() ? 46 : (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f) + 10;
+      case Page::Settings: return 56 + std::size(LumaRows) * 50.f + 10;
       case Page::Device: return m.in_scene ? 390.f : has_device(m) && m.set()[m.device].screen ? 590.f : 548.f;
       case Page::Activity: return ActivityHeight;
       case Page::Match: return 408.f;
@@ -796,6 +799,7 @@ class Painter {
       case Page::Match: return match(m);
       case Page::Effect: return settings(m);
       case Page::Setup: return setup(m);
+      case Page::Settings: return luma_settings(m);
       case Page::SceneEdit: return scene_edit(m);
       case Page::Notes: return notes(m);
       case Page::Downloads: return downloads(m);
@@ -1029,7 +1033,8 @@ class Painter {
   void weather(Model const& m) {
     auto& f = m.weather;
     float y = 56, bottom = flyout_height(m);
-    title(f.place.empty() ? L"Weather" : f.place);
+    auto name = f.place.empty() ? std::wstring(L"Weather") : f.place;
+    if (m.root == Page::Settings) header(name); else title(name);
     if (f.state == Weather::Ready) {
       c.glyph(sky(f.now), {Pad, y - 4, Pad + 60, y + 60}, c.theme.accent, 1, 38);
       c.draw(degrees(f.now.temp), {Pad + 72, y - 4, Pad + 172, y + 60}, Align::Left, c.theme.text, 1, 30, true, false);
@@ -1235,9 +1240,27 @@ class Painter {
     }
     chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, m.fx.light.empty() ? L"Back to the effect's own settings" : L"Use the shared settings again", false, Act::EffectDefaults, 0);
   }
-  // The settings of the lighting engine. It sends them page by page, in the same form as those of an effect.
+  // Everything about Luma that can be set, in one place. Shell::luma_setting opens the rows.
+  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"},
+    {L"\1\xEA76", L"Weather"}, {L"\xE895", L"Look for updates"}, {icon::Gear, L"Windows settings"}};
+  void luma_settings(Model const& m) {
+    title(L"Luma settings");
+    bool gif = std::any_of(m.lights.begin(), m.lights.end(), [](auto& l) { return l.screen; });
+    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors, calibration" : L"Screen colors, light bars, calibration", L"Monitor profiles for desk and TV", L"Pair a device with Luma",
+      m.weather.place.empty() ? L"Choose your town" : m.weather.place, m.version, L"Everything that is not Luma's"};
+    static_assert(std::size(hints) == std::size(LumaRows));
+    float y = 52;
+    for (int i = 0; i < int(std::size(LumaRows)); i++, y += 50) {
+      control({Pad - 6, y + 2, FlyoutWidth - Pad + 6, y + 48}, Act::LumaSetting, i);
+      c.glyph(LumaRows[i].glyph, {Pad, y + 2, Pad + 28, y + 48}, c.theme.text, .9f, 16);
+      c.text(LumaRows[i].name, {Pad + 40, y + 5, FlyoutWidth - Pad - 18, y + 26}, Align::Left, 1, true, -1);
+      c.text(hints[i], {Pad + 40, y + 24, FlyoutWidth - Pad - 18, y + 43}, Align::Left, .55f, false, -2);
+      c.glyph(icon::Next, {FlyoutWidth - Pad - 14, y + 2, FlyoutWidth - Pad, y + 48}, c.theme.text, .5f, 9);
+    }
+  }
+  // The settings of the lights and of paired devices. Luma Agent sends them page by page, in the same form as those of an effect.
   void setup(Model const& m) {
-    header(m.fx.title.empty() ? L"Light settings" : m.fx.title);
+    header(m.fx.title.empty() ? L"Settings" : m.fx.title);
     float y = 52;
     if (!m.fx.note.empty()) {
       size_t cut = m.fx.note.size(); // Two lines at most, parted between words.

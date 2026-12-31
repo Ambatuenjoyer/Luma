@@ -1,0 +1,319 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Row = System.Collections.Generic.Dictionary<string, object>;
+
+namespace GoveeDreamView
+{
+    // "Tablet and phone" in Luma's settings: network access, pairing codes, paired devices and the programs they may open.
+    // Pages in the same form as those of LightSettings, drawn by the shell. Everything goes through Core's documented
+    // local API. Only apps.json is a file of the Agent's own.
+    internal sealed class DevicePages
+    {
+        private const string Api = "http://127.0.0.1:17643/v1/";
+        private static readonly string Folder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Luma", "core");
+        // Shorter than the time LumaPipe gives an answer.
+        private static readonly HttpClient Http = new HttpClient(new HttpClientHandler { UseProxy = false })
+            { Timeout = TimeSpan.FromSeconds(2.5) };
+
+        // What the shell is told lasts a moment. A code stays when the panel closes: it works once and ends by itself.
+        private string adapter = "", code = "", note = "", shown = "", notedOn = "";
+        private DateTime until, noted, looked;
+        private int paired;
+        private bool scripts;
+        private volatile bool isPublic;
+        private volatile string lookedFor;
+
+        private static string TextOf(Row row, string key) =>
+            row != null && row.TryGetValue(key, out var v) ? Convert.ToString(v) ?? "" : "";
+        private static bool Flag(Row row, string key) =>
+            row != null && row.TryGetValue(key, out var v) && v is bool yes && yes;
+        private static IEnumerable<Row> Rows(Row row, string key) =>
+            row != null && row.TryGetValue(key, out var v) && v is IEnumerable all ? all.OfType<Row>() : Enumerable.Empty<Row>();
+
+        // Null when Core does not answer. "error" is set when it refuses.
+        private static async Task<Row> Send(string method, string path, object body = null)
+        {
+            try
+            {
+                var key = ProtectedData.Unprotect(File.ReadAllBytes(Path.Combine(Folder, "owner.dpapi")), null, DataProtectionScope.CurrentUser);
+                using var request = new HttpRequestMessage(new HttpMethod(method), Api + path);
+                request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + Encoding.UTF8.GetString(key));
+                var json = new JavaScriptSerializer();
+                if (body != null) request.Content = new StringContent(json.Serialize(body), Encoding.UTF8, "application/json");
+                using var reply = await Http.SendAsync(request).ConfigureAwait(false);
+                var text = await reply.Content.ReadAsStringAsync().ConfigureAwait(false);
+                Row result = null;
+                try { result = json.DeserializeObject(text) as Row; } catch (ArgumentException) { }
+                result = result ?? new Row();
+                if (!reply.IsSuccessStatusCode && !result.ContainsKey("error")) result["error"] = "refused";
+                return result;
+            }
+            catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException || ex is IOException ||
+                ex is UnauthorizedAccessException || ex is CryptographicException)
+            {
+                Log.Write("Devices: " + ex.GetType().Name);
+                return null;
+            }
+        }
+
+        private static Row Ask(string method, string path, object body = null) => Send(method, path, body).GetAwaiter().GetResult();
+
+        // The installer opens Core's port for private networks only, so on a public one Windows keeps every device out and
+        // nobody would know why. Asked beside the page, which has to answer quickly: the next answer has it.
+        // Nothing here changes the network or the firewall.
+        private void LookAtNetwork(string name)
+        {
+            if (name == lookedFor && DateTime.UtcNow - looked < TimeSpan.FromSeconds(4)) return;
+            if (name != lookedFor) isPublic = false;
+            lookedFor = name; looked = DateTime.UtcNow;
+            Task.Run(() =>
+            {
+                try
+                {
+                    bool found = false;
+                    using (var search = new ManagementObjectSearcher(@"root\StandardCimv2", "SELECT InterfaceAlias, NetworkCategory FROM MSFT_NetConnectionProfile"))
+                    using (var all = search.Get())
+                        foreach (ManagementBaseObject one in all)
+                            using (one) if (one["InterfaceAlias"] as string == name && Convert.ToInt32(one["NetworkCategory"]) == 0) found = true;
+                    if (name == lookedFor) isPublic = found;
+                }
+                catch (Exception ex) { Log.Write("Network category: " + ex.GetType().Name); }
+            });
+        }
+
+        private static string AppsFile => Path.Combine(Folder, "apps.json");
+        private static Dictionary<string, string> ReadApps()
+        {
+            try
+            {
+                if (File.Exists(AppsFile))
+                    return new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(AppsFile)) ?? new Dictionary<string, string>();
+            }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is InvalidOperationException) { Log.Write("apps.json: " + ex.GetType().Name); }
+            return new Dictionary<string, string>();
+        }
+
+        // Core accepts letters, digits, - and _ in the name of an app.
+        internal static string Key(string name, ICollection<string> taken)
+        {
+            var clean = new string(name.Select(c => c < 128 && char.IsLetterOrDigit(c) ? c : '-').ToArray());
+            clean = string.Join("-", clean.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries));
+            if (clean == "") clean = "app";
+            if (clean.Length > 60) clean = clean.Substring(0, 60).TrimEnd('-');
+            var key = clean;
+            for (int i = 2; taken.Contains(key); i++) key = clean + "-" + i;
+            return key;
+        }
+
+        private void Tell(string text) { note = text; noted = DateTime.UtcNow; notedOn = shown; }
+
+        private bool Did(Row reply, string done)
+        {
+            bool ok = reply != null && !reply.ContainsKey("error");
+            Tell(reply == null ? "Luma Core does not answer." : ok ? done : "That did not work: " + TextOf(reply, "error").Replace('_', ' ') + ".");
+            return ok;
+        }
+
+        private void WriteApps(Action<Dictionary<string, string>> change, string done)
+        {
+            try
+            {
+                // A file with a typing mistake is somebody's work. Never replace it with a new list.
+                var all = File.Exists(AppsFile)
+                    ? new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(AppsFile)) ?? new Dictionary<string, string>()
+                    : new Dictionary<string, string>();
+                change(all);
+                var next = AppsFile + ".tmp";
+                File.WriteAllText(next, new JavaScriptSerializer().Serialize(all));
+                if (File.Exists(AppsFile)) File.Replace(next, AppsFile, null); else File.Move(next, AppsFile);
+                Tell(done);
+            }
+            catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is InvalidOperationException || ex is UnauthorizedAccessException)
+            {
+                Tell("The list could not be saved: " + ex.Message);
+            }
+        }
+
+        // {"op":"setup","id":"devices"}, and setup.set and setup.do as in LightSettings.
+        public Row Handle(Row q)
+        {
+            lock (Http)
+            {
+                string op = TextOf(q, "op"), id = TextOf(q, "id");
+                shown = id;
+                bool picked = false;
+                if (op == "setup.set") Set(id, q.TryGetValue("values", out var v) ? v as Row : null);
+                else if (op == "setup.do") picked = Do(id, TextOf(q, "key"), TextOf(q, "path"));
+                else if (op != "setup") throw new ArgumentException("Unknown op.");
+                var rows = Page(id, out var title);
+                return new Row
+                {
+                    ["id"] = id, ["title"] = title, ["note"] = !Urgent && notedOn == id && DateTime.UtcNow - noted < TimeSpan.FromSeconds(20) ? note : Warning,
+                    ["picked"] = picked, ["missing"] = new string[0], ["settings"] = rows
+                };
+            }
+        }
+        private string Warning = "";
+        private bool Urgent; // The warning goes before what was just done.
+
+        private static Row Item(string type, string key, string label, object value = null, string hint = "", string[] values = null) => new Row
+        {
+            ["type"] = type, ["key"] = key, ["label"] = label, ["value"] = value, ["hint"] = hint, ["values"] = values ?? new string[0],
+            ["min"] = 0, ["max"] = 0, ["step"] = 0
+        };
+        private static string Caption(Row a) => TextOf(a, "name") + ", " + TextOf(a, "address");
+        private static string Count(int n, string one, string many) => n == 0 ? "None yet" : n == 1 ? "1 " + one : n + " " + many;
+
+        private List<Row> Page(string id, out string title)
+        {
+            Warning = ""; Urgent = false;
+            title = "Tablet and phone";
+            var rows = new List<Row>();
+            if (id == "devices.apps")
+            {
+                title = "Programs they may open";
+                Warning = "Installed Steam games are found without this list.";
+                rows.Add(Item("file", "program", "Add a program"));
+                rows.AddRange(ReadApps().Select(a => Item("page", "devices.app:" + a.Key, a.Key.Replace('-', ' '), null, a.Value)));
+                return rows;
+            }
+            if (id.StartsWith("devices.app:"))
+            {
+                var name = id.Substring(12);
+                title = name.Replace('-', ' ');
+                if (ReadApps().TryGetValue(name, out var path)) { Warning = path; rows.Add(Item("button", "forget", "Remove from the list")); }
+                else rows.Add(Item("text", "", "Not in the list"));
+                return rows;
+            }
+            if (id != "devices" && id != "devices.paired" && !id.StartsWith("devices.one:")) throw new ArgumentException("Unknown page.");
+
+            var now = Ask("GET", "remote");
+            var devices = Rows(now, "devices").ToArray();
+            // A device used the code, or its time is up.
+            if (code != "" && now != null && (!Flag(now, "pairing") || DateTime.UtcNow > until))
+            {
+                code = "";
+                Tell(devices.Length > paired ? "Device paired." : "The code is no longer valid.");
+            }
+            if (now == null) { rows.Add(Item("text", "", "Luma Core", "does not answer")); return rows; }
+            if (id == "devices.paired")
+            {
+                title = "Paired devices";
+                rows.AddRange(devices.Select(d => Item("page", "devices.one:" + TextOf(d, "id"), TextOf(d, "name"), null, "Since " + Since(d))));
+                if (rows.Count == 0) rows.Add(Item("text", "", "None yet"));
+                return rows;
+            }
+            if (id != "devices")
+            {
+                var device = devices.FirstOrDefault(d => TextOf(d, "id") == id.Substring(12));
+                title = device == null ? "Paired devices" : TextOf(device, "name");
+                if (device == null) rows.Add(Item("text", "", "No longer paired"));
+                else { rows.Add(Item("text", "", "Paired since", Since(device))); rows.Add(Item("button", "unpair", "Remove this device")); }
+                return rows;
+            }
+
+            bool on = Flag(now, "enabled");
+            string address = TextOf(now, "listening");
+            var adapters = Rows(now, "adapters").ToArray();
+            rows.Add(Item("boolean", "enabled", "Allow access from your network", on));
+            if (!on)
+            {
+                if (adapters.Length == 0) rows.Add(Item("text", "", "Network", "not connected"));
+                else rows.Add(Item("combobox", "adapter", "Network", Caption(Chosen(now, adapters)), "", adapters.Select(Caption).ToArray()));
+            }
+            else
+            {
+                rows.Add(Item("text", "", "Address", address != "" ? address : TextOf(now, "error") == "address_unavailable" ? "taken by another program" : "waiting for the network"));
+                LookAtNetwork(TextOf(Chosen(now, adapters), "name"));
+                if (isPublic)
+                {
+                    Urgent = true;
+                    Warning = "Windows treats this network as public and blocks your devices. At home, set it to private there:";
+                    rows.Add(Item("button", "network", "Open the network in Windows settings"));
+                }
+                if (code != "")
+                {
+                    rows.Add(Item("headline", "code", code, null, "Type this on your device within five minutes"));
+                    rows.Add(Item("button", "withdraw", "Withdraw the code"));
+                }
+                else if (address != "")
+                {
+                    rows.Add(Item("button", "pair", "Pair a device"));
+                    rows.Add(Item("boolean", "scripts", "New devices may run my scripts", scripts));
+                }
+            }
+            rows.Add(Item("page", "devices.paired", "Paired devices", null, Count(devices.Length, "device", "devices")));
+            rows.Add(Item("page", "devices.apps", "Programs they may open", null, Count(ReadApps().Count, "program", "programs")));
+            return rows;
+        }
+
+        private static string Since(Row device) => DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(device["paired_at"])).ToLocalTime().ToString("d");
+        private Row Chosen(Row now, Row[] adapters) =>
+            adapters.FirstOrDefault(a => TextOf(a, "id") == adapter) ?? adapters.FirstOrDefault(a => TextOf(a, "id") == TextOf(now, "adapter")) ?? adapters.FirstOrDefault();
+
+        private void Set(string id, Row values)
+        {
+            if (id != "devices" || values == null || values.Count != 1) throw new ArgumentException("One value is needed.");
+            var one = values.First();
+            if (one.Key == "scripts" && one.Value is bool allow) { scripts = allow; return; }
+            if (one.Key != "enabled" && one.Key != "adapter") throw new ArgumentException("Unknown setting.");
+            var now = Ask("GET", "remote");
+            var adapters = Rows(now, "adapters").ToArray();
+            if (one.Key == "adapter")
+            {
+                adapter = TextOf(adapters.FirstOrDefault(a => Caption(a) == one.Value as string) ?? throw new ArgumentException("Unknown choice."), "id");
+                return;
+            }
+            if (!(one.Value is bool on)) throw new ArgumentException("enabled must be true or false.");
+            if (now == null) { Tell("Luma Core does not answer."); return; }
+            if (on && adapters.Length == 0) { Tell("This PC is not connected to a network."); return; }
+            // Off keeps the adapter, whether or not it is there at the moment.
+            var use = on ? TextOf(Chosen(now, adapters), "id") : TextOf(now, "adapter");
+            if (Did(Ask("PUT", "remote", new { enabled = on, adapter = use }), on ? "Network access is on." : "Network access is off.") && !on) code = "";
+        }
+
+        // Returns whether a picked file was taken: the panel is closed then, so the shell shows the note as a notice.
+        private bool Do(string id, string key, string path)
+        {
+            if (id == "devices" && key == "pair")
+            {
+                var scopes = new List<string> { "read", "apps", "media", "lighting", "display", "audio" };
+                if (scripts) scopes.Add("scripts");
+                paired = Rows(Ask("GET", "remote"), "devices").Count();
+                var reply = Ask("POST", "remote/pairing", new { scopes });
+                if (TextOf(reply, "code") == "") { Tell("No code. Check that network access is on."); return false; }
+                code = TextOf(reply, "code");
+                until = DateTime.UtcNow.AddSeconds(Convert.ToInt32(reply["expires_in"]));
+                note = "";
+            }
+            else if (id == "devices" && key == "network") Process.Start("ms-settings:network-status")?.Dispose();
+            else if (id == "devices" && key == "withdraw") { if (Did(Ask("DELETE", "remote/pairing"), "The code is withdrawn.")) code = ""; }
+            else if (id.StartsWith("devices.one:") && key == "unpair")
+                Did(Ask("DELETE", "devices/" + Uri.EscapeDataString(id.Substring(12))), "Device removed. It has no access any more.");
+            else if (id.StartsWith("devices.app:") && key == "forget") WriteApps(all => all.Remove(id.Substring(12)), "Removed. Devices can no longer open it.");
+            else if (id == "devices.apps" && key == "program")
+            {
+                if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) throw new ArgumentException("A program is needed.");
+                var name = FileVersionInfo.GetVersionInfo(path).FileDescription;
+                if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileNameWithoutExtension(path);
+                WriteApps(all => {
+                    if (!all.Values.Contains(path, StringComparer.OrdinalIgnoreCase)) all[Key(name.Trim(), all.Keys)] = path;
+                }, "Your devices may open " + name.Trim());
+                return true;
+            }
+            else throw new ArgumentException("Unknown action.");
+            return false;
+        }
+    }
+}
