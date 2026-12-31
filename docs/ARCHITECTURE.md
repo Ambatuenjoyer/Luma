@@ -54,7 +54,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 - `canvas.hpp`: design system. Theme tokens and every drawing primitive. New surfaces must draw through it.
 - `view.hpp`: layout, drawn purely from a `Model`. No Windows calls, so `--preview` shows what the live windows draw.
 - `system.hpp`: data sources. Audio, network and workspaces are event driven. CPU and memory are sampled every 2 s, and not at all when every bar is behind a fullscreen app.
-- Nothing that can wait belongs on the thread of the windows. `Surface::draw` draws only when the screen has taken the last picture, and otherwise asks for another `WM_PAINT`. Sound devices, the network and Bluetooth are asked on threads and answer with a message; programs are opened with `luma::start`. What still takes over 400 ms is written to `%LOCALAPPDATA%\Luma\slow.txt`. `tests/stalls.ps1` stops Windows' window manager for five seconds and looks whether Luma answers.
+- Nothing that can wait belongs on the thread of the windows. `Surface::draw` draws only when the screen has taken the last picture, and otherwise asks for another `WM_PAINT`. The Downloads folder, free disk space, sound devices, the network and Bluetooth are read on threads and answer with a message; programs are opened with `luma::start`. What still takes over 400 ms is written to `%LOCALAPPDATA%\Luma\slow.txt`. `tests/stalls.ps1` stops Windows' window manager for five seconds and looks whether Luma answers, `tests/downloads.ps1` does the same while a file grows in a full Downloads folder.
 - `panels.hpp`: notifications, downloads, calendar entries and plugins.
 - `activity.hpp`: the Activity panel, its request to Core and its charts.
 - `winkey.hpp`: the Windows key, shared with `keys/`.

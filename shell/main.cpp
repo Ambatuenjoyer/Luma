@@ -461,7 +461,6 @@ class Shell {
       agenda->load(model);
       read_place();
       downloads = std::make_unique<DownloadFolder>(hub);
-      downloads->read(model);
       seen = std::time(nullptr);
       Notes::request();
     }
@@ -955,7 +954,7 @@ class Shell {
     if (page == Page::Notes) { model.unseen = 0; if (!model.notes.empty()) seen = (std::max)(seen, model.notes[0].at); if (!smoke) Notes::read(hub); }
     if (page == Page::Calendar) pick_day(model.today);
     if (page == Page::Tray) read_tray();
-    if (page == Page::Downloads) { model.downloaded = false; if (downloads) downloads->read(model); }
+    if (page == Page::Downloads) { model.downloaded = false; if (downloads) downloads->ask(); }
     if (page == Page::Plugin && Painter::has_plugin(model) && model.plugins[plugin].source == L"steam") plugins.steam(model.plugins[plugin]);
     if (page == Page::Plugin) ask_games(L"list");
     model.page = page; model.confirm = Act::None; model.scroll = 0; model.typing = naming_new = false;
@@ -1565,6 +1564,7 @@ class Shell {
         bool had = s.model.audio;
         if (wp == 1) { s.audio->open(); return 0; }
         if (wp == 2) { std::unique_ptr<luma::Audio::State> n(reinterpret_cast<luma::Audio::State*>(lp)); s.audio->take(std::move(*n)); }
+        if (!wp) s.audio->level();
         s.audio->read(s.model);
         s.volume_keys();
         if (wp && s.flyout && s.model.page == Page::Outputs) s.size_flyout();
@@ -1616,12 +1616,19 @@ class Shell {
         s.redraw();
         return 0;
       }
-      case WM_DOWNLOADS:
-        if (!s.downloads) return 0;
-        s.downloads->read(s.model);
-        if (s.flyout && s.model.page == Page::Downloads) { s.model.scroll = (std::min)(s.model.scroll, Painter::max_scroll(s.model)); s.size_flyout(); }
+      case WM_DOWNLOADS: {
+        std::unique_ptr<DownloadFolder::State> n(reinterpret_cast<DownloadFolder::State*>(lp));
+        if (!s.downloads || !DownloadFolder::take(s.model, std::move(*n))) return 0;
+        trace("downloads %d running %d", int(s.model.downloads.size()), s.model.downloading);
+        if (s.flyout && s.model.page == Page::Downloads) { s.model.downloaded = false; s.model.scroll = (std::min)(s.model.scroll, Painter::max_scroll(s.model)); s.size_flyout(); }
         s.redraw();
         return 0;
+      }
+      case WM_NEXUS: {
+        std::unique_ptr<std::wstring> now(reinterpret_cast<std::wstring*>(lp));
+        if (*now != s.nexus && !s.flyout) s.fresh_plugins();
+        return 0;
+      }
       case WM_HOTKEY:
         if (wp == 1 || wp == WinKey::Find) s.search->toggle();
         else if (wp == WinKey::Start) { if (!s.search->wnd && windows_start(GetForegroundWindow())) { s.waiting = GetTickCount64(); SetTimer(w, TimerStart, 15, nullptr); } else s.search->toggle(true); }
@@ -1770,7 +1777,7 @@ class Shell {
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
           if (++s.ticks % 15 == 0) ask_bluetooth(w);
-          if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
+          if (s.ticks % 15 == 0 && !s.flyout) Games::find(w);
           if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
           if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(s.flyout && s.model.page == Page::Setup ? Lights::make(L"setup", s.model.fx.id) : Lights::make(L"list"));
