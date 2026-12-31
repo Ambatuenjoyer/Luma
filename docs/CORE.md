@@ -59,6 +59,9 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity/history | read | Months and years, from Luma Server. See below |
 | GET, PUT or DELETE /server | owner | Connection to Luma Server: state, connect with `{"address":"192.168.1.5","code":"…"}`, or disconnect |
 | POST /server/send | owner | Send now instead of within five minutes |
+| GET /server/tablets | owner | Tablets that Luma Server manages for this PC. See [below](#tablets-the-server-manages) |
+| GET, POST or DELETE /server/tablets/{id} | owner | One of them with its apps and settings, change something there, or stop managing it |
+| POST /server/tablets/{id}/app | owner | Install an app file of this PC there, `{"path":"C:\\app.apk"}`. 202, and GET /server/sending tells whether it reached the server |
 | GET or POST /setup | owner | Copies of the setup on Luma Server, or make one now. See below |
 | GET /setup/{id} | owner | What is in a copy |
 | POST /setup/{id}/restore | owner | Put it back, `{"programs":false}` |
@@ -277,6 +280,12 @@ With that a device can read the history, read what Core last said about this PC,
 Every five minutes, and before Luma's own sleep command, Core leaves with the server: the name of the PC, the readings of its hardware, the program in front, the running game, the address for Wake-on-LAN, and the activity report of 1, 7 and 30 days, which is up to 15 minutes old. It does so only while a device with `read` is paired. `GET /server` says `old` when the server has to be updated for this.
 
 A finding compares the last 14 days with the months before them, for programs, games and the temperature of the graphics card, and names the day the change probably began. That takes about six weeks of data. A new one is also reported once by Core like anything else that is unusual. It says that something changed, not why.
+
+### Tablets the server manages
+
+A tablet that has allowed it at its own settings ([TABLET.md](TABLET.md#managed-by-luma-server)) can be managed by the server over adb. Core only passes on what the owner asks for, and the server knows a fixed list of things: `{"op":"open","app":"com.example"}`, `disable`, `enable` and `remove`; `brightness` and `size` in percent and `timeout` in minutes, with `value`; `auto_brightness`, `dark`, `animations`, `rotate` and `auto` (keep Luma up to date there) with `on`; `screen_off` and `restart`. There is no way to run a command. Paired devices cannot reach any of this.
+
+An answer of 204 means done, 202 that the tablet needs longer. `last` in `GET /server/tablets/{id}` then has how it went, with Android's own reason in `error`. The page is **Analytics server**, **Tablets it manages** in Luma's settings.
 
 ## Not there yet
 
