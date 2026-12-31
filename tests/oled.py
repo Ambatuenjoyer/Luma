@@ -23,13 +23,13 @@ def gif(w, h, frames):
         out += b'\0'
     return out + b';'
 
-def play(data, fill=False):
+def play(data, fit=0): # 0 stretched, 1 all of it, 2 edges cut off
     source, to = '-', os.path.join(tmp, 'out.txt')
     if data:
         source = os.path.join(tmp, 'in.gif')
         with open(source, 'wb') as f: f.write(data)
     if os.path.exists(to): os.remove(to)
-    subprocess.run(runner + [exe, '--oled', source, to] + ['fill'] * fill, check=True, timeout=60)
+    subprocess.run(runner + [exe, '--oled', source, to, str(fit)], check=True, timeout=60)
     ends, *pictures = open(to).read().split('\n')
     return [int(e) for e in ends.split()], [bytes.fromhex(p) for p in pictures if p]
 def dots(p): return {(x, y) for y in range(40) for x in range(128) if p[y // 8 * 128 + x] >> y % 8 & 1}
@@ -40,10 +40,13 @@ check('every picture, with its own time', ends == [50, 250, 350] and len(p) == 3
 check('a GIF of the right size keeps its exact dots', dots(p[0]) == {(0, 9), (1, 9), (2, 9)} and dots(p[1]) == {(127, y) for y in range(40)} and not dots(p[2]))
 check('eight dots to a byte, lowest bit on top', p[0][128:131] == b'\x02\x02\x02' and len(p[0]) == 640)
 white = gif(20, 20, [(10, lambda x, y: 1)])
-_, p = play(white)
-check('a square GIF is shown whole, in the middle', {x for x, y in dots(p[0]) if y == 20} == set(range(44, 84)))
-_, p = play(white, fill=True)
-check('or fills the screen', len(dots(p[0])) == 128 * 40)
+half = gif(20, 20, [(10, lambda x, y: int(x < 10))])
+_, p = play(half)
+d = dots(p[0]); check('a square GIF is stretched to the whole screen', all((x, y) in d for x in range(60) for y in range(40)) and not any(x > 68 for x, y in d))
+_, p = play(white, 1)
+check('or shown whole, in the middle', {x for x, y in dots(p[0]) if y == 20} == set(range(44, 84)))
+_, p = play(gif(20, 20, [(10, lambda x, y: int(5 < y < 14))]), 2)
+check('or fills the screen without its edges', len(dots(p[0])) == 128 * 40)
 _, p = play(gif(128, 40, [(10, lambda x, y: 2)]))
 check('see-through is black', not dots(p[0]))
 ends, p = play(None)

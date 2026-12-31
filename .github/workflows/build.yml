@@ -27,6 +27,9 @@ jobs:
           call shell\build.cmd || exit /b 1
           call menu\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
+      - name: Luma answers during a download
+        shell: powershell
+        run: tests\downloads.ps1
       - name: Switch the screen to other sizes
         shell: powershell
         run: tests\display.ps1
