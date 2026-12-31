@@ -122,7 +122,6 @@ def serve(pc):
                 except (OSError, ValueError):
                     pass
             threading.Thread(target=listen, daemon=True).start()
-            pc.streams.append(self.connection)
             self.close_connection = True
             try:
                 send(1, json.dumps({'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}).encode())
@@ -139,6 +138,7 @@ def serve(pc):
         def handle_error(self, *_): pass # A refused certificate, or somebody who only looked if the port is open.
         def finish_request(self, request, address):
             tls = context.wrap_socket(request, server_side=True)
+            pc.streams.append(tls) # All of them: a connection kept from an earlier request would go on working.
             try:
                 self.RequestHandlerClass(tls, address, self)
             finally:
