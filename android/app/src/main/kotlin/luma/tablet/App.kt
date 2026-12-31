@@ -74,6 +74,12 @@ class Hub(val context: Application, val store: Store) {
         deck = next; store.deck = next
         copying?.cancel(); copying = scope.launch { delay(5_000); runCatching { mirror() } }
     }
+    private var heard by mutableLongStateOf(store.heard)
+    /** What is unusual on the PC right now and has not been put away. */
+    val alerts get() = if (!options.alerts || seen.status != Status.Online) emptyList()
+        else seen.state["activity"]["unusual"].items.filter { it["open"].flag && (it["id"].long ?: 0) > heard }
+    fun putAway() { heard = maxOf(heard, seen.state["activity"]["unusual"].items.maxOfOrNull { it["id"].long ?: 0 } ?: 0); store.heard = heard }
+
     fun save(next: Options) { options = next; store.options = next }
 
     /** Connected only while somebody can see it, so the PC measures less often and the battery lasts. */

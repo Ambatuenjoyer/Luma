@@ -209,6 +209,8 @@ An entry says that something differs, not why. A new graphics setting lowers the
 
 A program counts as a game once it is in front, if it was started from the library folder of a shop (Steam, GOG, Epic, Xbox, EA, Ubisoft, Riot, Rockstar, Amazon, itch), is Minecraft or RuneLite, or is on the list of games that Windows keeps for its Game Bar. Launchers and known tools from those folders do not count. It stays the game until it closes or another game comes to the front. The list of Windows is in `HKCU\System\GameConfigStore`, which Microsoft does not document.
 
+The graphics card is judged as a whole too: five minutes at 80% load or more and at least 4 °C hotter than in 98% of such minutes of the last two weeks. A built-in drive counts as full below 5% or 10 GB, but not while 50 GB are free, and is announced once a week at most. `state.hardware.drives` has the free and the total bytes of each.
+
 Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted. It leaves the PC only for a Luma Server that you connect.
 
 ## Luma Server

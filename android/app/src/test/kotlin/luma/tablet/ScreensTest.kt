@@ -95,6 +95,20 @@ class ScreensTest {
         rule.onNodeWithText("The PC is away", substring = true).assertExists()
         rule.onNodeWithText("Running when the PC was last seen").assertExists()
     }
+    @Test fun alerts() {
+        val hub = paired()
+        hub.seen = Seen(Status.Online, JsonObject(state.jsonObject + ("activity" to Json.parseToJsonElement("""{"unusual":[
+            {"id":4,"title":"Graphics card","text":"Graphics card at 84°C, usually 67°C","open":true},{"id":3,"title":"Drive D:","text":"Only 8.2 GB of 931.5 GB free","open":true},
+            {"id":2,"title":"Firefox","text":"Uses 9.1 GB of memory, usually 2.3 GB","open":false}]}"""))))
+        var quiet by mutableStateOf(Quiet.No)
+        picture("alerts") { Everything(hub, Tab.Home, quiet) {} }
+        rule.onNodeWithText("Drive D:").assertExists(); rule.onNodeWithText("Firefox").assertDoesNotExist()
+        quiet = Quiet.Show; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Drive D:").assertExists()
+        hub.putAway(); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Drive D:").assertDoesNotExist()
+        assertEquals(4, hub.store.heard)
+    }
     @Test fun keptDeck() {
         val hub = away().also { it.kept = now - 86_400_000 to it.deck!! }
         picture("settings-deck") { Everything(hub, Tab.Settings, Quiet.No) {} }

@@ -297,6 +297,8 @@ fn windows(state: &Value) -> HashSet<String> {
 async fn keep(core: &Core, whole: [Option<f64>; 5], minutes: Vec<Minute>, game: Option<String>) -> Result<()> {
     let at = now();
     let owned = core.clone();
+    let drives: Vec<(String, f64, f64)> = core.snapshot()["state"]["hardware"]["drives"].as_array().into_iter().flatten()
+        .filter_map(|d| Some((d["name"].as_str()?.to_owned(), d["free"].as_f64()?, d["total"].as_f64()?))).collect();
     let changed = core
         .store
         .run(move |db| {
@@ -313,6 +315,10 @@ async fn keep(core: &Core, whole: [Option<f64>; 5], minutes: Vec<Minute>, game: 
                 new.extend(judge(&tx, m, game.as_deref() == Some(&m.app), at, &mut usual)?);
             }
             drop(usual);
+            new.extend(hot(&tx, at)?);
+            for (name, free, total) in &drives {
+                new.extend(full(&tx, name, *free, *total, at)?);
+            }
             tx.commit()?;
             Ok(new)
         })
@@ -427,11 +433,50 @@ fn judge(db: &Connection, m: &Minute, game: bool, at: i64, cache: &mut HashMap<(
     Ok(new)
 }
 
+const CARD: &str = "Graphics card";
+
+/// Whether the graphics card is hotter than nearly always in the last two weeks, while it works as hard.
+fn hot(db: &Connection, at: i64) -> Result<Option<i64>> {
+    let last = db.prepare_cached("SELECT temperature FROM load WHERE at>? AND gpu>=80 AND temperature>0 ORDER BY at DESC LIMIT 5")?
+        .query_map([at - 8 * MINUTE], |r| r.get::<_, f64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if last.len() < 5 {
+        return Ok(None);
+    }
+    let coolest = last.iter().copied().fold(f64::MAX, f64::min);
+    let past = "FROM load WHERE at BETWEEN ?1 AND ?2 AND gpu>=80 AND temperature>0";
+    let (count, days): (i64, i64) = db.prepare_cached(&format!("SELECT count(*),count(DISTINCT at/{DAY}) {past}"))?
+        .query_row([at - 14 * DAY, at - HOUR], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if count < 60 || days < 3 {
+        return Ok(None);
+    }
+    let place = |share: f64| -> Result<f64> {
+        Ok(db.prepare_cached(&format!("SELECT temperature {past} ORDER BY temperature LIMIT 1 OFFSET ?3"))?
+            .query_row([at - 14 * DAY, at - HOUR, ((count - 1) as f64 * share) as i64], |r| r.get(0))?)
+    };
+    if coolest < place(0.98)? + 4.0 {
+        return Ok(None);
+    }
+    raise(db, CARD, "heat", last.iter().sum::<f64>() / 5.0, place(0.5)?, at)
+}
+
+/// Said once, and again only when there was room in between for a week.
+fn full(db: &Connection, drive: &str, free: f64, total: f64, at: i64) -> Result<Option<i64>> {
+    // Recovery partitions and memory cards are not what somebody fills up without noticing.
+    if total < 30.0 * GIB || free > total * 0.05 && free > 10.0 * GIB || free > 50.0 * GIB {
+        return Ok(None);
+    }
+    raise_for(db, &format!("Drive {drive}"), "drive", free, total, at, 7 * DAY)
+}
+
 /// One entry per program and kind in twelve hours. Returns its number when it is new.
 pub fn raise(db: &Connection, app: &str, kind: &str, value: f64, usual: f64, at: i64) -> Result<Option<i64>> {
+    raise_for(db, app, kind, value, usual, at, 12 * HOUR)
+}
+
+fn raise_for(db: &Connection, app: &str, kind: &str, value: f64, usual: f64, at: i64, once_in: i64) -> Result<Option<i64>> {
     let old: Option<i64> = db
         .query_row("SELECT id FROM alerts WHERE app=? AND kind=? AND until>? ORDER BY id DESC LIMIT 1",
-            params![app, kind, at - 12 * HOUR], |r| r.get(0))
+            params![app, kind, at - once_in], |r| r.get(0))
         .optional()?;
     if let Some(id) = old {
         db.execute("UPDATE alerts SET until=?,value=?,usual=? WHERE id=?", params![at, value, usual, id])?;
@@ -450,6 +495,7 @@ fn wording(kind: &str, value: f64, usual: f64) -> String {
         "memory" => format!("Uses {} of memory, usually {}", size(value), size(usual)),
         "fps" => format!("Runs at {} fps, usually {}", whole(value), whole(usual)),
         "stutter" => format!("Stutters: 1% low is {} fps, usually {}", whole(value), whole(usual)),
+        "drive" => format!("Only {} of {} free", size(value), size(usual)),
         _ => format!("Graphics card at {}\u{b0}C, usually {}\u{b0}C", whole(value), whole(usual)),
     }
 }
@@ -822,6 +868,27 @@ fn unusual_only_against_its_own_past() {
     assert_eq!(run("newcomer", 90.0, 8.0, false, 30, at), 0, "no past, no verdict");
     db.execute("DELETE FROM alerts", []).unwrap();
     assert_eq!(run("editor", 60.0, 0.5, true, 6, at + 5 * HOUR), 0, "a game may work hard");
+}
+
+#[test]
+fn hot_cards_and_full_drives() {
+    let db = empty();
+    let at = 1_800_000_000_000i64;
+    let load = |at: i64, gpu: f64, heat: f64| { db.execute("INSERT INTO load VALUES(?,10,?,?,0,0,NULL)", params![at, gpu, heat]).unwrap(); };
+    let run = |from: i64, gpu: f64, heat: f64| (0..6).filter(|i| { load(from + i * MINUTE, gpu, heat); hot(&db, from + i * MINUTE).unwrap().is_some() }).count();
+    assert_eq!(run(at - 5 * DAY, 95.0, 90.0), 0, "no past, no verdict");
+    db.execute("DELETE FROM load", []).unwrap();
+    for day in 1..=4 {
+        for i in 0..60 { load(at - day * DAY + i * MINUTE, 90.0, 66.0 + (i % 4) as f64); }
+    }
+    assert_eq!(run(at, 95.0, 71.0), 0, "a little warmer");
+    assert_eq!(run(at + HOUR, 40.0, 85.0), 0, "only while it works");
+    assert_eq!(run(at + 2 * HOUR, 95.0, 78.0), 1);
+    assert_eq!(alerts(&db, at + 2 * HOUR + 5 * MINUTE, 1).unwrap()[0]["text"], "Graphics card at 78\u{b0}C, usually 68\u{b0}C");
+    let see = |free: f64, total: f64, at: i64| full(&db, "D:", free * GIB, total * GIB, at).unwrap().is_some();
+    assert!(!see(30.0, 500.0, at) && !see(60.0, 4000.0, at) && !see(0.1, 1.0, at));
+    assert!(see(8.0, 100.0, at) && !see(7.0, 100.0, at + 5 * DAY) && see(40.0, 1000.0, at + 13 * DAY));
+    assert_eq!(alerts(&db, at + 13 * DAY, 1).unwrap()[0]["text"], "Only 40.0 GB of 1000.0 GB free");
 }
 
 #[test]

@@ -153,6 +153,7 @@ struct Sampler {
     times: Option<(u64, u64)>,
     engines: activity::Rows,
     owned: activity::Rows,
+    drives: Drives,
 }
 
 impl Sampler {
@@ -163,6 +164,7 @@ impl Sampler {
             times: None,
             engines: vec![],
             owned: vec![],
+            drives: Drives::default(),
         }
     }
 
@@ -205,7 +207,30 @@ impl Sampler {
             json!({"name":card.name,"percent":round(percent),"temperature":round(temperature(card.luid)),
                 "memory_used":used,"memory_total":card.memory})
         });
-        json!({"at":now(),"cpu":{"percent":round(self.processor()),"temperature":null},"memory":memory,"gpu":gpu})
+        json!({"at":now(),"cpu":{"percent":round(self.processor()),"temperature":null},"memory":memory,"gpu":gpu,"drives":self.drives.look()})
+    }
+}
+
+/// The space on the drives that are built in. Asking does not wake a disk, but once a minute is plenty.
+#[derive(Default)]
+struct Drives(Option<std::time::Instant>, Value);
+
+impl Drives {
+    fn look(&mut self) -> Value {
+        use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+        const BUILT_IN: u32 = 3;
+        if self.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(50)) {
+            let there = unsafe { GetLogicalDrives() };
+            let all: Vec<Value> = (0..26u8).filter(|i| there & (1 << i) != 0).filter_map(|i| {
+                let name = format!("{}:", (b'A' + i) as char);
+                let path: Vec<u16> = format!("{name}\\\0").encode_utf16().collect();
+                let (mut free, mut total) = (0u64, 0u64);
+                let known = unsafe { GetDriveTypeW(path.as_ptr()) == BUILT_IN && GetDiskFreeSpaceExW(path.as_ptr(), std::ptr::null_mut(), &mut total, &mut free) != 0 };
+                (known && total > 0).then(|| json!({"name":name,"free":free,"total":total}))
+            }).collect();
+            *self = Self(Some(std::time::Instant::now()), json!(all));
+        }
+        self.1.clone()
     }
 }
 

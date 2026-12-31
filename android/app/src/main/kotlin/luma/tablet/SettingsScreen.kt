@@ -86,6 +86,10 @@ fun SettingsScreen(hub: Hub) {
             Words("On battery the tablet turns itself off as set in Android.", 14.sp, Soft, lines = 2)
             Choice(listOf(true to "Yes", false to "No"), o.awake, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(awake = it)) }
             Spacer(Modifier.height(14.dp))
+            Words("Say when something is unusual", 16.sp)
+            Words("Such as a hot graphics card, a full drive or a program that takes far more than usual.", 14.sp, Soft, lines = 2)
+            Choice(listOf(true to "Yes", false to "No"), o.alerts, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(alerts = it)) }
+            Spacer(Modifier.height(14.dp))
             Words("Pictures of games", 16.sp)
             Words("Loaded from Steam, which thereby sees which games are asked for.", 14.sp, Soft, lines = 2)
             Choice(listOf(true to "Yes", false to "No"), o.covers, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(covers = it)) }
