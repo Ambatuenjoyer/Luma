@@ -124,6 +124,19 @@ class ScreensTest {
             {"at":${now - 3 * day},"kind":"driver","title":"NVIDIA GeForce RTX 4070 Ti","text":"Updated to 566.36, was 561.09"}]}"""), 4) }
         rule.onNodeWithText("2 crashes").assertExists(); rule.onNodeWithText("Crashed in nvwgf2umx.dll").assertExists()
     }
+    @Test fun house() {
+        val hub = away(); val tb = 1L shl 40
+        fun drive(name: String, kind: String, t: Int?, used: Double?, total: Double?, ok: Boolean = true) =
+            """{"name":"$name","kind":"$kind","ok":$ok,"temperature":$t,"hot":${(t ?: 0) >= 45},"asleep":${t == null},"used":${used?.times(tb)},"total":${total?.times(tb)}}"""
+        hub.house = Json.parseToJsonElement("""{"at":$now,"unraid":{"state":"STARTED","used":${9.4 * tb},"total":${14.5 * tb},"check":37.0,"drives":[
+            ${drive("parity", "PARITY", 46, null, null)},${drive("disk1", "DATA", 34, 5.1, 7.3)},${drive("disk2", "DATA", null, 4.3, 7.3)},${drive("disk3", "DATA", 33, 1.0, 3.6, false)},${drive("cache", "CACHE", 41, .3, .9)}],
+            "containers":[{"name":"backup","running":false,"text":"Exited (0) 3 days ago"},{"name":"luma-server","running":true,"text":"Up 2 days (healthy)"},{"name":"plex","running":true,"text":"Up 9 days"}]},
+            "services":[{"name":"Router","up":true,"ms":2,"since":${now - 9_000_000_000},"away":0,"outages":0},{"name":"Home Assistant","up":false,"ms":null,"since":${now - 4_000_000},"away":4000,"outages":1},
+            {"name":"Plex","up":true,"ms":14,"since":${now - 90_000_000},"away":780,"outages":1}]}""")
+        picture("house") { Everything(hub, Tab.Server, Quiet.No) {} }
+        rule.onNodeWithText("2 of 3 running", substring = true).assertExists()
+        rule.onNodeWithText("Has not answered for", substring = true).assertExists()
+    }
     @Test fun activityHistory() = picture("activity-history") { ActivityScreen(paired(), history, 3) }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {

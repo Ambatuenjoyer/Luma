@@ -57,7 +57,7 @@ private val glyphs = mapOf(
     "rocket" to 0xec45, "trash" to 0xeb41, "refresh" to 0xeb13, "device-tv" to 0xea8d, "music" to 0xeafc, "star" to 0xeb2e, "world" to 0xeb54,
     "folder" to 0xeaad, "photo" to 0xeb0a, "brand-steam" to 0xed6f, "brand-discord" to 0xece3, "brand-spotify" to 0xed03, "brand-youtube" to 0xec90,
     "microphone" to 0xeaf0, "moon" to 0xeaf8, "sun" to 0xeb30, "eye" to 0xea9a, "video" to 0xed22, "message" to 0xeaef, "lock" to 0xeae2,
-    "sparkles" to 0xf6d7, "flame" to 0xec2c, "wifi" to 0xeb52, "wifi-off" to 0xecfa, "plug-connected" to 0xf00a, "cpu" to 0xef8e,
+    "sparkles" to 0xf6d7, "flame" to 0xec2c, "wifi" to 0xeb52, "wifi-off" to 0xecfa, "plug-connected" to 0xf00a, "cpu" to 0xef8e, "server" to 0xeb1f,
 )
 /** Icons a button can have. */
 val choices = listOf("bolt", "player-play", "player-skip-back", "player-skip-forward", "volume", "volume-2", "volume-3", "headphones", "microphone", "music",
@@ -218,7 +218,7 @@ fun Lines(lines: List<Pair<Color, List<Double?>>>, modifier: Modifier = Modifier
 /** A round number above the highest value that divides by four. */
 fun step(most: Double): Int = listOf(20, 40, 60, 80, 120, 160, 200, 240, 320, 400, 600, 800).firstOrNull { it >= most } ?: ((most / 400).toInt() + 1) * 400
 
-fun size(bytes: Double) = if (bytes >= 1L shl 30) "%.1f GB".format(bytes / (1L shl 30)) else "%.0f MB".format(bytes / (1L shl 20))
+fun size(bytes: Double) = if (bytes >= 1L shl 40) "%.1f TB".format(bytes / (1L shl 40)) else if (bytes >= 1L shl 30) "%.1f GB".format(bytes / (1L shl 30)) else "%.0f MB".format(bytes / (1L shl 20))
 fun time(seconds: Long) = when {
     seconds < 60 -> "under 1 min"
     seconds < 3600 -> "${seconds / 60} min"

@@ -96,6 +96,9 @@ def keep(pc):
         def do_GET(self):
             if self.path == '/v1/last':
                 return self.reply(200, {'name': 'Sample PC', 'at': now() - 60000, 'can_wake': True, 'body': {'state': pc.state, 'reports': {'1': pc.report(), '7': pc.report()}}})
+            if self.path == '/v1/house':
+                return self.reply(200, {'at': now(), 'unraid': {'state': 'STARTED', 'used': 1e12, 'total': 2e12, 'check': None, 'drives': [], 'containers': None},
+                    'services': [{'name': 'Sample service', 'up': True, 'ms': 3, 'since': now(), 'away': 0, 'outages': 0}]})
             if self.path == '/v1/decks':
                 return self.reply(200, [{'at': now(), 'own': True, 'deck': pc.deck}] if pc.deck else [])
             self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
@@ -391,6 +394,9 @@ def main(apk):
     tap('Timeline')
     find('Sample card')
     ok('shows the week and what happened')
+    tap('Server')
+    find('Sample service')
+    ok('shows Unraid and services from Luma Server')
     wait(lambda: pc.deck, 'leaves a copy of its deck on Luma Server')
     pc.change('activity.changed', activity={'unusual': [{'id': 7, 'title': 'Drive D:', 'text': 'Only 8.2 GB of 931.5 GB free', 'open': True}]})
     find('Drive D:')

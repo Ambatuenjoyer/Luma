@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonElement
 import luma.link.*
@@ -74,6 +75,17 @@ class Hub(val context: Application, val store: Store) {
         deck = next; store.deck = next
         copying?.cancel(); copying = scope.launch { delay(5_000); runCatching { mirror() } }
     }
+    /** What the server knows about Unraid and services, null when neither is set up there. */
+    var house by mutableStateOf<JsonElement?>(null)
+    var houseLost by mutableStateOf(false); private set
+    suspend fun look() {
+        val on = server ?: return
+        try {
+            val seen = on.house()
+            house = seen.takeIf { it["services"].items.isNotEmpty() || it["unraid"].let { u -> u != null && u !is JsonNull } }
+            houseLost = false
+        } catch (e: LinkError) { if (e.status == 404) house = null else houseLost = true }
+    }
     private var heard by mutableLongStateOf(store.heard)
     /** What is unusual on the PC right now and has not been put away. */
     val alerts get() = if (!options.alerts || seen.status != Status.Online) emptyList()
@@ -93,6 +105,7 @@ class Hub(val context: Application, val store: Store) {
             val own = link?.takeIf { it.core.pairing.id == pair.id } ?: Link(pair) { next -> scope.launch { remember(next) } }.also { link = it }
             launch(Dispatchers.Default) { own.run() }
             launch { away() }
+            launch { snapshotFlow { hasServer }.collect { if (it) look() } }
             var before = Status.Connecting
             own.seen.collect {
                 seen = it
@@ -121,7 +134,7 @@ class Hub(val context: Application, val store: Store) {
         server = pass?.let(::Server)
         store.pass = pass
         hasServer = pass != null
-        if (pass == null) { past = null; kept = null }
+        if (pass == null) { past = null; kept = null; house = null }
     }
 
     /** Keeps the access to the server the PC is connected to. A PC without one ends it here as well. */
