@@ -181,6 +181,49 @@ class Canvas {
   void dot(float x, float y, float r, unsigned rgb, float alpha = 1) {
     rt->FillEllipse({{x, y}, r, r}, paint(rgb, alpha));
   }
+  void line(std::vector<D2D1_POINT_2F> const& points, unsigned rgb, float width) {
+    com_ptr<ID2D1Factory> f;
+    rt->GetFactory(f.put());
+    com_ptr<ID2D1PathGeometry> path;
+    com_ptr<ID2D1GeometrySink> sink;
+    com_ptr<ID2D1StrokeStyle> round;
+    check_hresult(f->CreatePathGeometry(path.put()));
+    check_hresult(path->Open(sink.put()));
+    sink->BeginFigure(points[0], D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLines(points.data() + 1, UINT32(points.size() - 1));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    check_hresult(sink->Close());
+    check_hresult(f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, round.put()));
+    rt->DrawGeometry(path.get(), paint(rgb, 1), width, round.get());
+  }
+  // A bar of a chart: rounded at the end that shows the value, square where it starts. up: it grows upwards, else to the right.
+  void bar(Rect r, float radius, unsigned rgb, float alpha = 1, bool up = false) {
+    radius = (std::max)(0.f, (std::min)({radius, (r.right - r.left) / 2, (r.bottom - r.top) / 2}));
+    com_ptr<ID2D1Factory> f;
+    rt->GetFactory(f.put());
+    com_ptr<ID2D1PathGeometry> path;
+    com_ptr<ID2D1GeometrySink> sink;
+    check_hresult(f->CreatePathGeometry(path.put()));
+    check_hresult(path->Open(sink.put()));
+    constexpr float Bend = .4477f; // Where a quarter circle's handles sit, seen from its corner.
+    auto round = [&](float x0, float y0, float cx, float cy, float x, float y) {
+      sink->AddBezier({{cx + (x0 - cx) * Bend, cy + (y0 - cy) * Bend}, {cx + (x - cx) * Bend, cy + (y - cy) * Bend}, {x, y}});
+    };
+    if (up) {
+      sink->BeginFigure({r.left, r.bottom}, D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddLine({r.left, r.top + radius}); round(r.left, r.top + radius, r.left, r.top, r.left + radius, r.top);
+      sink->AddLine({r.right - radius, r.top}); round(r.right - radius, r.top, r.right, r.top, r.right, r.top + radius);
+      sink->AddLine({r.right, r.bottom});
+    } else {
+      sink->BeginFigure({r.left, r.top}, D2D1_FIGURE_BEGIN_FILLED);
+      sink->AddLine({r.right - radius, r.top}); round(r.right - radius, r.top, r.right, r.top, r.right, r.top + radius);
+      sink->AddLine({r.right, r.bottom - radius}); round(r.right, r.bottom - radius, r.right, r.bottom, r.right - radius, r.bottom);
+      sink->AddLine({r.left, r.bottom});
+    }
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    check_hresult(sink->Close());
+    rt->FillGeometry(path.get(), paint(rgb, alpha));
+  }
   void origin(float x, float y) { rt->SetTransform(D2D1::Matrix3x2F::Translation(x, y)); }
   void clear_transparent() { rt->Clear(D2D1::ColorF(0, 0.f)); }
   void ring(float x, float y, float r, float value, unsigned rgb, float width) {

@@ -15,6 +15,7 @@
 #include "apps.hpp"
 #include "search.hpp"
 #include "panels.hpp"
+#include "activity.hpp"
 #include "tray.hpp"
 #include "../menu/skin.hpp"
 #include <d3d11.h>
@@ -345,7 +346,7 @@ class Shell {
   Skin* skin = nullptr;
   std::wstring live;                  // Newest value of a light slider that is being dragged.
   bool asking = false, naming_new = false;
-  int ticks = 0;
+  int ticks = 0, quiet = 0;
   ULONGLONG closed = 0;
   std::unique_ptr<luma::Audio> audio;
   std::unique_ptr<luma::Network> network;
@@ -759,6 +760,28 @@ class Shell {
     }
   }
 
+  std::wstring game; // The one picked in the Activity panel; empty: the latest.
+  std::vector<long long> known_unusual;
+  bool heard = false; // What was unusual before Luma started is not announced again.
+  void ask_activity() { if (!smoke) ActivityFeed::ask(hub, false, model.activity.days, game); }
+  void take_activity(ActivityFeed::Reply& r) {
+    auto& a = model.activity;
+    bool open = flyout && model.page == Page::Activity;
+    if (!r.brief) {
+      r.data.tab = a.tab; r.data.days = a.days; r.data.granted = a.granted; r.data.online = r.online; r.data.asked = true;
+      a = std::move(r.data);
+      if (open) { model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); InvalidateRect(flyout, nullptr, FALSE); }
+    }
+    if (!r.online) return;
+    auto& all = r.brief ? r.data.unusual : a.unusual;
+    for (auto& u : all) if (u.open && std::find(known_unusual.begin(), known_unusual.end(), u.id) == known_unusual.end()) {
+      known_unusual.push_back(u.id);
+      if (heard && !open) { model.alarm = true; notice(u.title, u.text.substr(0, u.text.find(L", "))); }
+    }
+    heard = true;
+    if (model.alarm && std::none_of(all.begin(), all.end(), [](auto& u) { return u.open; })) model.alarm = false;
+    redraw();
+  }
   // Opens under the button that was pressed. A second press closes it; another button switches over.
   void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0) {
     if (page == Page::Plugin && !flyout) plugin = fresh_plugins(plugin);
@@ -766,17 +789,18 @@ class Shell {
     if (flyout) { close_flyout(); if (same) return; }
     else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
     search->close();
-    auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : Act::Quick;
+    auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : page == Page::Activity ? Act::Activity : Act::Quick;
     float k = GetDpiForWindow(b.wnd) / 96.f;
     RECT r;
     GetWindowRect(b.wnd, &r);
     anchor = {r.right, r.bottom};
     if (page == Page::Plugin) { auto k = Painter::key(model, Act::Plugin, plugin); if (std::find(model.shelf.begin(), model.shelf.end(), k) == model.shelf.end()) button = Act::Tray; }
     for (auto& h : b.view.hits) if (h.act == button && (button != Act::Plugin || h.arg == plugin)) {
-      LONG half = LONG((FlyoutWidth / 2 + Painter::Glass) * k), gap = LONG(8 * k);
+      LONG half = LONG(((page == Page::Activity ? Painter::ActivityWidth : FlyoutWidth) / 2 + Painter::Glass) * k), gap = LONG(8 * k);
       anchor.x = std::clamp(r.left + LONG((h.rect.left + h.rect.right) / 2 * k) + half, r.left + 2 * half + gap, (std::max)(r.left + 2 * half + gap, r.right - gap));
     }
     model.root = page == Page::Lights ? Page::Overview : page;
+    if (page == Page::Activity) { model.alarm = false; ask_activity(); }
     model.plugin = plugin; model.in_scene = false;
     if (page == Page::Notes) { model.unseen = 0; if (!model.notes.empty()) seen = (std::max)(seen, model.notes[0].at); if (!smoke) Notes::read(hub); }
     if (page == Page::Calendar) pick_day(model.today);
@@ -820,7 +844,7 @@ class Shell {
   }
   void size_flyout() {
     float s = GetDpiForWindow(flyout) / 96.f;
-    int w = int((FlyoutWidth + 2 * Painter::Glass) * s), h = int((Painter::flyout_height(model) + 2 * Painter::Glass) * s);
+    int w = int((Painter::flyout_width(model) + 2 * Painter::Glass) * s), h = int((Painter::flyout_height(model) + 2 * Painter::Glass) * s);
     SetWindowPos(flyout, HWND_TOPMOST, anchor.x - w, anchor.y + int(8 * s), w, h, SWP_NOACTIVATE);
   }
   void paint_flyout() {
@@ -1017,6 +1041,12 @@ class Shell {
       case Act::Day: pick_day(h.arg); size_flyout(); redraw(); break;
       case Act::EventDrop: if (ok(model.events)) { model.events.erase(model.events.begin() + h.arg); if (agenda) agenda->save(model); size_flyout(); redraw(); } break;
       case Act::Quick: if (bar) toggle_flyout(*bar); break;
+      case Act::Activity: drop(Page::Activity); break;
+      case Act::ActivityTab: model.activity.tab = h.arg; model.scroll = 0; view.hover = view.last = -1; redraw(); break;
+      case Act::ActivitySpan: model.activity.days = h.arg; model.scroll = 0; ask_activity(); redraw(); break;
+      case Act::ActivityGame: if (ok(model.activity.games)) { game = model.activity.games[h.arg].app; ask_activity(); } break;
+      case Act::ActivityMark: break;
+      case Act::ActivityAllow: close_flyout(); std::thread([w = hub] { PostMessageW(w, WM_ACTIVITY, allow_frame_rates() ? 1 : 2, 0); }).detach(); break;
       case Act::DesktopAdd: if (model.desktops < 10) key_chord({VK_CONTROL, VK_LWIN, 'D'}); break;
       case Act::Clipboard: key_chord({VK_LWIN, 'V'}); break;
       case Act::Snip: close_flyout(); key_chord({VK_LWIN, VK_SHIFT, 'S'}); break;
@@ -1282,7 +1312,10 @@ class Shell {
         if (!n) return 0;
         if (wp == VK_TAB || wp == VK_DOWN || wp == VK_UP) {
           bool back = wp == VK_UP || (wp == VK_TAB && GetKeyState(VK_SHIFT) < 0);
-          f = f < 0 ? (back ? n - 1 : 0) : (f + (back ? n - 1 : 1)) % n;
+          for (int i = 0; i < n; i++) { // Places in a chart only answer to the mouse.
+            f = f < 0 ? (back ? n - 1 : 0) : (f + (back ? n - 1 : 1)) % n;
+            if (s.view.hits[f].act != Act::ActivityMark) break;
+          }
         } else if (f >= 0 && f < n && (wp == VK_RETURN || wp == VK_SPACE)) { s.act(s.view.hits[f]); return 0; }
         else if (f >= 0 && f < n && slider(s.view.hits[f]) && (wp == VK_LEFT || wp == VK_RIGHT)) {
           auto h = s.view.hits[f];
@@ -1475,6 +1508,8 @@ class Shell {
           if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
           // While its menu is open: every ten seconds, and every two while Nexus is away or still looks for games.
           if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || !g->online || g->missed || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
+          if (s.flyout && s.model.page == Page::Activity) s.ask_activity();
+          else if (!s.smoke && ++s.quiet % 30 == 0) ActivityFeed::ask(w, true);
           bool visible = std::any_of(s.bars.begin(), s.bars.end(), [](auto& b) { return !b->covered; });
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
@@ -1490,13 +1525,19 @@ class Shell {
           if (s.clock() | (cpu != percent(s.model.cpu)) | (mem != percent(s.model.memory)) | (bat != s.model.battery)) s.redraw();
         }
         return 0;
+      case WM_ACTIVITY:
+        if (wp) {
+          s.model.activity.granted = wp == 1;
+          s.notice(wp == 1 ? L"Frame rates allowed" : L"Nothing was changed", wp == 1 ? L"Sign out of Windows once" : L"Frame rates stay off");
+        } else { std::unique_ptr<ActivityFeed::Reply> r(reinterpret_cast<ActivityFeed::Reply*>(lp)); if (r) s.take_activity(*r); }
+        return 0;
       case WM_OPEN:
         if (wp == 20) { s.notice(L"Luma was updated", L"You have the newest version"); return 0; }
         if (wp == 21) { s.notice(L"Luma is up to date", L"You have the newest version"); return 0; }
         if (wp == 22) { s.notice(L"Luma was not updated", L"The version you have stays"); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
-          s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : Page::Overview);
+          s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : wp == 9 ? Page::Activity : Page::Overview);
           break;
         }
         return 0;
@@ -1680,6 +1721,7 @@ void Search::open(int i, bool folder) {
     else shell.notice(L"Lighting unavailable", L"Start Luma Agent and try again");
     return;
   }
+  if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
   if (f.target == UpdateLuma) { shell.update(); return; }
   if (folder && f.file) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + f.target + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
   else ShellExecuteW(nullptr, L"open", f.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -2122,7 +2164,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   q.found.push_back({L"Packing list.txt", L"Documents", L"", icon::File, nullptr, true});
   save(L"search", Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); });
   save(L"popup", Painter::PopupWidth, Painter::PopupHeight, 2, [&](Painter p) { p.popup(icon::Vol2, .66f, false); });
-  auto panel = [&](wchar_t const* name) { save(name, FlyoutWidth + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };
+  auto panel = [&](wchar_t const* name) { save(name, Painter::flyout_width(m) + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };
   m.page = Page::Lights; panel(L"flyout-lights-disconnected");
   m.page = Page::Overview; panel(L"flyout-overview");
   m.lightsOnline = true;
@@ -2192,6 +2234,36 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   save(L"start", Painter::StartWidth + 2 * Painter::Glass, Painter::StartHeight + 2 * Painter::Glass, 2, [&](Painter p) { p.search(st); });
   { for (auto part : {L"onedrive", L"securityhealth", L"steelseries", L"nextcloud", L"discord", L"spotify", L"light control", L"tailscale"}) { TrayIcon t; t.key = part; t.glyph = line(part); m.tray.push_back(t); }
     m.page = Page::Tray; save(L"tray", FlyoutWidth + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); }
+  { auto& a = m.activity; // Sample numbers, as everywhere here.
+    m.page = Page::Activity; m.alarm = true; save(L"bar-activity-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+    a.asked = true; panel(L"activity-closed");
+    a.online = true; a.fps = L"ready"; a.cpu = 34; a.gpu = 91; a.heat = 68; a.memory = 19.4e9; a.memory_all = 34.2e9; a.vram = 8.1e9; a.vram_all = 12.9e9;
+    a.days = 1; panel(L"activity-new");
+    a.days = 7;
+    a.now = {{L"Sample game", Games::sign(), 0, 22, 88, 6.4e9, true}, {L"Firefox", line(L"firefox"), 0, 4, 2, 2.1e9}, {L"Discord", line(L"discord"), 0, 1, 1, 6.2e8}, {L"Spotify", line(L"spotify"), 0, 1, 0, 3.4e8}, {L"Steam", line(L"steam"), 0, 0, 0, 4.1e8},
+      {L"Terminal", line(L"windowsterminal"), 0, 0, 0, 1.2e8}, {L"File Explorer", line(L"microsoft.windows.explorer"), 0, 0, 0, 2.4e8}, {L"Notepad", line(L"windowsnotepad"), 0, 0, -1, 6e7}, {L"Photos", line(L"windows.photos"), 0, 0, 0, 1.9e8}, {L"A program with a rather long name in the list", AnyApp, 0, 0, 0, 5e7}};
+    a.apps = a.now;
+    double hours[] = {14.2, 9.6, 5.1, 3.3, 1.2, .8, .4, .2, .1, .01};
+    for (size_t i = 0; i < a.apps.size(); i++) { a.apps[i].seconds = hours[i] * 3600; a.apps[i].front = false; }
+    panel(L"activity-now");
+    auto curve = [](int n, double fps) { std::vector<Rate> out; for (int i = 0; i < n; i++) { double f = fps + 9 * std::sin(i * .35) + 5 * std::sin(i * 1.7) - (i > n * .6 && i < n * .7 ? 38 : 0); out.push_back({f, f * .72 - 4, std::to_wstring(i / 2) + L" min in"}); } return out; };
+    a.live.title = L"Sample game"; a.live.seconds = 4980; a.live.fps = 117; a.live.average = 121; a.live.low = 84; a.live.frames = curve(60, 120);
+    a.unusual = {{1, L"Firefox", L"Uses 9.8 GB of memory, usually 2.3 GB", L"3 min ago", true}, {2, L"Sample game", L"Runs at 64 fps, usually 118", L"1 day ago", false}};
+    panel(L"activity-playing");
+    a.fps = L"denied"; panel(L"activity-denied"); a.fps = L"ready";
+    wchar_t const* week[] = {L"Fri 25", L"Sat 26", L"Sun 27", L"Mon 28", L"Tue 29", L"Wed 30", L"Thu 31"};
+    double all[] = {4.2, 8.6, 7.9, 2.1, 5.5, 3.2, 3.4}, play[] = {1.1, 5.2, 4.8, 0, 2.4, .6, 3.4};
+    for (int i = 0; i < 7; i++) a.daily.push_back({week[i], all[i] * 3600, play[i] * 3600});
+    a.tab = 1; panel(L"activity-apps");
+    auto seven = a.daily;
+    a.daily.clear(); a.days = 30; for (int i = 0; i < 30; i++) a.daily.push_back({std::to_wstring(i + 1), all[i % 7] * 3600, play[i % 7] * 3600}); panel(L"activity-month");
+    a.daily = {seven[1]}; a.days = 1; panel(L"activity-today"); a.daily = seven; a.days = 7;
+    a.games = {{L"one", L"Sample game", L"Now", 51000, 118, 9}, {L"two", L"Second game", L"1 day ago", 18200, 74, 4}, {L"three", L"A game with a rather long name in the list", L"3 days ago", 7300, -1, 2}};
+    a.game = L"one"; a.frames = curve(120, 118);
+    a.plays = {{L"Now", 4980, 121, 84, 91, 68}, {L"1 day ago", 9100, 64, 31, 78, 84}, {L"2 days ago", 7400, 118, 82, 90, 69}, {L"4 days ago", 3100, 119, 80, 89, 70}, {L"5 days ago", 900, -1, -1, 88, 67}};
+    a.tab = 2; panel(L"activity-games");
+    a.plays = {{L"1 day ago", 900, -1, -1, 88, 67}}; a.frames.clear(); a.fps = L"denied"; panel(L"activity-games-denied");
+  }
   save(L"notice", Painter::NoticeWidth, Painter::NoticeHeight, 2, [&](Painter p) { p.notice(L"Dinner", L"19:30"); });
 }
 
@@ -2221,7 +2293,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     GetWindowThreadProcessId(w, &pid);
     AllowSetForegroundWindow(pid);
     auto page = after(L"--open");
-    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : 0, 0);
+    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : page == L"activity" ? 9 : 0, 0);
     return 0;
   }
   wchar_t exe[MAX_PATH]{};
@@ -2244,9 +2316,10 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     shell.go(Page::Lights, true); shell.go(Page::Scenes, true); shell.go(Page::Overview, false);
     shell.show_volume();
     shell.notice(L"Test", L"12:00");
-    for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Overview}) {
+    for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Activity, Page::Overview}) {
       shell.toggle_flyout(*b, p);
       if (!shell.flyout || shell.model.page != p) return 8;
+      if (p == Page::Activity) for (int tab : {1, 2, 0}) { shell.act({{}, Act::ActivityTab, tab}); shell.paint_flyout(); }
       if (p == Page::Calendar) { for (auto a : {Act::Month, Act::Today}) shell.act({{}, a, 1}); shell.type(); shell.model.field = L"9:05 Test"; shell.commit(true, true); if (shell.model.events.empty() || shell.model.events[0].minute != 545) return 9; }
     }
     shell.search->toggle(true);

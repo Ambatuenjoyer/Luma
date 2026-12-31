@@ -30,9 +30,7 @@ namespace GoveeDreamView
         private bool locked, suspended, disposed;
         private int foreground, game;
         private string appName, gameName, detected;
-        private int detectedPid, sampled;
-        private long lastCpu, sampledAt;
-        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private int detectedPid;
         private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         public Activity()
@@ -48,10 +46,22 @@ namespace GoveeDreamView
             SystemEvents.PowerModeChanged += Power;
         }
 
-        private void Record(string kind, string name, int pid, double? cpu = null, long? bytes = null)
+        [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint Size, Time; }
+        [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput info);
+        [DllImport("powrprof.dll")] private static extern int CallNtPowerInformation(int level, IntPtr input, int inputSize, out uint output, int outputSize);
+        // Ten minutes without keyboard or mouse. While something keeps the screen on, a film for example, someone is watching.
+        private static bool Away()
+        {
+            var info = new LastInput { Size = 8 };
+            if (!GetLastInputInfo(ref info) || unchecked((uint)Environment.TickCount - info.Time) < 600000) return false;
+            const int SystemExecutionState = 16; const uint DisplayRequired = 2;
+            return CallNtPowerInformation(SystemExecutionState, IntPtr.Zero, 0, out uint state, 4) != 0 || (state & DisplayRequired) == 0;
+        }
+
+        private void Record(string kind, string name, int pid)
         {
             if (recent.Count == 512) recent.Dequeue();
-            recent.Enqueue(new { seq = ++sequence, at = Now, kind, name, pid, cpu, bytes });
+            recent.Enqueue(new { seq = ++sequence, at = Now, kind, name, pid });
         }
 
         private void Transition(int pid, string name, bool isGame)
@@ -109,7 +119,6 @@ namespace GoveeDreamView
             {
                 Transition(0, null, false);
                 Transition(0, null, true);
-                sampled = 0;
             }
             else
             {
@@ -124,28 +133,14 @@ namespace GoveeDreamView
             {
                 if (disposed || locked || suspended) return;
                 GetWindowThreadProcessId(GetForegroundWindow(), out int pid);
+                // Nobody there: the window in front gets no time. A game does, controllers count for nothing here.
+                if (pid != game && Away()) { Transition(0, null, false); return; }
                 try
                 {
                     if (pid <= 0) Transition(0, null, false);
                     else using (var p = Process.GetProcessById(pid)) Transition(pid, p.ProcessName, false);
                 }
                 catch (Exception) { Transition(0, null, false); }
-
-                int target = game != 0 ? game : foreground;
-                if (target == 0) { sampled = 0; return; }
-                long now = clock.ElapsedMilliseconds;
-                if (sampled == target && now - sampledAt < 9500) return;
-                try
-                {
-                    using var p = Process.GetProcessById(target);
-                    long total = (long)p.TotalProcessorTime.TotalMilliseconds;
-                    double? cpu = null;
-                    if (sampled == target && total >= lastCpu)
-                        cpu = Math.Min(100, 100.0 * (total - lastCpu) / ((now - sampledAt) * Environment.ProcessorCount));
-                    Record("sample", p.ProcessName, target, cpu, p.WorkingSet64);
-                    lastCpu = total; sampledAt = now; sampled = target;
-                }
-                catch (Exception) { sampled = 0; } // protected or exited
             }
         }
 

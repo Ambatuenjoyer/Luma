@@ -81,6 +81,11 @@ Expect-Code 403 {Invoke-RestMethod "$base/settings" -Headers $reader}
 Expect-Code 403 {Send-Json commands @{op='display.apply';id='TV Gaming'} $reader}
 Expect-Code 403 {Send-Json commands @{op='audio.select';id='test'} $reader}
 Expect-Code 403 {Send-Json commands @{op='media.next'} $reader}
+$report = Invoke-RestMethod "$base/activity/report?days=7" -Headers $reader
+Assert-True (@($report.daily).Count -eq 7 -and $report.hardware.memory.total -gt 0) 'activity report for a reader'
+Assert-True (@($report.now.apps | Where-Object {$_.memory -gt 0}).Count -gt 0) 'programs that run, with their memory'
+Expect-Code 400 {Invoke-RestMethod "$base/activity/report?days=0" -Headers $reader}
+Expect-Code 401 {Invoke-RestMethod "$base/activity/unusual"}
 $socket = New-Object Net.WebSockets.ClientWebSocket
 $socket.Options.SetRequestHeader('Authorization',$reader.Authorization)
 $deadline = New-Object Threading.CancellationTokenSource
@@ -163,10 +168,58 @@ $paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
 $picture.Save("$shots\devices.png");$paint.Dispose();$picture.Dispose()
 Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'the button makes a code'
 [void](Get-Process luma-agent).CloseMainWindow()
-Start-Sleep 1
+for($i=0;$i -lt 10;$i++){
+    Start-Sleep 1
+    if(!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing){break}
+}
 Assert-True (!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'closing the window withdraws the code'
 Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body '{"enabled":false}'
 Remove-Item "$homeDir\apps.json"
+# A program that draws, in a folder where games lie: found as a game, with its frame rate, and shown by the panel.
+$play="$env:TEMP\luma-play\steamapps\common\Test"
+New-Item -ItemType Directory -Force $play | Out-Null
+$vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /MT /EHsc /DUNICODE /D_UNICODE `"$PSScriptRoot\present.cpp`" /Fo`"$play\present.obj`" /Fe`"$play\LumaTestGame.exe`"" | Out-Host
+if ($LASTEXITCODE) { throw 'The test game was not built' }
+$game=Start-Process "$play\LumaTestGame.exe" -PassThru
+try {
+    for($i=0;$i -lt 70;$i++){
+        $state=(Invoke-RestMethod "$base/state" -Headers $owner).state
+        if(@($state.play.recent | Where-Object {$_.fps}).Count -ge 3){break}
+        Start-Sleep 1
+    }
+    "frames: $($state.modules.frames), play: $($state.play | ConvertTo-Json -Compress -Depth 4)"
+    Assert-True ($state.game -eq 'LumaTestGame') 'the running game'
+    if(!$state.play.average){ # What the reader itself says, for the log.
+        "in front: $($state.foreground) $($state.foreground_pid), the game: $($game.Id), ended: $($game.HasExited)"
+        Get-Content "$homeDir\core.log" -Tail 10 -ErrorAction SilentlyContinue
+        $reader=(Get-CimInstance Win32_Process -Filter "Name='PresentMon.exe'")
+        "running: $($reader.CommandLine)"
+        $exe=(Get-Process luma-core).Path -replace 'luma-core.exe$','PresentMon.exe'
+        foreach($more in @('--v1_metrics'),@('--v1_metrics','--no_track_display'),@()){
+            "with $more"
+            cmd /c "`"$exe`" --process_id $($game.Id) --output_stdout --no_console_stats --no_track_input --no_track_gpu --timed 4 --terminate_after_timed --session_name LumaTest $more 2>&1" | Select-Object -First 5
+        }
+    }
+    Assert-True ($state.play.average -gt 15 -and $state.play.average -lt 90) 'its frame rate, as Windows reports it'
+    if ($desktop=(Get-Process luma-shell -ErrorAction SilentlyContinue | Select-Object -First 1).Path) {
+        & $desktop --open activity
+        Start-Sleep 5
+        $picture=New-Object Drawing.Bitmap $area.Width,$area.Height
+        $paint=[Drawing.Graphics]::FromImage($picture)
+        $paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
+        $picture.Save("$shots\activity.png")
+        $paint.Dispose();$picture.Dispose()
+    }
+} finally { Stop-Process $game -ErrorAction SilentlyContinue }
+for($i=0;$i -lt 20;$i++){
+    if($null -eq (Invoke-RestMethod "$base/state" -Headers $owner).state.play -and !(Get-Process PresentMon -ErrorAction SilentlyContinue)){break}
+    Start-Sleep 1
+}
+Assert-True ($i -lt 20) 'the reader ends with the game'
+$report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
+"$($report.fps), games: $($report.games | ConvertTo-Json -Compress), frames: $(@($report.frames).Count)"
+Assert-True ($report.fps -eq 'ready' -and @($report.games)[0].app -eq 'lumatestgame' -and $report.games[0].fps -gt 15 -and @($report.frames).Count -ge 3) 'the session is kept'
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id
 Stop-ScheduledTask -TaskName 'Luma Agent'
