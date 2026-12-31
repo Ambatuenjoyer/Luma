@@ -4,6 +4,14 @@ Push-Location (Split-Path $PSScriptRoot)
 try {
     dotnet build agent\Luma.Agent.csproj -c Release -o local\agent
     if ($LASTEXITCODE) { throw 'Luma Agent build failed' }
+    if ($Test) {
+        cargo fmt --all
+        foreach ($file in Get-ChildItem core\src\*.rs) {
+            Write-Output "SOURCE-$($file.Name)-BEGIN"
+            Get-Content $file.FullName
+            Write-Output "SOURCE-$($file.Name)-END"
+        }
+    }
     cargo build --release
     if ($LASTEXITCODE) { throw 'Luma Core build failed' }
     New-Item -ItemType Directory -Force local\core | Out-Null
