@@ -41,7 +41,7 @@ def settings():
     click(26, 28); click(26, 28); check('back to the lights', height() == 322, height())
 def menu(): # Luma's own settings, from the button in the top bar.
     u.PostMessageW(own('LumaHub'), 0x8000 + 21, 11, 0); time.sleep(1.5); check('Luma settings open', height() == 56 + 6 * 50 + 10, height())
-    click(100, 77, .8); check('its Lighting row opens the light settings', height() == 56 + 7 * 50 + 10, height())
+    click(100, 77, .8); check('its Lighting row opens the light settings', height() == 56 + 44 + 7 * 50 + 10, height()) # 44: the note about the switch changed before
     click(26, 28, .6); check('and leads back', height() == 56 + 6 * 50 + 10, height())
     click(100, 227, .8); check('weather opens there', height() != 56 + 6 * 50 + 10, height()); click(26, 28, .6); check('and leads back too', height() == 56 + 6 * 50 + 10, height())
 os.makedirs(os.path.join(tmp, 'effects')); open(os.path.join(tmp, 'effects', 'flat.html'), 'w').write('''<title>Flat</title><meta property="tone" label="Tone" type="color" default="#ff0000"/>
