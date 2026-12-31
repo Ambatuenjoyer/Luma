@@ -77,7 +77,10 @@ mod monarch_windows;
 
 mod diagnostics {
     pub fn log(message: impl AsRef<str>) {
-        tracing::debug!(target:"monarch", "{}",message.as_ref());
+        let message=message.as_ref();
+        // How a switch of displays went belongs in the log; the many readings do not.
+        if message.starts_with("display_config:") {tracing::info!(target:"monarch", "{message}");}
+        else {tracing::debug!(target:"monarch", "{message}");}
     }
 }
 

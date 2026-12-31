@@ -75,16 +75,21 @@ function Wait-Displays($id,$done) {
 }
 # The test runner may use a headless or synthetic display. Only a profile is saved and deleted here, no output changes.
 $page=Ask-Pages @{op='setup';id='displays'}
-Assert-True ($page.title -eq 'Displays' -and (Row $page 'displays.monitors') -and (Row $page 'displays.sound')) 'the displays page'
+Assert-True ($page.title -eq 'Displays' -and @($page.settings|Where-Object type -ne 'page').Count -eq 0) 'the displays menu'
+foreach($row in $page.settings){ Assert-True (@((Ask-Pages @{op='setup';id=$row.key}).settings).Count -gt 0) "its page $($row.label)" }
 Assert-True ((Ask-Pages @{op='setup.do';id='displays';key='delete'}).error) 'unknown display actions are refused'
+# Page Up alone was once refused, and the profiles from Monarch then had no shortcut that worked.
+$keys=powershell -NoProfile -Command "`$p=[Reflection.Assembly]::LoadFrom('$((Get-Process luma-agent).Path)').GetType('GoveeDreamView.DisplayPages').GetMethod('Parse',[Reflection.BindingFlags]'NonPublic,Static'); foreach(`$k in 'PageUp','PageDown','Ctrl+Alt+1','A'){ `$p.Invoke(`$null,[object[]]@([string]`$k,[uint32]0,[uint32]0)) }"
+Assert-True (($keys -join ' ') -eq 'True True True False') "which shortcuts are accepted ($keys)"
 if($frame.state.display.quality -eq 'confirmed'){
-    [void](Wait-Displays 'displays' {param($p) Row $p 'save'})
-    [void](Ask-Pages @{op='setup.do';id='displays';key='save';path='CI desk'})
-    $page=Wait-Displays 'displays' {param($p) Row $p 'displays.profile:CI desk'}
+    [void](Wait-Displays 'displays.save' {param($p) Row $p 'save'})
+    [void](Ask-Pages @{op='setup.do';id='displays.save';key='save';path='CI desk'})
+    $page=Wait-Displays 'displays.profiles' {param($p) Row $p 'displays.profile:CI desk'}
     Assert-True ($page) 'the layout of now is saved as a profile, through Core'
     [void](Wait-Displays 'displays.delete:CI desk' {param($p) Row $p 'delete'})
     [void](Ask-Pages @{op='setup.do';id='displays.delete:CI desk';key='delete'})
-    [void](Wait-Displays 'displays' {param($p) (Row $p 'save') -and !(Row $p 'displays.profile:CI desk')})
+    [void](Wait-Displays 'displays.save' {param($p) Row $p 'save'})
+    [void](Wait-Displays 'displays.profiles' {param($p) !(Row $p 'displays.profile:CI desk')})
     Assert-True (@((Invoke-RestMethod "$base/state" -Headers $owner).state.display.profiles|Where-Object name -eq 'CI desk').Count -eq 0) 'and deleted again'
 }else{"      no display information on this machine: $($page.note)"}
 Expect-Code 401 {Invoke-RestMethod "$base/state"}
