@@ -79,7 +79,7 @@ Assert-True ($page.title -eq 'Displays' -and @($page.settings|Where-Object type 
 foreach($row in $page.settings){ Assert-True (@((Ask-Pages @{op='setup';id=$row.key}).settings).Count -gt 0) "its page $($row.label)" }
 Assert-True ((Ask-Pages @{op='setup.do';id='displays';key='delete'}).error) 'unknown display actions are refused'
 # Page Up alone was once refused, and the profiles from Monarch then had no shortcut that worked.
-$keys=powershell -NoProfile -Command "`$p=[Reflection.Assembly]::LoadFrom('$((Get-Process luma-agent).Path)').GetType('GoveeDreamView.DisplayPages').GetMethod('Parse',[Reflection.BindingFlags]'NonPublic,Static'); 'PageUp','PageDown','Ctrl+Alt+1','A'|ForEach-Object{ `$p.Invoke(`$null,[object[]]@(`$_,[uint32]0,[uint32]0)) }"
+$keys=powershell -NoProfile -Command "`$p=[Reflection.Assembly]::LoadFrom('$((Get-Process luma-agent).Path)').GetType('GoveeDreamView.DisplayPages').GetMethod('Parse',[Reflection.BindingFlags]'NonPublic,Static'); foreach(`$k in 'PageUp','PageDown','Ctrl+Alt+1','A'){ `$p.Invoke(`$null,[object[]]@([string]`$k,[uint32]0,[uint32]0)) }"
 Assert-True (($keys -join ' ') -eq 'True True True False') "which shortcuts are accepted ($keys)"
 if($frame.state.display.quality -eq 'confirmed'){
     [void](Wait-Displays 'displays.save' {param($p) Row $p 'save'})
