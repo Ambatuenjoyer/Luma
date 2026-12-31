@@ -187,6 +187,17 @@ try {
     }
     "frames: $($state.modules.frames), play: $($state.play | ConvertTo-Json -Compress -Depth 4)"
     Assert-True ($state.game -eq 'LumaTestGame') 'the running game'
+    if(!$state.play.average){ # What the reader itself says, for the log.
+        "in front: $($state.foreground) $($state.foreground_pid), the game: $($game.Id), ended: $($game.HasExited)"
+        Get-Content "$homeDir\core.log" -Tail 10 -ErrorAction SilentlyContinue
+        $reader=(Get-CimInstance Win32_Process -Filter "Name='PresentMon.exe'")
+        "running: $($reader.CommandLine)"
+        $exe=(Get-Process luma-core).Path -replace 'luma-core.exe$','PresentMon.exe'
+        foreach($more in @('--v1_metrics'),@('--v1_metrics','--no_track_display'),@()){
+            "with $more"
+            cmd /c "`"$exe`" --process_id $($game.Id) --output_stdout --no_console_stats --no_track_input --no_track_gpu --timed 4 --terminate_after_timed --session_name LumaTest $more 2>&1" | Select-Object -First 5
+        }
+    }
     Assert-True ($state.play.average -gt 15 -and $state.play.average -lt 90) 'its frame rate, as Windows reports it'
     $report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
     Assert-True ($report.fps -eq 'ready' -and $report.games[0].title -eq 'LumaTestGame' -and @($report.frames).Count -ge 3) 'the session is kept'
