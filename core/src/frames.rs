@@ -58,7 +58,7 @@ struct Columns {
 
 impl Columns {
     fn find(header: &str) -> Option<Self> {
-        let at = |name: &str| header.trim().split(',').position(|c| c == name);
+        let at = |name: &str| header.trim().split(',').position(|c| c.eq_ignore_ascii_case(name)); // Its two formats write them differently.
         Some(Self { time: at("MsBetweenPresents")?, chain: at("SwapChainAddress")? })
     }
 
@@ -406,9 +406,9 @@ fn rates_from_frame_times() {
 
 #[test]
 fn finds_columns_by_name() {
-    let at = Columns::find("Application,ProcessID,SwapChainAddress,Runtime,Dropped,MsBetweenPresents\r").unwrap();
-    assert_eq!(at.read("game.exe,12,0x1A,DXGI,0,6.94"), Some(("0x1A", 6.94)));
-    assert_eq!(at.read("game.exe,12,0x1A,DXGI,0,0.0"), None);
+    let at = Columns::find("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents,AllowsTearing,PresentMode\r").unwrap();
+    assert_eq!(at.read("game.exe,12,0x1A,DXGI,0,0,0,1.5,0.1,6.94,1,Composed: Flip"), Some(("0x1A", 6.94)));
+    assert_eq!(at.read("game.exe,12,0x1A,DXGI,0,0,0,1.5,0.1,0.0,1,Composed: Flip"), None);
     assert!(Columns::find("warning: something").is_none());
 }
 

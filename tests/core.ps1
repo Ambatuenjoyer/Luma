@@ -182,7 +182,7 @@ $game=Start-Process "$play\LumaTestGame.exe" -PassThru
 try {
     for($i=0;$i -lt 70;$i++){
         $state=(Invoke-RestMethod "$base/state" -Headers $owner).state
-        if(@($state.play.recent).Count -ge 3){break}
+        if(@($state.play.recent | Where-Object {$_.fps}).Count -ge 3){break}
         Start-Sleep 1
     }
     "frames: $($state.modules.frames), play: $($state.play | ConvertTo-Json -Compress -Depth 4)"
