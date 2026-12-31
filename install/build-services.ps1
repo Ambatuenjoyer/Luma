@@ -9,6 +9,16 @@ try {
     New-Item -ItemType Directory -Force local\core | Out-Null
     Copy-Item core\src\monarch_windows\LICENSE local\core\Monarch-LICENSE.txt -Force
     Copy-Item target\release\luma-core.exe local\core -Force
+    # Reads frame rates for the Activity panel. Intel's own build, under the MIT license; exactly this file or none.
+    $reader = 'local\core\PresentMon.exe'
+    $wanted = '809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A'
+    if (!(Test-Path $reader) -or (Get-FileHash $reader -Algorithm SHA256).Hash -ne $wanted) {
+        [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest 'https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe' -OutFile $reader -UseBasicParsing
+        if ((Get-FileHash $reader -Algorithm SHA256).Hash -ne $wanted) { Remove-Item $reader; throw 'PresentMon is not the expected file' }
+    }
+    Copy-Item assets\PRESENTMON-LICENSE.txt local\core\PresentMon-LICENSE.txt -Force
     if ($Test) {
         cargo test --release --locked
         if ($LASTEXITCODE) { throw 'Core tests failed' }

@@ -84,6 +84,31 @@ fn installed(root: &Path) -> Vec<Game> {
     games
 }
 
+/// What a person calls the game at this path: Steam's name for it, else its folder in a shop's library.
+pub fn title(path: &str) -> Option<String> {
+    let flat = path.replace('/', "\\");
+    let small = flat.to_ascii_lowercase();
+    for library in [r"\steamapps\common\", r"\gog galaxy\games\", r"\gog games\", r"\epic games\", r"\xboxgames\", r"\ea games\"] {
+        let Some(at) = small.find(library) else { continue };
+        let folder = flat[at + library.len()..].split('\\').next().filter(|f| !f.is_empty() && !f.to_lowercase().ends_with(".exe"))?;
+        if library.starts_with(r"\steamapps") {
+            for file in std::fs::read_dir(&flat[..at + r"\steamapps".len()]).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("appmanifest_") || !name.ends_with(".acf") {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&std::fs::read(file.path()).unwrap_or_default()).into_owned();
+                let value = |key: &str| pairs(&text).find(|(k, _)| k == key).map(|(_, v)| v);
+                if value("installdir").is_some_and(|dir| dir.eq_ignore_ascii_case(folder)) {
+                    return value("name");
+                }
+            }
+        }
+        return Some(folder.to_string());
+    }
+    None
+}
+
 fn steam(value: &str) -> Option<PathBuf> {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
@@ -156,4 +181,18 @@ fn reads_steam_libraries() {
     let names: Vec<_> = installed(&root).into_iter().map(|g| (g.id, g.name)).collect();
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(names, [("steam-20".into(), "alpha".into()), ("steam-10".to_string(), "Zed \"Quoted\"".to_string())]);
+}
+
+#[test]
+fn names_a_game_by_its_folder() {
+    let root = std::env::temp_dir().join(format!("luma-title-{}", db::secret().unwrap()));
+    let apps = root.join("steamapps");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(apps.join("appmanifest_5.acf"), "\"AppState\"\n{\n\t\"name\"\t\"Half: The Game\"\n\t\"installdir\"\t\"halfgame\"\n}").unwrap();
+    let at = |folder: &str| title(&format!("{}\\steamapps\\common\\{folder}\\bin\\win64.exe", root.display()));
+    let found = (at("HalfGame"), at("Other"));
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(found, (Some("Half: The Game".into()), Some("Other".into())));
+    assert_eq!(title(r"D:\XboxGames\Some Game\Content\game.exe"), Some("Some Game".into()));
+    assert_eq!(title(r"C:\Windows\notepad.exe"), None);
 }

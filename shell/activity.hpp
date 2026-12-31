@@ -1,0 +1,438 @@
+// The Activity panel: what programs use now, where the time went, and how games ran.
+// Everything comes from Luma Core on this PC, which measures, keeps and compares it. See docs/CORE.md.
+#pragma once
+#include "panels.hpp"
+#include <winhttp.h>
+#include <sddl.h>
+#include <winrt/Windows.Data.Json.h>
+namespace luma {
+constexpr UINT WM_ACTIVITY = WM_APP + 12;
+constexpr unsigned SeriesOne = 0x338CED, SeriesTwo = 0xE76624, Warning = 0xFFB000;
+
+inline std::wstring spell(double seconds) {
+  long long m = (long long)(seconds / 60);
+  if (m < 1) return L"< 1 min";
+  if (m < 60) return std::to_wstring(m) + L" min";
+  return std::to_wstring(m / 60) + L" h" + (m % 60 ? L" " + std::to_wstring(m % 60) + L" min" : L"");
+}
+inline std::wstring bytes(double v) {
+  wchar_t s[32];
+  if (v >= 1073741824.) swprintf_s(s, L"%.1f GB", v / 1073741824.); else swprintf_s(s, L"%.0f MB", v / 1048576.);
+  return s;
+}
+// Below zero stands for "not known".
+inline std::wstring figure(double v, wchar_t const* unit = L"") { return v < 0 ? L"\u2013" : std::to_wstring(std::lround(v)) + unit; }
+
+// Asks Core over its local address, off the drawing thread. The key is the one only this Windows user can open.
+class ActivityFeed {
+ public:
+  struct Reply { bool brief = false, online = false; Activity data; };
+  // brief: only what is unusual, which costs Core next to nothing.
+  static void ask(HWND w, bool brief, int days = 7, std::wstring game = L"") {
+    if (busy.exchange(true)) return;
+    std::thread([=] {
+      auto r = std::make_unique<Reply>();
+      r->brief = brief;
+      try {
+        auto text = get(brief ? L"/v1/activity/unusual" : L"/v1/activity/report?days=" + std::to_wstring(days) + (game.empty() ? L"" : L"&game=" + escape(game)));
+        if (!text.empty()) { read(*r, text); r->online = true; }
+      } catch (...) { r->online = false; }
+      busy = false;
+      if (PostMessageW(w, WM_ACTIVITY, 0, LPARAM(r.get()))) r.release();
+    }).detach();
+  }
+  static void read(Reply& r, std::string const& text) {
+    using namespace winrt::Windows::Data::Json;
+    auto number = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::Number ? v.GetNumber() : -1.; };
+    auto word = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::String ? std::wstring(v.GetString()) : std::wstring(); };
+    auto yes = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::Boolean && v.GetBoolean(); };
+    auto part = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::Object ? v.GetObject() : JsonObject(); };
+    auto each = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::Array ? v.GetArray() : JsonArray(); };
+    auto& a = r.data;
+    long long now = std::time(nullptr);
+    auto when = [&](double ms) { long long s = now - (long long)(ms / 1000); return ago((std::max)(0ll, s)) + (s < 60 ? L"" : L" ago"); };
+    auto unusual = [&](JsonArray const& list) {
+      for (auto v : list) { auto o = v.GetObject(); a.unusual.push_back({(long long)number(o, L"id"), word(o, L"title"), word(o, L"text"), when(number(o, L"until")), yes(o, L"open")}); }
+    };
+    auto glyph = [](std::wstring const& app, std::wstring const& title, bool game) {
+      auto g = Apps::symbol(L"\\" + app + L".exe", title);
+      return g ? g : game ? Games::sign() : Apps::any();
+    };
+    if (r.brief) return unusual(JsonArray::Parse(winrt::to_hstring(text)));
+    auto all = JsonObject::Parse(winrt::to_hstring(text));
+    unusual(each(all, L"unusual"));
+    a.fps = word(all, L"fps");
+    a.game = word(all, L"game");
+    auto pc = part(all, L"hardware"), card = part(pc, L"gpu"), memory = part(pc, L"memory");
+    a.cpu = number(part(pc, L"cpu"), L"percent");
+    a.gpu = number(card, L"percent"); a.heat = number(card, L"temperature");
+    a.memory = number(memory, L"used"); a.memory_all = number(memory, L"total");
+    a.vram = number(card, L"memory_used"); a.vram_all = number(card, L"memory_total");
+    auto live = part(all, L"play");
+    auto game = word(live, L"app");
+    for (auto v : each(part(all, L"now"), L"apps")) {
+      auto o = v.GetObject();
+      Used u{word(o, L"title"), nullptr, 0, number(o, L"cpu"), number(o, L"gpu"), number(o, L"memory")};
+      auto app = word(o, L"app");
+      u.front = yes(o, L"front");
+      u.glyph = glyph(app, u.title, app == game);
+      if (app == game) a.live.title = u.title;
+      a.now.push_back(std::move(u));
+    }
+    if (!game.empty()) {
+      if (a.live.title.empty()) a.live.title = word(live, L"name");
+      a.live.seconds = double(now) - number(live, L"since") / 1000;
+      a.live.fps = number(live, L"fps"); a.live.average = number(live, L"average"); a.live.low = number(live, L"low");
+      for (auto v : each(live, L"recent")) { auto o = v.GetObject(); a.live.frames.push_back({number(o, L"fps"), number(o, L"low"), when(number(o, L"at"))}); }
+    }
+    for (auto v : each(all, L"daily")) {
+      auto o = v.GetObject();
+      a.daily.push_back({day(word(o, L"day")), (std::max)(0., number(o, L"seconds")), (std::max)(0., number(o, L"games"))});
+    }
+    for (auto v : each(all, L"apps")) {
+      auto o = v.GetObject();
+      Used u{word(o, L"title"), nullptr, number(o, L"seconds"), number(o, L"cpu"), number(o, L"gpu"), number(o, L"memory")};
+      u.game = yes(o, L"game");
+      u.glyph = glyph(word(o, L"app"), u.title, u.game);
+      a.apps.push_back(std::move(u));
+    }
+    for (auto v : each(all, L"games")) {
+      auto o = v.GetObject();
+      a.games.push_back({word(o, L"app"), word(o, L"title"), when(number(o, L"last")), number(o, L"seconds"), number(o, L"fps"), int(number(o, L"sessions"))});
+    }
+    for (auto v : each(all, L"plays")) {
+      auto o = v.GetObject();
+      a.plays.push_back({when(number(o, L"start")), number(o, L"seconds"), number(o, L"typical"), number(o, L"low"), number(o, L"gpu"), number(o, L"temperature")});
+    }
+    for (auto v : each(all, L"frames")) { auto o = v.GetObject(); a.frames.push_back({number(o, L"fps"), number(o, L"low"), L""}); }
+    if (!a.frames.empty()) {
+      auto first = each(all, L"frames").GetObjectAt(0);
+      for (uint32_t i = 0; i < a.frames.size(); i++)
+        a.frames[i].when = spell((number(each(all, L"frames").GetObjectAt(i), L"at") - number(first, L"at")) / 1000) + L" in";
+    }
+  }
+ private:
+  static inline std::atomic<bool> busy = false;
+  // "2026-12-31" as the person's Windows writes a short day.
+  static std::wstring day(std::wstring const& s) {
+    SYSTEMTIME t{};
+    if (swscanf_s(s.c_str(), L"%hu-%hu-%hu", &t.wYear, &t.wMonth, &t.wDay) != 3) return s;
+    wchar_t out[32]{};
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, L"ddd d", out, 32, nullptr);
+    return out;
+  }
+  static std::wstring escape(std::wstring const& s) {
+    std::wstring out;
+    wchar_t hex[4];
+    for (unsigned char c : winrt::to_string(s)) { swprintf_s(hex, L"%%%02X", c); out += hex; }
+    return out;
+  }
+  static std::wstring token() {
+    auto file = slurp(own_folder() + L"\\core\\owner.dpapi");
+    DATA_BLOB in{DWORD(file.size()), reinterpret_cast<BYTE*>(file.data())}, out{};
+    if (file.empty() || !CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return L"";
+    std::wstring s(out.pbData, out.pbData + out.cbData);
+    SecureZeroMemory(out.pbData, out.cbData);
+    LocalFree(out.pbData);
+    return s;
+  }
+  static std::string get(std::wstring const& path) {
+    struct Handle { HINTERNET h; ~Handle() { if (h) WinHttpCloseHandle(h); } };
+    auto key = token();
+    if (key.empty()) return "";
+    Handle session{WinHttpOpen(L"Luma", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)};
+    if (!session.h) return "";
+    WinHttpSetTimeouts(session.h, 2000, 2000, 5000, 8000);
+    Handle link{WinHttpConnect(session.h, L"127.0.0.1", 17643, 0)};
+    Handle request{link.h ? WinHttpOpenRequest(link.h, L"GET", path.c_str(), nullptr, nullptr, nullptr, 0) : nullptr};
+    auto header = L"Authorization: Bearer " + key;
+    DWORD code = 0, n = sizeof code;
+    if (!request.h || !WinHttpSendRequest(request.h, header.c_str(), DWORD(-1), nullptr, 0, 0, 0) || !WinHttpReceiveResponse(request.h, nullptr) ||
+        !WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &n, nullptr) || code != 200) return "";
+    std::string out;
+    char part[8192];
+    while (WinHttpReadData(request.h, part, sizeof part, &n) && n && out.size() < (4u << 20)) out.append(part, n);
+    return out;
+  }
+};
+
+// Puts this account into the one Windows group that may read frame times, after Windows has asked for approval.
+// Nothing else is granted. It counts from the next sign-in on.
+inline bool allow_frame_rates() {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+  BYTE user[256];
+  DWORD n = 0;
+  PWSTR sid = nullptr;
+  bool known = GetTokenInformation(token, TokenUser, user, sizeof user, &n) && ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user)->User.Sid, &sid);
+  CloseHandle(token);
+  if (!known) return false;
+  auto args = std::wstring(L"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"try{Add-LocalGroupMember -SID S-1-5-32-559 -Member ") + sid +
+    L" -ErrorAction Stop}catch{if($_.FullyQualifiedErrorId -notlike 'MemberExists*'){exit 1}}\"";
+  LocalFree(sid);
+  auto program = known_powershell();
+  SHELLEXECUTEINFOW e{sizeof e};
+  e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+  e.lpVerb = L"runas"; e.lpFile = program.c_str(); e.lpParameters = args.c_str(); e.nShow = SW_HIDE;
+  if (!ShellExecuteExW(&e) || !e.hProcess) return false;
+  DWORD code = 1;
+  WaitForSingleObject(e.hProcess, 60000);
+  GetExitCodeProcess(e.hProcess, &code);
+  CloseHandle(e.hProcess);
+  return code == 0;
+}
+
+// ---- Drawing
+
+inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : 9; }
+inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.games.size()); }
+
+// A rate over time, with the worst moments as a second line. Pointing at it shows the numbers of that moment.
+inline std::wstring Painter::rates(std::vector<Rate> const& all, Rect r, float label) {
+  float top = 0;
+  for (auto& p : all) top = (std::max)(top, float(p.fps));
+  if (top <= 0) return L"";
+  float step = top <= 40 ? 10.f : top <= 80 ? 20.f : top <= 160 ? 40.f : top <= 320 ? 80.f : std::ceil(top / 400) * 100;
+  top = std::ceil(top / step) * step;
+  auto y = [&](double v) { return r.bottom - (r.bottom - r.top) * float(v) / top; };
+  for (float g = 0; g <= top + .1f; g += step) {
+    c.layer({r.left, y(g) - .5f, r.right, y(g) + .5f}, 0, g ? .08f : .2f);
+    if (label > 0) c.text(std::to_wstring(int(g)), {r.left - label, y(g) - 9, r.left - 8, y(g) + 9}, Align::Right, .5f, false, -3);
+  }
+  float w = (r.right - r.left) / (std::max)(size_t(1), all.size() - 1);
+  auto draw = [&](auto pick, unsigned rgb) {
+    std::vector<D2D1_POINT_2F> line; // A gap where nothing was measured.
+    for (size_t i = 0; i <= all.size(); i++) {
+      double v = i < all.size() ? pick(all[i]) : -1;
+      if (v >= 0) { line.push_back({r.left + i * w, y(v)}); continue; }
+      if (line.size() > 1) c.line(line, rgb, 2); else if (line.size() == 1) c.dot(line[0].x, line[0].y, 2, rgb);
+      line.clear();
+    }
+  };
+  draw([](Rate const& p) { return p.low; }, SeriesTwo);
+  draw([](Rate const& p) { return p.fps; }, SeriesOne);
+  std::wstring note;
+  for (size_t i = 0; i < all.size(); i++) {
+    float x = r.left + i * w;
+    v.hits.push_back({{x - w / 2, r.top - 6, x + w / 2, r.bottom + 6}, Act::ActivityMark, int(i)});
+    if (!hot() || all[i].fps < 0) continue;
+    c.layer({x - .5f, r.top, x + .5f, r.bottom}, 0, .4f);
+    for (auto [value, rgb] : {std::pair{all[i].low, SeriesTwo}, {all[i].fps, SeriesOne}}) if (value >= 0) { c.dot(x, y(value), 6, c.theme.surface); c.dot(x, y(value), 4, rgb); }
+    note = all[i].when + L" \u00B7 " + figure(all[i].fps) + L" fps \u00B7 1% low " + figure(all[i].low);
+  }
+  return note;
+}
+inline void Painter::key_line(float x, float y, unsigned rgb, std::wstring const& name) {
+  c.fill({x, y - 1.5f, x + 12, y + 1.5f}, 1.5f, rgb);
+  c.text(name, {x + 18, y - 10, x + 140, y + 10}, Align::Left, .65f, false, -2);
+}
+inline void Painter::activity(Model const& m) {
+  auto& a = m.activity;
+  constexpr float W = ActivityWidth, H = ActivityHeight;
+  plate({0, 0, W, 48});
+  c.text(L"Activity", {18, 0, 100, 48}, Align::Left, 1, true, 1);
+  constexpr wchar_t const* tabs[] = {L"Now", L"Apps", L"Games"};
+  for (int i = 0; i < 3; i++) {
+    Rect r{104 + i * 80.f, 8, 180 + i * 80.f, 40};
+    control(r, Act::ActivityTab, i, i == a.tab ? .14f : 0);
+    c.text(tabs[i], r, Align::Center, i == a.tab ? 1 : .6f, i == a.tab, -1);
+  }
+  if (a.tab) {
+    float x = W - 8;
+    for (auto [days, name] : {std::pair{30, L"30 days"}, {7, L"7 days"}, {1, L"Today"}}) {
+      Rect r{x - 68, 8, x, 40};
+      control(r, Act::ActivitySpan, days, days == a.days ? .14f : 0);
+      c.text(name, r, Align::Center, days == a.days ? 1 : .6f, days == a.days, -1);
+      x -= 72;
+    }
+  }
+  if (!a.online) {
+    plate({0, 56, W, H});
+    c.text(a.asked ? L"Luma Core is not running" : L"Loading", {0, 270, W, 294}, Align::Center, .9f, true);
+    if (a.asked) c.text(L"It measures and keeps the activity, and starts with Windows.", {0, 296, W, 316}, Align::Center, .6f, false, -1);
+    return;
+  }
+  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else activity_games(a);
+}
+inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time) {
+  float x = r.right - 18, step = 32, y = r.top + 34;
+  struct Column { wchar_t const* name; float width; };
+  for (auto [name, width] : {Column{L"Memory", 76}, {L"Graphics", 72}, {L"Processor", 76}}) { c.text(name, {x - width, r.top + 6, x, r.top + 32}, Align::Right, .5f, false, -2); x -= width; }
+  float edge = x;
+  c.text(time ? L"Time in front, and average load" : L"Running now", {r.left + 18, r.top + 6, r.left + 260, r.top + 32}, Align::Left, .5f, false, -2);
+  if (all.empty()) c.text(L"Nothing measured yet", {r.left, r.top + 60, r.right, r.top + 90}, Align::Center, .5f, false, -1);
+  double longest = 1;
+  for (auto& u : all) longest = (std::max)(longest, u.seconds);
+  for (int i = from; i < (std::min)(int(all.size()), from + rows); i++, y += step) {
+    auto& u = all[i];
+    if (u.front) c.layer({r.left + 6, y, r.right - 10, y + step - 2}, inner(), .07f);
+    mark(nullptr, u.glyph, u.title, {r.left + 12, y, r.left + 40, y + step - 2}, 15);
+    float names = time ? r.left + 220 : edge - 6;
+    c.text(u.title, {r.left + 48, y, names, y + step - 2}, Align::Left, 1, u.front, -1);
+    if (time) {
+      float room = edge - 24 - names - 82, long_ = (std::max)(3.f, room * float(u.seconds / longest)), mid = y + step / 2 - 1;
+      c.bar({names + 8, mid - 5, names + 8 + long_, mid + 5}, 4, SeriesOne);
+      c.text(spell(u.seconds), {names + 16 + long_, y, names + 110 + long_, y + step - 2}, Align::Left, .8f, false, -2);
+    }
+    x = r.right - 18;
+    c.text(u.memory < 0 ? L"\u2013" : bytes(u.memory), {x - 76, y, x, y + step - 2}, Align::Right, .8f, false, -1); x -= 76;
+    c.text(figure(u.gpu, L"%"), {x - 72, y, x, y + step - 2}, Align::Right, u.gpu >= 1 ? 1 : .5f, false, -1); x -= 72;
+    c.text(figure(u.cpu, L"%"), {x - 76, y, x, y + step - 2}, Align::Right, u.cpu >= 1 ? 1 : .5f, false, -1);
+  }
+  track(r.right - 6, r.top + 36, r.bottom - 8, rows, int(all.size()), from);
+}
+inline void Painter::activity_now(Activity const& a) {
+  constexpr float W = ActivityWidth, H = ActivityHeight, L = 248, R = 256;
+  plate({0, 56, L, 260});
+  float y = 64;
+  auto load = [&](wchar_t const* name, std::wstring const& text, double share, bool full = false) { // full: running out of it is a problem
+    c.text(name, {18, y, 130, y + 24}, Align::Left, .6f, false, -1);
+    c.text(text, {100, y, L - 18, y + 24}, Align::Right, 1, true, -1);
+    c.layer({18, y + 28, L - 18, y + 32}, 2, .16f);
+    if (share > 0) c.fill({18, y + 28, 18 + (std::max)(4.f, (L - 36) * float((std::min)(share, 1.))), y + 32}, 2, full && share > .9 ? 0xFF6B5E : c.theme.inactive);
+    y += 48;
+  };
+  auto of = [](double used, double all) { return used < 0 || all <= 0 ? std::wstring(L"\u2013") : bytes(used).substr(0, bytes(used).size() - 3) + L" of " + bytes(all); };
+  load(L"Processor", figure(a.cpu, L"%"), a.cpu / 100);
+  load(L"Graphics", figure(a.gpu, L"%") + (a.heat > 0 ? L" \u00B7 " + figure(a.heat, L"\u00B0C") : L""), a.gpu / 100);
+  load(L"Memory", of(a.memory, a.memory_all), a.memory_all > 0 ? a.memory / a.memory_all : 0, true);
+  load(L"Graphics memory", of(a.vram, a.vram_all), a.vram_all > 0 ? a.vram / a.vram_all : 0, true);
+
+  plate({0, 268, L, H});
+  c.text(L"Unusual", {18, 274, 130, 304}, Align::Left, 1, true, -1);
+  if (a.unusual.empty()) {
+    c.glyph(icon::Check, {0, 350, L, 380}, c.theme.text, .4f, 20);
+    c.text(L"Nothing stands out", {0, 384, L, 406}, Align::Center, .9f, true, -1);
+    c.text(L"Each app is compared with its", {0, 406, L, 424}, Align::Center, .5f, false, -2);
+    c.text(L"own past, after a few days.", {0, 422, L, 440}, Align::Center, .5f, false, -2);
+  }
+  y = 306;
+  for (size_t i = 0; i < a.unusual.size() && i < 4; i++, y += 62) {
+    auto& u = a.unusual[i];
+    c.dot(22, y + 11, 4, u.open ? Warning : c.theme.text, u.open ? 1 : .35f);
+    c.text(u.title, {34, y, L - 84, y + 22}, Align::Left, u.open ? 1 : .8f, true, -1);
+    c.text(u.open ? L"Now" : u.when, {L - 90, y, L - 14, y + 22}, Align::Right, .5f, false, -2);
+    auto cut = u.text.find(L", "); // The number on one line, what is usual under it.
+    c.text(u.text.substr(0, cut), {34, y + 20, L - 10, y + 38}, Align::Left, .8f, false, -2);
+    if (cut != u.text.npos) c.text(L"U" + u.text.substr((std::min)(u.text.size(), cut + 3)), {34, y + 36, L - 10, y + 54}, Align::Left, .55f, false, -2);
+  }
+
+  float top = 56;
+  if (!a.live.title.empty()) {
+    auto& g = a.live;
+    plate({R, 56, W, 216});
+    c.text(g.title, {R + 18, 64, W - 120, 90}, Align::Left, 1, true, 1);
+    c.text(spell(g.seconds), {W - 130, 64, W - 18, 90}, Align::Right, .6f, false, -1);
+    if (a.fps != L"ready") frame_note(a, {R, 100, W, 206});
+    else {
+      c.text(figure(g.fps), {R + 18, 96, R + 130, 146}, Align::Left, 1, true, 23);
+      c.text(g.fps < 0 ? L"In the background" : L"fps now", {R + 18, 140, R + 140, 160}, Align::Left, .6f, false, -2);
+      c.text(L"Average " + figure(g.average), {R + 18, 162, R + 140, 182}, Align::Left, .85f, false, -1);
+      c.text(L"1% low " + figure(g.low), {R + 18, 182, R + 140, 202}, Align::Left, .85f, false, -1);
+      auto note = rates(g.frames, {R + 176, 118, W - 18, 200}, 34);
+      if (!note.empty()) c.text(note, {R + 140, 94, W - 18, 112}, Align::Right, .9f, false, -2);
+      else { key_line(W - 176, 103, SeriesOne, L"Frame rate"); key_line(W - 78, 103, SeriesTwo, L"1% low"); }
+    }
+    top = 224;
+  }
+  plate({R, top, W, H});
+  used_rows(a.now, scrolled, activity_rows(a), {R, top, W, H}, false);
+}
+inline void Painter::activity_apps(Activity const& a) {
+  constexpr float W = ActivityWidth, H = ActivityHeight;
+  plate({0, 56, W, 250});
+  double total = 0, games = 0, most = 0;
+  for (auto& d : a.daily) { total += d.seconds; games += d.games; most = (std::max)(most, d.seconds); }
+  size_t n = a.daily.size();
+  c.text(L"Time at the PC", {18, 62, 180, 88}, Align::Left, .6f, false, -1);
+  c.text(spell(total), {18, 84, 200, 114}, Align::Left, 1, true, 7);
+  if (n > 1) c.text(spell(total / n) + L" a day", {18, 112, 200, 132}, Align::Left, .6f, false, -1);
+  c.dot(24, 172, 4, SeriesOne); c.text(L"Games " + spell(games), {36, 162, 200, 182}, Align::Left, .8f, false, -1);
+  c.dot(24, 194, 4, c.theme.text, .4f); c.text(L"Other apps " + spell(total - games), {36, 184, 200, 204}, Align::Left, .8f, false, -1);
+  if (n == 1) { // One day has no course over days: one bar, cut into its parts.
+    float x = 220, w = W - 238, split = total > 0 ? w * float(games / total) : 0;
+    if (split > 3) c.fill({x, 136, x + split - 1, 164}, 4, SeriesOne);
+    if (split < w - 3) c.layer({x + split + (split > 3 ? 1 : 0), 136, x + w, 164}, 4, total > 0 ? .4f : .12f);
+  } else if (n) {
+    Rect r{256, 80, W - 18, 222};
+    double hours = most / 3600, step = hours <= 1 ? .5 : hours <= 2 ? 1 : hours <= 4 ? 2 : hours <= 9 ? 3 : 6, top = (std::max)(step, std::ceil(hours / step) * step);
+    for (double g = 0; g <= top + .01; g += step) {
+      float y = r.bottom - (r.bottom - r.top) * float(g / top);
+      c.layer({r.left, y - .5f, r.right, y + .5f}, 0, g ? .08f : .2f);
+      c.text(g < 1 && g > 0 ? L"30 min" : std::to_wstring(int(g)) + L" h", {r.left - 60, y - 9, r.left - 8, y + 9}, Align::Right, .5f, false, -3);
+    }
+    float cell = (r.right - r.left) / n, wide = (std::min)(24.f, cell - 4);
+    for (size_t i = 0; i < n; i++) {
+      auto& d = a.daily[i];
+      float x = r.left + (i + .5f) * cell, high = (r.bottom - r.top) * float(d.seconds / 3600 / top), play = (r.bottom - r.top) * float(d.games / 3600 / top);
+      v.hits.push_back({{x - cell / 2, r.top, x + cell / 2, r.bottom + 22}, Act::ActivityMark, int(i)});
+      bool here = hot();
+      if (here) { c.layer({x - cell / 2 + 1, r.top - 2, x + cell / 2 - 1, r.bottom}, 4, .06f); c.text(d.name + L" \u00B7 " + spell(d.seconds) + L", games " + spell(d.games), {r.left, 58, r.right, 78}, Align::Right, .9f, false, -2); }
+      float gap = play > 2 && high - play > 3 ? 2.f : 0;
+      if (high - play > 1) c.bar({x - wide / 2, r.bottom - high, x + wide / 2, r.bottom - play - gap}, 4, c.theme.text, here ? .55f : .4f, true);
+      if (play > 1) c.bar({x - wide / 2, r.bottom - play, x + wide / 2, r.bottom}, high - play > 1 ? 0.f : 4.f, SeriesOne, 1, true);
+      if (n <= 7 || i % 5 == n % 5) c.text(d.name, {x - 36, r.bottom + 3, x + 36, r.bottom + 21}, Align::Center, i + 1 == n ? .9f : .5f, i + 1 == n, -3);
+    }
+  }
+  plate({0, 258, W, H});
+  used_rows(a.apps, scrolled, activity_rows(a), {0, 258, W, H}, true);
+}
+inline void Painter::frame_note(Activity const& a, Rect r) {
+  float y = (r.top + r.bottom) / 2;
+  bool ask = a.fps == L"denied" && !a.granted;
+  c.text(a.granted ? L"Sign out of Windows once, then frame rates show up" : ask ? L"Windows does not let Luma read frame rates yet" : L"Frame rates are not available",
+    {r.left, y - 34, r.right, y - 14}, Align::Center, .9f, true, -1);
+  c.text(a.granted ? L"The new right counts from your next sign-in." : ask ? L"Your account needs to join the group Performance Log Users." : L"The reader for them did not start. The rest is recorded.",
+    {r.left, y - 14, r.right, y + 4}, Align::Center, .6f, false, -2);
+  if (!ask) return;
+  Rect b{(r.left + r.right) / 2 - 70, y + 10, (r.left + r.right) / 2 + 70, y + 40};
+  control(b, Act::ActivityAllow, 0, .12f);
+  c.text(L"Allow", b, Align::Center, 1, true, -1);
+}
+inline void Painter::activity_games(Activity const& a) {
+  constexpr float W = ActivityWidth, H = ActivityHeight, L = 272, R = 280;
+  plate({0, 56, L, H});
+  if (a.games.empty()) c.text(L"No games in this time", {0, 280, L, 310}, Align::Center, .5f, false, -1);
+  for (int i = scrolled; i < (std::min)(int(a.games.size()), scrolled + activity_rows(a)); i++) {
+    auto& g = a.games[i];
+    float y = 64 + (i - scrolled) * 54.f;
+    control({6, y, L - 8, y + 50}, Act::ActivityGame, i, g.app == a.game ? .12f : 0);
+    bool rate = g.fps >= 0;
+    c.text(g.title, {18, y + 5, L - (rate ? 78.f : 18.f), y + 27}, Align::Left, 1, g.app == a.game, -1);
+    c.text(spell(g.seconds) + L" \u00B7 " + g.when, {18, y + 25, L - (rate ? 78.f : 18.f), y + 45}, Align::Left, .55f, false, -2);
+    if (rate) c.text(figure(g.fps) + L" fps", {L - 82, y, L - 18, y + 50}, Align::Right, .9f, false, -1);
+  }
+  track(L - 6, 64, H - 8, activity_rows(a), int(a.games.size()), scrolled);
+
+  plate({R, 56, W, 330});
+  plate({R, 338, W, H});
+  std::wstring name;
+  for (auto& g : a.games) if (g.app == a.game) name = g.title;
+  if (a.plays.empty()) return c.text(L"Play something and it shows up here", {R, 180, W, 206}, Align::Center, .5f, false, -1);
+  c.text(name, {R + 18, 62, W - 18, 90}, Align::Left, 1, true, 1);
+  auto shown = std::find_if(a.plays.begin(), a.plays.end(), [](auto& p) { return p.fps >= 0; });
+  if (shown == a.plays.end()) {
+    if (a.fps == L"ready") c.text(L"No frame rates recorded for this game yet", {R, 180, W, 206}, Align::Center, .5f, false, -1);
+    else frame_note(a, {R, 100, W, 320});
+  } else {
+    float x = R + 18;
+    for (auto [label, value] : {std::pair{L"Frame rate", figure(shown->fps, L" fps")}, {L"1% low", figure(shown->low, L" fps")}, {L"Graphics", figure(shown->gpu, L"%")}, {L"Graphics heat", figure(shown->heat, L"\u00B0C")}}) {
+      c.text(label, {x, 94, x + 110, 112}, Align::Left, .55f, false, -2);
+      c.text(value, {x, 110, x + 110, 136}, Align::Left, 1, true, 3);
+      x += 112;
+    }
+    auto note = rates(a.frames, {R + 52, 176, W - 18, 312}, 34);
+    c.text(note.empty() ? shown->when == L"Now" ? L"This session" : L"Session " + shown->when : note, {R + 18, 144, W - 200, 164}, Align::Left, note.empty() ? .6f : .9f, false, -2);
+    key_line(W - 176, 154, SeriesOne, L"Frame rate"); key_line(W - 78, 154, SeriesTwo, L"1% low");
+  }
+  float y = 344;
+  auto row = [&](std::wstring const& a0, std::wstring const& b, std::wstring const& d, std::wstring const& e, std::wstring const& f, float alpha) {
+    c.text(a0, {R + 18, y, R + 130, y + 26}, Align::Left, alpha, false, -1);
+    float x = W - 18;
+    for (auto* s : {&f, &e, &d, &b}) { c.text(*s, {x - 82, y, x, y + 26}, Align::Right, alpha, false, -1); x -= 82; }
+    y += 28;
+  };
+  row(L"Session", L"Length", L"Frame rate", L"1% low", L"Heat", .5f);
+  for (size_t i = 0; i < a.plays.size() && i < 6; i++) { auto& p = a.plays[i]; row(p.when, spell(p.seconds), figure(p.fps), figure(p.low), figure(p.heat, L"\u00B0C"), .9f); }
+}
+}

@@ -16,6 +16,7 @@ constexpr UINT WM_FOUND = WM_APP + 30;
 constexpr wchar_t DisplayProfiles[] = L"luma:displays";
 constexpr wchar_t PairedDevices[] = L"luma:devices";
 constexpr wchar_t LightingSettings[] = L"luma:lighting";
+constexpr wchar_t ShowActivity[] = L"luma:activity";
 constexpr wchar_t UpdateLuma[] = L"luma:update"; // Not an address: Search::open knows it.
 class Finder {
   struct Item { std::wstring name, key, target; };
@@ -43,6 +44,7 @@ class Finder {
     {L"Luma Displays", L"monarch monitor profiles tv gaming audio output", DisplayProfiles},
     {L"Luma Devices", L"tablet phone pair pairing code remote network stream deck approved apps", PairedDevices},
     {L"Luma Lighting", L"govee ambient lights calibration settings keyboard gif oled", LightingSettings},
+    {L"Activity", L"luma usage statistics screen time fps frame rate games performance cpu gpu memory analytics", ShowActivity},
     {L"Update Luma", L"luma updates version", UpdateLuma}};
 
   // 0 = no match. A name that starts with the text beats a later word, which beats the middle of a word.
@@ -178,7 +180,7 @@ class Finder {
     std::vector<Found> out;
     for (auto& [s, f] : hits) { dress(f); out.push_back(f); }
     int pages = 0;
-    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma || p.uri == LightingSettings || p.uri == DisplayProfiles || p.uri == PairedDevices; out.push_back({p.name, p.uri == UpdateLuma ? version() : own ? L"Luma" : L"Settings", p.uri, p.uri == UpdateLuma ? icon::Down : icon::Gear}); pages++; }
+    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma || p.uri == ShowActivity || p.uri == LightingSettings || p.uri == DisplayProfiles || p.uri == PairedDevices; out.push_back({p.name, p.uri == UpdateLuma ? version() : own ? L"Luma" : L"Settings", p.uri, p.uri == UpdateLuma ? icon::Down : icon::Gear}); pages++; }
     return out;
   }
   // Replies with WM_FOUND: wParam is the request number, lParam an owned vector.

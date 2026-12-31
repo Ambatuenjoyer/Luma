@@ -9,6 +9,7 @@ pub enum Module {
     Remote,
     Hardware,
     Playback,
+    Frames,
 }
 
 impl Module {
@@ -20,6 +21,7 @@ impl Module {
             Self::Remote => "remote",
             Self::Hardware => "hardware",
             Self::Playback => "playback",
+            Self::Frames => "frames",
         }
     }
 
@@ -31,6 +33,7 @@ impl Module {
             Self::Remote => remote::serve(core).await,
             Self::Hardware => hardware::watch(core).await,
             Self::Playback => playback::watch(core).await,
+            Self::Frames => frames::watch(core).await,
         }
     }
 
@@ -41,7 +44,7 @@ impl Module {
             loop {
                 core.change("module.started", json!(name), |state| {
                     let status = match self {
-                        Self::Session | Self::Displays | Self::Remote | Self::Hardware | Self::Playback => "starting",
+                        Self::Session | Self::Displays | Self::Remote | Self::Hardware | Self::Playback | Self::Frames => "starting",
                         Self::Automation => if state["settings"]["automation"]==true {"ready"} else {"disabled"},
                     };
                     state["modules"][name]=json!(status);
@@ -63,6 +66,7 @@ impl Module {
                         s["volume"] = Value::Null;
                     }),
                     Self::Playback => core.change("media.changed", Value::Null, |s| s["media"] = Value::Null),
+                    Self::Frames => core.change("play.changed", Value::Null, |s| s["play"] = Value::Null),
                     _ => {}
                 }
                 failures += 1;
@@ -76,7 +80,7 @@ pub struct Providers(Vec<tokio::task::JoinHandle<()>>);
 
 impl Providers {
     pub fn start(core: &Core) -> Self {
-        Self([Module::Automation, Module::Session, Module::Displays, Module::Remote, Module::Hardware, Module::Playback]
+        Self([Module::Automation, Module::Session, Module::Displays, Module::Remote, Module::Hardware, Module::Playback, Module::Frames]
             .into_iter()
             .map(|module| module.supervise(core.clone()))
             .collect())
