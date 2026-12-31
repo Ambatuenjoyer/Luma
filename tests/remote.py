@@ -219,6 +219,7 @@ try:
     check(ask(c, 'GET', 'icon/nothing', token=given['token'])[0] == 404, 'pictures only of what runs')
     check(ask(c, 'DELETE', 'self', token=given['token'])[0] == 204, 'a device can remove itself')
     check(ask(c, 'GET', 'state', token=given['token'])[0] == 401, 'and is gone then')
+    devices.remove(given['id'])
     c.close()
     status, digits, asked = request(host, 'Unwanted')
     press("Don't allow")
@@ -266,7 +267,7 @@ try:
         ask(c, 'POST', 'commands', {'op': 'volume.set', 'value': volume['level']}, tablet['token'])
     else:
         print('--    no audio output here, volume not tried')
-    owner('DELETE', 'devices/' + devices.pop())
+    check(owner('DELETE', 'devices/' + devices.pop())[0] == 204, 'a device can be removed')
     check(events.until('nothing') is None, 'removing a device cuts its connection')
     check(ask(c, 'GET', 'state', token=tablet['token'])[0] == 401, 'and its token')
     c.close()
