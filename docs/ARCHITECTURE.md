@@ -54,7 +54,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 - `canvas.hpp`: design system. Theme tokens and every drawing primitive. New surfaces must draw through it.
 - `view.hpp`: layout, drawn purely from a `Model`. No Windows calls, so `--preview` shows what the live windows draw.
 - `system.hpp`: data sources. Audio, network and workspaces are event driven. CPU and memory are sampled every 2 s, and not at all when every bar is behind a fullscreen app.
-- Nothing that can wait belongs on the thread of the windows. `Surface::draw` draws only when the screen has taken the last picture, and otherwise asks for another `WM_PAINT`. Sound devices, the network and Bluetooth are asked on threads and answer with a message; programs are opened with `luma::start`. What still takes over 400 ms is written to `%LOCALAPPDATA%\Luma\slow.txt`. `tests/stalls.ps1` stops Windows' window manager for five seconds and looks whether Luma answers.
+- Nothing that can wait belongs on the thread of the windows. `Surface::draw` draws only when the screen has taken the last picture, and otherwise asks for another `WM_PAINT`. The Downloads folder, free disk space, sound devices, the network and Bluetooth are read on threads and answer with a message; programs are opened with `luma::start`. What still takes over 400 ms is written to `%LOCALAPPDATA%\Luma\slow.txt`. `tests/stalls.ps1` stops Windows' window manager for five seconds and looks whether Luma answers, `tests/downloads.ps1` does the same while a file grows in a full Downloads folder.
 - `panels.hpp`: notifications, downloads, calendar entries and plugins.
 - `activity.hpp`: the Activity panel, its request to Core and its charts.
 - `winkey.hpp`: the Windows key, shared with `keys/`.
@@ -153,7 +153,7 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 `UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. All three real devices accept every command; which LEDs light up has only been judged by eye.
 
-`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. **Lighting, Settings, Keyboard screen** and the page of the keyboard's light have the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen. Only nightly offers the GIF: `OledScreen.Offered` reads the channel in `version.json`.
+`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. A GIF of another shape is stretched to the screen; the settings can show all of it with black beside it, or cut off its edges. **Lighting, Settings, Keyboard screen** and the page of the keyboard's light have the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen. Only nightly offers the GIF: `OledScreen.Offered` reads the channel in `version.json`.
 
 Home Assistant would belong behind the same protocol.
 

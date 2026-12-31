@@ -15,7 +15,7 @@ enum class Act {
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
   Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, MediaBack, MediaSkip,
-  Activity, ActivityTab, ActivitySpan, ActivityGame, ActivityMark, ActivityAllow, // Mark: a place in a chart, only for pointing at
+  Activity, ActivityTab, ActivitySpan, ActivityGame, ActivityMark, ActivityAllow, ActivityCourse, // Mark: a place in a chart, only for pointing at
   LumaSettings, LumaSetting, // The settings of Luma itself; Settings is the one of Windows.
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
@@ -65,6 +65,8 @@ struct Used { std::wstring title; wchar_t const* glyph = nullptr; double seconds
 struct Rate { double fps = -1, low = -1; std::wstring when; };
 struct Played { std::wstring app, title, when; double seconds = 0, fps = -1; int sessions = 0; };
 struct Play { std::wstring when; double seconds = 0, fps = -1, low = -1, gpu = -1, heat = -1; };
+struct Level { double cpu = -1, gpu = -1, heat = -1, memory = -1, vram = -1; }; // percent, degrees or bytes
+struct Moment { std::wstring when, mark; Level mean, high; double games = 0; }; // mark: written under the chart; games: share of the time in a game
 struct Unusual { long long id = 0; std::wstring title, text, when; bool open = false; };
 struct Workday { std::wstring name; double seconds = 0, games = 0; };
 struct Activity {
@@ -77,6 +79,9 @@ struct Activity {
   std::vector<Played> games;
   std::vector<Play> plays;
   std::vector<Rate> frames;
+  bool across = false; // The chart of a game: across its sessions, or the latest one.
+  std::vector<Moment> trend;
+  Level gaming, other, peak;
   std::vector<Unusual> unusual;
   struct { std::wstring title; double seconds = 0, fps = -1, average = -1, low = -1; std::vector<Rate> frames; } live;
 };
@@ -823,6 +828,9 @@ class Painter {
   void activity_apps(Activity const& a);
   void activity_games(Activity const& a);
   void used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time);
+  void activity_performance(Activity const& a);
+  struct Curve { unsigned rgb; std::vector<double> values; };
+  int plot(std::vector<Curve> const& all, Rect r, float top, float step, float label, wchar_t const* unit);
   std::wstring rates(std::vector<Rate> const& all, Rect r, float label);
   void key_line(float x, float y, unsigned rgb, std::wstring const& name);
   void frame_note(Activity const& a, Rect r);

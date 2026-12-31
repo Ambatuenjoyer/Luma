@@ -1,0 +1,150 @@
+package luma.tablet
+
+import kotlinx.serialization.json.*
+import luma.link.*
+
+/** One button: what it says, and the command Core runs. "wake" is the only one the tablet does itself. */
+data class Key(val label: String, val icon: String, val op: String, val id: String? = null, val value: Int? = null) {
+    val command get() = Command(op, id, value)
+}
+
+data class Page(val name: String, val keys: List<Key?>)
+
+/** Pages of [columns] by [rows] places. A place can be empty. */
+data class Deck(val columns: Int, val rows: Int, val pages: List<Page>) {
+    val size get() = columns * rows
+
+    fun at(page: Int, place: Int) = pages.getOrNull(page)?.keys?.getOrNull(place)
+
+    fun put(page: Int, place: Int, key: Key?) = edit(page) { keys ->
+        List(maxOf(size, keys.size)) { if (it == place) key else keys.getOrNull(it) }
+    }
+
+    /** Dropping a button on another one swaps them. */
+    fun move(page: Int, from: Int, to: Int): Deck {
+        val a = at(page, from); val b = at(page, to)
+        return put(page, from, b).put(page, to, a)
+    }
+
+    fun addPage() = copy(pages = pages + Page("Page ${pages.size + 1}", emptyList()))
+    fun removePage(page: Int) = if (pages.size < 2) this else copy(pages = pages.filterIndexed { i, _ -> i != page })
+    fun rename(page: Int, name: String) = copy(pages = pages.mapIndexed { i, p -> if (i == page) p.copy(name = name) else p })
+
+    /** Buttons that no longer fit move to the empty places, and what is left over to new pages. None is lost. */
+    fun resize(columns: Int, rows: Int): Deck {
+        val room = columns * rows
+        val next = pages.flatMap { page ->
+            if (page.keys.drop(room).all { it == null }) listOf(page.copy(keys = page.keys.take(room)))
+            else page.keys.filterNotNull().chunked(room).mapIndexed { i, keys -> Page(if (i == 0) page.name else "${page.name} ${i + 1}", keys) }
+        }
+        return Deck(columns, rows, next)
+    }
+
+    private fun edit(page: Int, change: (List<Key?>) -> List<Key?>) =
+        copy(pages = pages.mapIndexed { i, p -> if (i == page) p.copy(keys = change(p.keys)) else p })
+
+    fun write() = buildJsonObject {
+        put("columns", columns); put("rows", rows)
+        putJsonArray("pages") {
+            for (p in pages) addJsonObject {
+                put("name", p.name)
+                putJsonArray("keys") {
+                    for (k in p.keys) if (k == null) add(JsonNull) else addJsonObject {
+                        put("label", k.label); put("icon", k.icon); put("op", k.op)
+                        k.id?.let { put("id", it) }; k.value?.let { put("value", it) }
+                    }
+                }
+            }
+        }
+    }.toString()
+
+    companion object {
+        fun read(text: String): Deck {
+            val d = Json.parseToJsonElement(text)
+            return Deck(d["columns"].long!!.toInt().coerceIn(2, 8), d["rows"].long!!.toInt().coerceIn(1, 6), d["pages"].items.map { p ->
+                Page(p["name"].text ?: "", (p["keys"] as? JsonArray).orEmpty().map { k ->
+                    k["op"].text?.let { Key(k["label"].text ?: "", k["icon"].text ?: "bolt", it, k["id"].text, k["value"].long?.toInt()) }
+                })
+            }.ifEmpty { listOf(Page("Main", emptyList())) })
+        }
+
+        /** Something to start with, from what this PC has. */
+        fun first(state: JsonElement?, scopes: Set<String>): Deck {
+            val fixed = listOf(
+                Key("Previous", "player-skip-back", "media.previous"), Key("Play", "player-play", "media.toggle"), Key("Next", "player-skip-forward", "media.next"),
+                Key("Quieter", "volume-2", "volume.down"), Key("Louder", "volume", "volume.up"),
+            )
+            val own = (profiles(state).take(4) + scenes(state).take(5) + Key("Mute", "volume-3", "volume.mute")).filter { allowed(it, scopes) }
+            return Deck(5, 3, listOf(Page("Main", (fixed.map { it.takeIf { allowed(it, scopes) } } + own).take(15))))
+        }
+    }
+}
+
+// What can become a button.
+fun profiles(state: JsonElement?) = state["display"]["profiles"].items.mapNotNull { it["name"].text }.map {
+    Key(it, if (it.contains("tv", true)) "device-tv" else "device-desktop", "display.apply", it)
+}
+fun scenes(state: JsonElement?) = state["lighting"]["scenes"].items.mapNotNull { s -> s["id"].text?.let { Key(s["name"].text ?: it, "bulb", "lighting.apply", it) } }
+fun outputs(state: JsonElement?) = state["audio"]["devices"].items.filter { it["available"].flag }.mapNotNull { d ->
+    val o = d["output"] ?: d
+    o["id"].text?.let { Key(o["name"].text ?: it, "headphones", "audio.select", it) }
+}
+fun programs(state: JsonElement?) = state["allowed"].items.mapNotNull { it.text }.map { Key(it.replace('_', ' ').replaceFirstChar(Char::uppercase), "rocket", "app.launch", it) }
+
+val simple = listOf(
+    Key("Play", "player-play", "media.toggle"), Key("Next", "player-skip-forward", "media.next"), Key("Previous", "player-skip-back", "media.previous"),
+    Key("Mute", "volume-3", "volume.mute"), Key("Louder", "volume", "volume.up"), Key("Quieter", "volume-2", "volume.down"),
+    Key("Light settings", "settings", "lighting.settings"), Key("Wake PC", "power", "wake"),
+)
+
+private val scopeOf = mapOf("display" to "display", "audio" to "audio", "volume" to "audio", "app" to "apps", "game" to "apps",
+    "lighting" to "lighting", "media" to "media", "script" to "scripts")
+
+fun allowed(key: Key, scopes: Set<String>) = key.op == "wake" || scopeOf[key.op.substringBefore('.')] in scopes
+
+/** The part of Core that has to be there for a button to work. */
+private fun module(key: Key) = when (key.op.substringBefore('.')) {
+    "display" -> null // Core answers with the reason itself.
+    "audio", "volume" -> null
+    "app", "lighting", "media" -> "agent"
+    else -> null
+}
+
+fun works(key: Key, seen: Seen, scopes: Set<String>): Boolean = when {
+    key.op == "wake" -> seen.status != Status.Online
+    seen.status != Status.Online || !allowed(key, scopes) -> false
+    else -> module(key)?.let { seen.state["modules"][it].text == "ready" } ?: true
+}
+
+/** Whether what the button does is what the PC reports right now. Never what was only asked for. */
+fun active(key: Key, state: JsonElement?): Boolean = when (key.op) {
+    "display.apply" -> state["display"]["active"].text == key.id
+    "lighting.apply" -> state["lighting"]["scene"].text == key.id && !state["lighting"]["dirty"].flag
+    "audio.select" -> state["audio"]["defaults"]["multimedia"].text == key.id
+    "volume.mute" -> state["volume"]["muted"].flag
+    "media.toggle" -> state["media"]["playing"].flag
+    else -> false
+}
+
+/** Core's reasons in words. */
+fun words(error: String) = when (error) {
+    "unreachable" -> "The PC did not answer. Nobody knows whether it still ran."
+    "outcome_unknown" -> "The PC took too long. It may still happen."
+    "busy", "outputs_busy" -> "The PC is still busy with the last one."
+    "agent_unreachable" -> "Luma's helper on the PC is not running."
+    "missing_scope" -> "This tablet was paired without that right."
+    "unknown_game" -> "This game is not installed any more."
+    "steam_missing", "steam_failed" -> "Steam did not start."
+    "not_approved" -> "This program is not on the PC's list any more."
+    "already_running" -> "It is already running."
+    "output_command_failed" -> "The PC could not switch. It went back to what it had."
+    "recovery_pending" -> "The PC is still undoing the last switch."
+    "no_audio_output" -> "The PC has no sound output right now."
+    "no_network" -> "The tablet is not connected to your network."
+    "no_address" -> "The PC has not told its network address yet. Connect once while it is on."
+    "another_certificate" -> "Something else answers at the PC's address."
+    "wrong_or_expired_code" -> "That code is wrong or no longer valid. Make a new one on the PC."
+    "not_core" -> "That was not Luma. Check the address."
+    "bad_address" -> "That is not an address."
+    else -> "That did not work ($error)."
+}

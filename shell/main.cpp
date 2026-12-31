@@ -461,7 +461,6 @@ class Shell {
       agenda->load(model);
       read_place();
       downloads = std::make_unique<DownloadFolder>(hub);
-      downloads->read(model);
       seen = std::time(nullptr);
       Notes::request();
     }
@@ -918,7 +917,7 @@ class Shell {
     auto& a = model.activity;
     bool open = flyout && model.page == Page::Activity;
     if (!r.brief) {
-      r.data.tab = a.tab; r.data.days = a.days; r.data.granted = a.granted; r.data.online = r.online; r.data.asked = true;
+      r.data.tab = a.tab; r.data.days = a.days; r.data.granted = a.granted; r.data.across = a.across; r.data.online = r.online; r.data.asked = true;
       a = std::move(r.data);
       if (open) { model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); InvalidateRect(flyout, nullptr, FALSE); }
     }
@@ -956,7 +955,7 @@ class Shell {
     if (page == Page::Notes) { model.unseen = 0; if (!model.notes.empty()) seen = (std::max)(seen, model.notes[0].at); if (!smoke) Notes::read(hub); }
     if (page == Page::Calendar) pick_day(model.today);
     if (page == Page::Tray) read_tray();
-    if (page == Page::Downloads) { model.downloaded = false; if (downloads) downloads->read(model); }
+    if (page == Page::Downloads) { model.downloaded = false; if (downloads) downloads->ask(); }
     if (page == Page::Plugin && Painter::has_plugin(model) && model.plugins[plugin].source == L"steam") plugins.steam(model.plugins[plugin]);
     if (page == Page::Plugin) ask_games(L"list");
     model.page = page; model.confirm = Act::None; model.scroll = 0; model.typing = naming_new = false;
@@ -1261,6 +1260,7 @@ class Shell {
       case Act::ActivityTab: model.activity.tab = h.arg; model.scroll = 0; view.hover = view.last = -1; redraw(); break;
       case Act::ActivitySpan: model.activity.days = h.arg; model.scroll = 0; ask_activity(); redraw(); break;
       case Act::ActivityGame: if (ok(model.activity.games)) { game = model.activity.games[h.arg].app; ask_activity(); } break;
+      case Act::ActivityCourse: model.activity.across = h.arg; redraw(); break;
       case Act::ActivityMark: break;
       case Act::ActivityAllow: close_flyout(); std::thread([w = hub] { PostMessageW(w, WM_ACTIVITY, allow_frame_rates() ? 1 : 2, 0); }).detach(); break;
       case Act::DesktopAdd: if (model.desktops < 10) key_chord({VK_CONTROL, VK_LWIN, 'D'}); break;
@@ -1587,6 +1587,7 @@ class Shell {
         bool had = s.model.audio;
         if (wp == 1) { s.audio->open(); return 0; }
         if (wp == 2) { std::unique_ptr<luma::Audio::State> n(reinterpret_cast<luma::Audio::State*>(lp)); s.audio->take(std::move(*n)); }
+        if (!wp) s.audio->level();
         s.audio->read(s.model);
         s.volume_keys();
         if (wp && s.flyout && s.model.page == Page::Outputs) s.size_flyout();
@@ -1638,12 +1639,19 @@ class Shell {
         s.redraw();
         return 0;
       }
-      case WM_DOWNLOADS:
-        if (!s.downloads) return 0;
-        s.downloads->read(s.model);
-        if (s.flyout && s.model.page == Page::Downloads) { s.model.scroll = (std::min)(s.model.scroll, Painter::max_scroll(s.model)); s.size_flyout(); }
+      case WM_DOWNLOADS: {
+        std::unique_ptr<DownloadFolder::State> n(reinterpret_cast<DownloadFolder::State*>(lp));
+        if (!s.downloads || !DownloadFolder::take(s.model, std::move(*n))) return 0;
+        trace("downloads %d running %d", int(s.model.downloads.size()), s.model.downloading);
+        if (s.flyout && s.model.page == Page::Downloads) { s.model.downloaded = false; s.model.scroll = (std::min)(s.model.scroll, Painter::max_scroll(s.model)); s.size_flyout(); }
         s.redraw();
         return 0;
+      }
+      case WM_NEXUS: {
+        std::unique_ptr<std::wstring> now(reinterpret_cast<std::wstring*>(lp));
+        if (*now != s.nexus && !s.flyout) s.fresh_plugins();
+        return 0;
+      }
       case WM_HOTKEY:
         if (wp == 1 || wp == WinKey::Find) s.search->toggle();
         else if (wp == WinKey::Start) { if (!s.search->wnd && windows_start(GetForegroundWindow())) { s.waiting = GetTickCount64(); SetTimer(w, TimerStart, 15, nullptr); } else s.search->toggle(true); }
@@ -1796,7 +1804,7 @@ class Shell {
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
           if (++s.ticks % 15 == 0) ask_bluetooth(w);
-          if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
+          if (s.ticks % 15 == 0 && !s.flyout) Games::find(w);
           if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
           if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(s.flyout && s.model.page == Page::Setup ? Lights::make(L"setup", s.model.fx.id) : Lights::make(L"list"));
@@ -2619,10 +2627,19 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     auto seven = a.daily;
     a.daily.clear(); a.days = 30; for (int i = 0; i < 30; i++) a.daily.push_back({std::to_wstring(i + 1), all[i % 7] * 3600, play[i % 7] * 3600}); panel(L"activity-month");
     a.daily = {seven[1]}; a.days = 1; panel(L"activity-today"); a.daily = seven; a.days = 7;
+    a.gaming = {31, 86, 71, 17.2e9, 7.4e9}; a.other = {7, 6, 44, 9.8e9, 1.6e9}; a.peak = {83, 99, 78, 22.1e9, 9.6e9};
+    for (int i = 0; i < 168; i++) { // A week in hours, with nights and a game in the evening.
+      int h = i % 24; bool on = h >= 9 && i < 163, play = on && h >= 19 && h < 23 && i / 24 != 3;
+      double w = std::sin(i * 1.3) * 4;
+      Moment p{std::wstring(week[i / 24]) + L" " + std::to_wstring(h) + L":00", h ? L"" : week[i / 24], {}, {}, play ? .9 : 0.};
+      if (on) p.mean = {play ? 30 + w : 8 + w, play ? 85 + w : 6 + w, play ? 70. : 44., play ? 17e9 : 9e9 + h * 1.5e8, play ? 7.4e9 : 1.6e9};
+      a.trend.push_back(p);
+    }
+    a.tab = 3; panel(L"activity-performance");
     a.games = {{L"one", L"Sample game", L"Now", 51000, 118, 9}, {L"two", L"Second game", L"1 day ago", 18200, 74, 4}, {L"three", L"A game with a rather long name in the list", L"3 days ago", 7300, -1, 2}};
     a.game = L"one"; a.frames = curve(120, 118);
     a.plays = {{L"Now", 4980, 121, 84, 91, 68}, {L"1 day ago", 9100, 64, 31, 78, 84}, {L"2 days ago", 7400, 118, 82, 90, 69}, {L"4 days ago", 3100, 119, 80, 89, 70}, {L"5 days ago", 900, -1, -1, 88, 67}};
-    a.tab = 2; panel(L"activity-games");
+    a.tab = 2; panel(L"activity-games"); a.across = true; panel(L"activity-sessions"); a.across = false;
     a.plays = {{L"1 day ago", 900, -1, -1, 88, 67}}; a.frames.clear(); a.fps = L"denied"; panel(L"activity-games-denied");
   }
   save(L"notice", Painter::NoticeWidth, Painter::NoticeHeight, 2, [&](Painter p) { p.notice(L"Dinner", L"19:30"); });
@@ -2681,7 +2698,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Activity, Page::Settings, Page::Overview}) {
       shell.toggle_flyout(*b, p);
       if (!shell.flyout || shell.model.page != p) return 8;
-      if (p == Page::Activity) for (int tab : {1, 2, 0}) { shell.act({{}, Act::ActivityTab, tab}); shell.paint_flyout(); }
+      if (p == Page::Activity) for (int tab : {1, 2, 3, 0}) { shell.act({{}, Act::ActivityTab, tab}); shell.paint_flyout(); }
       if (p == Page::Calendar) { for (auto a : {Act::Month, Act::Today}) shell.act({{}, a, 1}); shell.type(); shell.model.field = L"9:05 Test"; shell.commit(true, true); if (shell.model.events.empty() || shell.model.events[0].minute != 545) return 9; }
     }
     shell.search->toggle(true);

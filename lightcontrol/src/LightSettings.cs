@@ -90,7 +90,7 @@ namespace GoveeDreamView
                     {
                         Switch("gif", "Play a GIF", c.OledGif, v => c.OledGif = v),
                         new Row { Key = "choose", Label = "Choose a GIF", Type = "file" },
-                        Switch("fill", "Fill the screen, cut off the edges", c.OledFill, v => c.OledFill = v),
+                        Choice("fit", "Size", new[] { "Stretch", "Show all of it", "Cut off the edges" }, new[] { 0, 1, 2 }, c.OledFit, v => c.OledFit = v),
                         Say("Now", _host.Info("screen"))
                     };
                 case "picture":

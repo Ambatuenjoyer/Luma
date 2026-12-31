@@ -51,7 +51,8 @@ namespace GoveeDreamView
         }
         public static string FilePath => Path.Combine(DataDirectory, "config.ini");
         public bool SteelSeriesProtection = true;
-        public bool OledGif = true, OledFill = false; // the screen on the keyboard
+        public bool OledGif = true; // the screen on the keyboard
+        public int OledFit = 0;     // 0=stretched to the screen, 1=all of it with black beside, 2=edges cut off
 
         public static Config Load()
         {
@@ -108,7 +109,7 @@ namespace GoveeDreamView
             c.StreamEvenIfGoveeDesktop = GetBool(map, "StreamEvenIfGoveeDesktop", c.StreamEvenIfGoveeDesktop);
             c.KillGoveeDesktop = GetBool(map, "KillGoveeDesktop", c.KillGoveeDesktop);
             c.SteelSeriesProtection = GetBool(map, "SteelSeriesProtection", true);
-            c.OledGif = GetBool(map, "OledGif", true); c.OledFill = GetBool(map, "OledFill", false);
+            c.OledGif = GetBool(map, "OledGif", true); c.OledFit = Clamp(GetInt(map, "OledFit", GetBool(map, "OledFill", false) ? 2 : 0), 0, 2);
             c.PauseOnDisplayOff = GetBool(map, "PauseOnDisplayOff", c.PauseOnDisplayOff);
             c.Ccm = GetDoubles(map, "Ccm", c.Ccm, 9);
             c.CalibPort = Clamp(GetInt(map, "CalibPort", c.CalibPort), 1024, 65535);
@@ -151,7 +152,7 @@ namespace GoveeDreamView
                 "KillGoveeDesktop=" + (KillGoveeDesktop ? "true" : "false") + "\n" +
                 "# PauseOnDisplayOff: true powers the strip off while Windows has the display off, on again after.\n" +
                 "SteelSeriesProtection=" + SteelSeriesProtection + "\n" +
-                "OledGif=" + OledGif + "\nOledFill=" + OledFill + "\n" +
+                "OledGif=" + OledGif + "\nOledFit=" + OledFit + "\n" +
                 "PauseOnDisplayOff=" + (PauseOnDisplayOff ? "true" : "false") + "\n" +
                 "# Ccm: 3x3 colour-correction matrix (row-major), set by the camera calibration.\n" +
                 "Ccm=" + Join(Ccm) + "\n" +

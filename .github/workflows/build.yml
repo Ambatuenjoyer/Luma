@@ -27,6 +27,9 @@ jobs:
           call shell\build.cmd || exit /b 1
           call menu\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
+      - name: Luma answers during a download
+        shell: powershell
+        run: tests\downloads.ps1
       - name: Switch the screen to other sizes
         shell: powershell
         run: tests\display.ps1
@@ -82,9 +85,84 @@ jobs:
       - name: New files from the right-click menu
         shell: powershell
         run: tests\new_file.ps1
+  tablet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # The version counts commits.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Build and test the tablet app
+        shell: pwsh
+        working-directory: android
+        env:
+          KEYSTORE: ${{ secrets.LUMA_KEYSTORE }}
+        run: |
+          if ($env:KEYSTORE) {
+            $env:LUMA_KEYSTORE = "$env:RUNNER_TEMP/luma.keystore"
+            [IO.File]::WriteAllBytes($env:LUMA_KEYSTORE, [Convert]::FromBase64String($env:KEYSTORE.Trim()))
+          } else {
+            "::warning::The secret LUMA_KEYSTORE is missing. This app gets a key of its own and cannot be installed over another one."
+          }
+          $version = if ('${{ github.ref_name }}' -eq 'nightly') { ../install/version.ps1 -Nightly ${{ github.run_number }} } else { ../install/version.ps1 }
+          ./gradlew --console=plain ":link:test" ":app:testDebugUnitTest" ":app:lintRelease" ":app:assembleRelease" "-Pbuild=${{ github.run_number }}" "-Plabel=$version"
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item app/build/outputs/apk/release/app-release.apk Luma-Tablet.apk
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Luma tablet
+          path: android/Luma-Tablet.apk
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Tablet screens
+          path: android/app/build/screens/
+          if-no-files-found: ignore
+  # Not needed for publishing: an emulator that does not start should not hold back the desktop.
+  tablet-try:
+    needs: tablet
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: 29, image: default } # What Samsung left on the Tab S4.
+          - { android: 36, image: google_apis }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Luma tablet
+      - name: Start a tablet with Android ${{ matrix.android }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          image='system-images;android-${{ matrix.android }};${{ matrix.image }};x86_64'
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd -n tablet -k "$image"
+          printf 'hw.lcd.width=2560\nhw.lcd.height=1600\nhw.lcd.density=360\nhw.keyboard=yes\nhw.ramSize=3072\nhw.initialOrientation=landscape\n' >> "$ANDROID_AVD_HOME/tablet.avd/config.ini"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
+      - name: Pair, press buttons, turn the PC off and wake it
+        run: python3 -u tests/tablet.py Luma-Tablet.apk
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Tablet with Android ${{ matrix.android }}
+          path: local/tablet/
+          if-no-files-found: ignore
   publish:
     if: github.event_name == 'push'
-    needs: [build, menu]
+    needs: [build, menu, tablet]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -95,14 +173,17 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: Luma
+      - uses: actions/download-artifact@v5
+        with:
+          name: Luma tablet
       - name: Publish main
         if: github.ref_name == 'main'
         run: |
           version=$(sed 's/^\xEF\xBB\xBF//' version.json | jq -r .version)
-          gh release create "v$version" Luma-Setup.exe Luma.zip version.json --target "$GITHUB_SHA" --latest --title "Luma $version" --generate-notes
+          gh release create "v$version" Luma-Setup.exe Luma.zip version.json Luma-Tablet.apk --target "$GITHUB_SHA" --latest --title "Luma $version" --generate-notes
       - name: Publish nightly
         if: github.ref_name == 'nightly'
         run: |
           version=$(sed 's/^\xEF\xBB\xBF//' version.json | jq -r .version)
           gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly Luma-Setup.exe Luma.zip version.json --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma ${version/-nightly./ nightly }" --notes "The newest build of the nightly branch."
+          gh release create nightly Luma-Setup.exe Luma.zip version.json Luma-Tablet.apk --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma ${version/-nightly./ nightly }" --notes "The newest build of the nightly branch."
