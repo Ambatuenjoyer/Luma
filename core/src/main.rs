@@ -46,6 +46,7 @@ mod db;
 mod desktop;
 mod modules;
 mod displays;
+mod settings;
 mod monarch_windows;
 
 mod diagnostics {
@@ -74,6 +75,9 @@ struct Core {
     dispatch: Arc<Semaphore>,
     refresh: Arc<Notify>,
     jobs: automation::Jobs,
+    outputs: Arc<Mutex<displays::Engine>>,
+    output_refresh: Arc<Notify>,
+    settings_write: Arc<Mutex<()>>,
 }
 
 impl Core {
@@ -116,6 +120,9 @@ impl Core {
         let foreground = activity["foreground"].clone();
         let game = activity["game"].clone();
         let mut changes = vec![];
+        if fresh || old["display_generation"]!=reply["display_generation"] {
+            self.output_refresh.notify_one();
+        }
         if fresh {
             changes.push(("agent.connected", Value::Null));
         }
@@ -150,6 +157,7 @@ impl Core {
             }
         }
         if !fresh
+            && old["display_generation"]==reply["display_generation"]
             && old["foreground"] == foreground
             && old["allowed"] == reply["allowed"]
             && changes.is_empty()
@@ -166,6 +174,7 @@ impl Core {
             for key in ["apps", "uptime", "allowed", "lighting"] {
                 s[key] = reply[key].clone();
             }
+            s["display_generation"]=reply["display_generation"].clone();
             s["foreground"] = foreground;
             s["game"] = game;
             s["game_pid"] = activity["game_pid"].clone();
@@ -269,7 +278,11 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
     store.init()?;
     let owner = Arc::new(db::owner(root.join("owner.dpapi"))?);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 17643)).await?;
+    let settings = settings::load(&store).await?;
     let core = Core {
+        outputs: Default::default(),
+        output_refresh: Arc::new(Notify::new()),
+        settings_write: Default::default(),
         owner,
         store,
         events: broadcast::channel(128).0,
@@ -277,6 +290,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
         refresh: Arc::new(Notify::new()),
         jobs: Default::default(),
         state: Arc::new(Mutex::new(json!({"event":"snapshot","revision":0,"state":{
+            "settings":settings,"display":{"quality":"unavailable"},"audio":null,
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
             "requested":null,"observed_at":null,"apps":[],"game":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",

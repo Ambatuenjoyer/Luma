@@ -71,7 +71,7 @@ async fn authenticate(State(core): State<Core>, mut req: Request, next: Next) ->
         };
         client
     };
-    if req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") {
+    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") {
         if client.id != "$owner" {
             return reject(StatusCode::FORBIDDEN, "owner_required");
         }
@@ -95,11 +95,11 @@ struct Pair {
 async fn pair(State(core): State<Core>, Json(pair): Json<Pair>) -> Response {
     if !commands::valid_id(&pair.id)
         || pair.scopes.is_empty()
-        || pair.scopes.len() > 5
+        || pair.scopes.len() > 7
         || !pair
             .scopes
             .iter()
-            .all(|s| matches!(s.as_str(), "read" | "apps" | "media" | "lighting" | "power"))
+            .all(|s| matches!(s.as_str(), "read" | "apps" | "media" | "lighting" | "power" | "display" | "audio"))
     {
         return reject(StatusCode::BAD_REQUEST, "invalid_device");
     }
@@ -249,6 +249,7 @@ pub fn router(core: Core) -> Router {
         .route("/v1/activity",get(|State(c):State<Core>|async move{
             c.store.history().await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
         }))
+        .merge(settings::routes())
         .merge(automation::routes())
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::from_fn_with_state(core.clone(),authenticate))

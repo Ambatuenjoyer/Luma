@@ -19,6 +19,8 @@ struct Routine {
     game: Option<String>,
     #[serde(default)]
     scene: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
     steps: Vec<commands::Command>,
 }
 
@@ -31,11 +33,12 @@ impl Routine {
             )
             && (1..=16).contains(&self.steps.len())
             && self.game.as_ref().is_none_or(|s| s.len() <= 128)
+            && self.profile.as_deref().is_none_or(commands::valid_profile)
             && self.scene.as_deref().is_none_or(commands::valid_id)
             && self
                 .steps
                 .iter()
-                .all(|c| c.valid() && !c.op.info().3 && c.op != commands::Op::Settings)
+                .all(|c| c.valid() && !c.op.info().3 && c.op != commands::Op::Settings && c.op.info().1 != "owner")
     }
 }
 
@@ -83,6 +86,8 @@ fn launch(core: Core, r: Routine) -> StatusCode {
     let state = &snapshot["state"];
     if !r.valid()
         || state["quality"] != "confirmed"
+        || state["settings"]["automation"]!=true
+        || r.profile.as_ref().is_some_and(|p|state["display"]["quality"]!="confirmed" || state["display"]["active"]!=*p || now()-state["outputs_at"].as_i64().unwrap_or(0)>125000)
         || r.game.as_ref().is_some_and(|g| state["game"] != *g)
         || r.scene.as_ref().is_some_and(|s| {
             state["lighting"]["scene"] != *s || state["lighting"]["dirty"] != false
@@ -101,6 +106,7 @@ fn launch(core: Core, r: Routine) -> StatusCode {
     tokio::spawn(async move {
         let mut status = "completed";
         for step in r.steps {
+            if core.snapshot()["state"]["settings"]["automation"]!=true { status="cancelled";break; }
             // Cancellation never attempts to undo or replay a dispatched operation.
             let result = tokio::select! {
                 biased;

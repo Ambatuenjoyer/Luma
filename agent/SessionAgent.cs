@@ -22,11 +22,13 @@ namespace GoveeDreamView
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private long checkedAt = -30000;
         private object[] running;
-        private int confirming;
+        private int confirming, generation;
+        private void DisplaysChanged(object sender, EventArgs e) => Interlocked.Increment(ref generation);
 
         public SessionAgent(LightHub lights, SynchronizationContext ui, Action settings)
         {
             this.ui = ui; this.settings = settings; hub = lights;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
         }
 
@@ -85,6 +87,7 @@ namespace GoveeDreamView
                         string[] allowed;
                         try { allowed = Approved().Keys.ToArray(); } catch { allowed = null; }
                         return new {
+                            display_generation = Volatile.Read(ref generation),
                             uptime = Activity.GetTickCount64() / 1000, apps = Apps(), allowed,
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
                             lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"] }
@@ -165,6 +168,7 @@ namespace GoveeDreamView
         [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
         public void Dispose()
         {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
             pipe.Dispose(); Activity.Dispose();
             lock (launched) foreach (var p in launched.Values) p.Dispose();
         }
