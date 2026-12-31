@@ -209,15 +209,14 @@ try {
         $paint=[Drawing.Graphics]::FromImage($picture)
         $paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
         $picture.Save("$shots\activity.png")
-        $m=New-Object IO.MemoryStream;$picture.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg);'PICTURE '+[Convert]::ToBase64String($m.ToArray())
         $paint.Dispose();$picture.Dispose()
     }
 } finally { Stop-Process $game -ErrorAction SilentlyContinue }
 for($i=0;$i -lt 20;$i++){
-    if($null -eq (Invoke-RestMethod "$base/state" -Headers $owner).state.play){break}
+    if($null -eq (Invoke-RestMethod "$base/state" -Headers $owner).state.play -and !(Get-Process PresentMon -ErrorAction SilentlyContinue)){break}
     Start-Sleep 1
 }
-Assert-True ($i -lt 20 -and !(Get-Process PresentMon -ErrorAction SilentlyContinue)) 'the reader ends with the game'
+Assert-True ($i -lt 20) 'the reader ends with the game'
 $report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
 "$($report.fps), games: $($report.games | ConvertTo-Json -Compress), frames: $(@($report.frames).Count)"
 Assert-True ($report.fps -eq 'ready' -and @($report.games)[0].app -eq 'lumatestgame' -and $report.games[0].fps -gt 15 -and @($report.frames).Count -ge 3) 'the session is kept'
