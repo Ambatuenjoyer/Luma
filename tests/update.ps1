@@ -12,6 +12,8 @@ function Build{(Get-Content "$to\version.json" -Raw|ConvertFrom-Json).build}
 function Runs{@(Get-Process luma-shell -ErrorAction SilentlyContinue).Count -ge 1}
 function Hidden{$null -ne (Get-ItemProperty HKCU:\Software\Luma -ErrorAction SilentlyContinue).TaskbarState}
 
+Check 'this commit has a version' ((& "$repo\install\version.ps1") -match '^\d+\.\d+\.\d+$')
+Check 'nightly has its own name' ((& "$repo\install\version.ps1" -Nightly 92) -match '^\d+\.\d+-nightly\.92$')
 Pack 1;Pack 2;Pack 3
 Expand-Archive "$t\1\Luma.zip" "$t\first"
 & $ps[0] $ps[1..4] "$t\first\install\install.ps1"|Out-Host
@@ -67,6 +69,7 @@ $r=(Get-ScheduledTaskInfo 'Luma update').LastTaskResult
 # Luma-Setup.exe over the copy in the person's own folder.
 $mine=$to;$to="$env:ProgramFiles\Luma";$entry='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Luma_is1'
 function At{@(Get-Process luma-shell -ErrorAction SilentlyContinue|Where-Object{$_.Path -ne "$to\shell\luma-shell.exe"}).Count -eq 0 -and (Runs)}
+$base=(Get-Content "$repo\VERSION" -TotalCount 1).Trim()
 function Shown{(Get-ItemProperty $entry).DisplayVersion}
 function Setup($file,$log){$p=Start-Process $file "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$t\$log`"" -Wait -PassThru;Get-Content "$t\$log"|Select-Object -Last 40|Out-Host;$p.ExitCode}
 Pack 4 -Setup;Pack 5;Pack 6;Break-Build 6
@@ -74,7 +77,7 @@ Check 'the setup ends well' ((Setup "$t\4\Luma-Setup.exe" setup.txt) -eq 0)
 Check 'build 4 is in Program Files' ((Build) -eq 4)
 Check 'Luma runs from there' (At)
 Check 'the copy from before is gone' (!(Test-Path $mine))
-Check 'it is under Installed apps' ((Shown) -eq '4')
+Check 'it is under Installed apps' ((Shown) -eq "$base.4")
 Check 'it is in the Start menu' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Luma.lnk")
 Check 'the updater may write there' ((Get-ScheduledTask 'Luma update').Principal.RunLevel -eq 'Highest')
 Check 'Luma itself has no administrator rights' ((Get-ScheduledTask 'Luma').Principal.RunLevel -eq 'Limited')
@@ -83,9 +86,9 @@ Check 'Luma itself has no administrator rights' ((Get-ScheduledTask 'Luma').Prin
 & $ps[0] $ps[1..4] "$repo\install\keys.ps1"|Out-Host
 Check 'the key helper is installed' (Test-Path "$to\luma-keys.exe")
 Update 5
-Check 'build 5 is installed over it' ((Build) -eq 5 -and (At) -and (Shown) -eq '5')
+Check 'build 5 is installed over it' ((Build) -eq 5 -and (At) -and (Shown) -eq "$base.5")
 Update 6
-Check 'a version that does not run is taken back there too' ((Build) -eq 5 -and (At) -and (Shown) -eq '5')
+Check 'a version that does not run is taken back there too' ((Build) -eq 5 -and (At) -and (Shown) -eq "$base.5")
 Check 'nothing is left of the updates' (!(Test-Path "$to.new") -and !(Test-Path "$to.old"))
 Check 'Core and Agent survived rollback' ((Get-Process luma-core) -and (Get-Process luma-agent))
 Check 'the key helper is still there' (Test-Path "$to\luma-keys.exe")

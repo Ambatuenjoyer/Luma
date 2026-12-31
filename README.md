@@ -44,7 +44,7 @@ You need Windows 11.
 
 Luma is installed in Program Files, so Windows asks for administrator rights once. Luma itself runs without them. It starts the moment you sign in and keeps the Windows taskbar hidden until you close or remove Luma. After closing it, "Luma" in the Start menu brings it back. A copy installed earlier is replaced.
 
-**Updates come by themselves.** Luma looks for a new version every half hour and installs it once you have been away from mouse and keyboard for three minutes and nothing is in fullscreen. If the new version does not run, the one before comes back. To update right away, search for "Update Luma". Core, Agent and the built-in lighting engine update together. The optional key helper stays separate.
+**Updates come by themselves.** Luma looks for a new version every half hour and installs it once you have been away from mouse and keyboard for three minutes and nothing is in fullscreen. If the new version does not run, the one before comes back. To update right away, search for "Update Luma", which also shows the version you have. Core, Agent and the built-in lighting engine update together. The optional key helper stays separate.
 
 Windows hides keys from ordinary programs while a program run as administrator, such as Task Manager, is in front, so there the Windows key still opens the old Start for a moment. An optional small helper prevents that. It runs with administrator rights, only acts on the Windows key, Luma's shortcuts with it and Ctrl+Esc, and keeps nothing:
 
