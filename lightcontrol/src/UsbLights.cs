@@ -153,9 +153,10 @@ namespace GoveeDreamView
     // SteelSeries Rival 5: ten LEDs. Report 0x21, a bit per LED, then their colours.
     internal sealed class Rival5 : HidLight
     {
+        public const string Key = "usb:rival5";
         public Rival5()
         {
-            Id = "usb:rival5"; Name = "Rival 5"; Icon = "bulb"; Vid = 0x1038; Pid = 0x183C; Interface = 0;
+            Id = Key; Name = "Rival 5"; Icon = "bulb"; Vid = 0x1038; Pid = 0x183C; Interface = 0;
             // Wheel, then the strips in pairs from the front to the back, then the logo.
             X = new[] { .5, .1, .9, .08, .92, .1, .9, .2, .8, .5 };
             Y = new[] { .15, .25, .25, .45, .45, .65, .65, .85, .85, .8 };

@@ -2512,9 +2512,9 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   m.page = Page::Lights; panel(L"flyout-lights-disconnected");
   m.page = Page::Overview; panel(L"flyout-overview");
   m.lightsOnline = true;
-  m.lights = {{L"1", L"Ceiling", true, 0xD42A1B, 60}, {L"2", L"Wardrobe", true, 0x9E1616, 35}, {L"3", L"Desk", true, 0xffffff, 55, 2700}, {L"4", L"Light bars", true, 0x5565E8, 80},
+  m.lights = {{L"1", L"Ceiling", true, 0xD42A1B, 60}, {L"2", L"Wardrobe", true, 0x9E1616, 35}, {L"3", L"Desk", true, 0xffffff, 55, 2700}, {L"4", L"Behind the desk", true, 0x5565E8, 80},
     {L"5", L"Monitor strip", true, 0x25B7EF, 45}, {L"6", L"Shelf", false}};
-  m.lights[1].icon = L"strip"; m.lights[2].icon = L"desk"; m.lights[3].icon = L"bars"; m.lights[3].follow = m.lights[3].tuned = true; m.lights[4].follow = m.lights[4].split = true; m.lights[4].area = L"top"; m.lights[2].effect = L"wave"; m.lights[2].kelvin = 0; m.lights[2].palette = {0x25B7EF, 0xAA89EF}; m.lights[4].icon = L"monitor"; m.lights[0].icon = L"ceiling";
+  m.lights[1].icon = L"strip"; m.lights[2].icon = L"desk"; m.lights[3].icon = L"monitor"; m.lights[3].follow = true; m.lights[4].follow = m.lights[4].split = true; m.lights[4].area = L"top"; m.lights[2].effect = L"wave"; m.lights[2].kelvin = 0; m.lights[2].palette = {0x25B7EF, 0xAA89EF}; m.lights[4].icon = L"monitor"; m.lights[0].icon = L"ceiling";
   m.scenes = {{L"a", L"Evening"}, {L"b", L"Movie night"}, {L"c", L"Work"}}; m.scene = L"b"; m.dirty = true;
   save(L"bar-lights-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
   m.track = L"Sample song"; m.artist = L"Sample artist"; m.playing = true;
@@ -2550,11 +2550,9 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   m.page = Page::Effect; panel(L"flyout-effect");
   { auto effect = m.fx; auto add = [&](wchar_t const* type, wchar_t const* label, wchar_t const* hint = L"", double number = 0) { FxSetting s; s.type = type; s.label = label; s.number = number; (s.type == L"page" || s.type == L"headline" ? s.hint : s.text) = hint; m.fx.settings.push_back(s); };
     m.page = Page::Setup; m.fx = {L"main"}; panel(L"flyout-setup-waiting"); m.fx.title = L"Light settings";
-    add(L"page", L"Keyboard screen", L"The GIF on the Apex Pro"); add(L"page", L"Screen colors", L"What the lights take from the screen"); add(L"page", L"Color tone", L"Strength, black and brightness"); add(L"page", L"Light bars", L"Find, test and turn them round");
-    add(L"page", L"Camera calibration", L"Match the wall to the screen"); add(L"page", L"Other programs", L"Govee Desktop and SteelSeries"); add(L"page", L"Settings file", L"For everything else"); panel(L"flyout-setup");
+    add(L"page", L"Keyboard screen", L"The GIF on the Apex Pro"); add(L"page", L"Screen colors", L"How the lights follow the screen"); add(L"page", L"More", L"Rarely needed"); panel(L"flyout-setup");
     m.fx = {L"keyboard", L"Keyboard screen"}; add(L"boolean", L"Play a GIF", L"", 1); add(L"file", L"Choose a GIF"); add(L"boolean", L"Fill the screen, cut off the edges"); add(L"text", L"Now", L"playing"); panel(L"flyout-setup-keyboard");
-    m.fx = {L"color", L"Color tone"}; add(L"number", L"Brightness of the bars (%)", L"", 80); add(L"number", L"Gamma", L"", .85); m.fx.settings.back().max = 5; m.fx.settings.back().step = .05; add(L"combobox", L"Monitor", L"1: 5120 x 1440"); panel(L"flyout-setup-color");
-    m.fx = {L"calibrate", L"Camera calibration"}; m.fx.note = L"Accept the security warning there and allow the camera. Turn the phone sideways."; add(L"headline", L"https://192.168.100.100:8443/", L"Open this on your phone, in the same Wi-Fi"); add(L"button", L"Stop"); panel(L"flyout-setup-calibrate");
+    m.fx = {L"color", L"Fine tuning"}; add(L"number", L"How far into the picture (%)", L"", 33); add(L"number", L"Black below", L"", 8); m.fx.settings.back().max = 64; panel(L"flyout-setup-color");
     m.fx = {L"devices", L"Tablet and phone"}; m.fx.note = L"Windows treats this network as public and blocks your devices. At home, set it to private there:"; add(L"boolean", L"Allow access from your network", L"", 1); add(L"text", L"Address", L"192.168.100.100:17644"); add(L"button", L"Open the network in Windows settings"); add(L"headline", L"7K3M-Q2ZD-81VX", L"Type this on your device within five minutes"); add(L"button", L"Withdraw the code"); add(L"page", L"Paired devices", L"1 device"); add(L"page", L"Programs they may open", L"2 programs"); panel(L"flyout-setup-devices");
     m.fx = {L"displays", L"Displays"}; add(L"page", L"Profiles", L"Desk in use"); add(L"page", L"Save current layout", L"As a new profile"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Shortcuts", L"For 2 profiles"); add(L"page", L"Previous layout", L"Undo the last change"); panel(L"flyout-setup-displays");
     m.fx = {L"displays.profiles", L"Profiles"}; add(L"page", L"Desk", L"In use, Speakers, Ctrl+Alt+1"); add(L"page", L"TV", L"Television, Ctrl+Alt+2"); panel(L"flyout-setup-profiles");

@@ -31,7 +31,7 @@ class Finder {
   std::thread reader;
 
   static constexpr struct { wchar_t const *name, *words, *uri; } Pages[] = {
-    {L"Luma settings", L"options preferences lighting lights govee ambient calibration keyboard gif oled weather", LumaSettings},
+    {L"Luma settings", L"options preferences lighting lights govee ambient dreamview keyboard gif oled weather", LumaSettings},
     {L"Display", L"screen resolution scale hdr monitor", L"ms-settings:display"}, {L"Sound", L"audio volume microphone speaker", L"ms-settings:sound"},
     {L"Bluetooth and devices", L"bluetooth mouse keyboard printer", L"ms-settings:bluetooth"}, {L"Network and internet", L"wifi ethernet vpn", L"ms-settings:network-status"},
     {L"Personalization", L"theme colors background", L"ms-settings:personalization"}, {L"Wallpaper", L"background picture", L"ms-settings:personalization-background"},

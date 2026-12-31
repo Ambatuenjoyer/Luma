@@ -64,19 +64,11 @@ your device, settings). Without it nothing on your network can reach it.
 This program has no window of its own. Luma's lighting panel is its face: colours, effects and scenes there, everything
 else under **Settings** (`LightSettings.cs`). The tray icon of the standalone build only closes it.
 
-- **Color tone** tunes brightness, gamma and saturation live. Once brightness is maxed, gamma is the knob that actually
-  changes how bright it looks: higher means deeper blacks but dimmer mid-tones.
-- **Other programs**: Govee's own app streams the same protocol, so together they make the strip blink. By default this
-  program steps aside while GoveeDesktop.exe runs.
-- **Camera calibration** points your phone camera at the wall behind the strip and solves a colour matrix so the
-  reflected light matches the screen. Never leaves your LAN.
-- **Allow the lights in Windows Firewall** (Light bars): the strip's answers come back on UDP 4002, and a cancelled
-  first-run firewall prompt blocks them.
+- **Screen colors** and **More, Fine tuning**: how the lights follow the main monitor.
+- **More, Allow the lights in Windows Firewall**: the lamps' answers come back on UDP 4002, and a cancelled first-run
+  firewall prompt blocks them.
 
-Lock Windows, let the display turn off, or put the PC to sleep, and the strip goes off.
-Unlock, wake the display or the PC, and it comes back (after sleep it rediscovers the strip
-by itself). Turn off **Off while the monitors are off** to keep it lit while the display
-is off. Everything gets saved to a `config.ini` next to the exe, each key commented.
+Everything is saved to `%LOCALAPPDATA%\GoveeDreamView\config.ini`.
 
 ## Files
 
@@ -84,11 +76,11 @@ The code is in `src/`.
 
 | File | What's in it |
 |------|--------------|
-| `Program.cs` | Streaming loop, lock/sleep/display handling |
-| `GoveeClient.cs` | The Govee LAN protocol: discover, power, stream, razer packets |
+| `Program.cs` | Start, sleep handling, what the settings do |
+| `LightHub.cs`, `RoomStream.cs` | All lights and scenes; the moving light, DreamView included |
+| `GoveeClient.cs` | The Govee LAN protocol: power, colour, razer packets |
 | `DisplayState.cs` | Display on/off notifications from Windows |
-| `Net.cs` | MAC-to-IP via an ARP sweep, so DHCP doesn't lose the strip |
-| `ScreenCapture.cs` | GDI StretchBlt capture and per-zone averaging |
+| `ScreenCapture.cs` | Capture of the main monitor and averaging |
 | `LightSettings.cs` | The settings pages Luma draws |
 | `Config.cs` | The flat `key=value` config |
-| `Calibration.cs`, `CameraServer.cs` | The phone-camera colour calibration |
+

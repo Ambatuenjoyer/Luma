@@ -5,13 +5,14 @@ using System.Windows.Forms;
 
 namespace GoveeDreamView
 {
-    // DXGI Desktop Duplication capture; no GDI fallback.
+    // DXGI Desktop Duplication of the main monitor, whichever that is; no GDI fallback.
     internal sealed class ScreenCapture : IScreen
     {
         private readonly int _w, _h;
         private readonly byte[] _bits;
         private readonly DxgiCapture _dxgi;
         private readonly double _aspect;
+        private readonly Rectangle _bounds;
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private int _lastMode = -1;
         private PillarboxDetector _activeDetector = new PillarboxDetector();
@@ -22,12 +23,12 @@ namespace GoveeDreamView
         private string _key;
         private int _users;
         private long _last = -100;
-        public static ScreenCapture Open(int monitorIndex, double hdrWhiteNits)
+        public static ScreenCapture Open(double hdrWhiteNits)
         {
             lock (OpenGate)
             {
-                var key = MonitorBounds(monitorIndex) + "|" + hdrWhiteNits;
-                if (!Shared.TryGetValue(key, out var c)) Shared[key] = c = new ScreenCapture(monitorIndex, hdrWhiteNits: hdrWhiteNits) { _key = key };
+                var key = Screen.PrimaryScreen.Bounds + "|" + hdrWhiteNits;
+                if (!Shared.TryGetValue(key, out var c)) Shared[key] = c = new ScreenCapture(hdrWhiteNits) { _key = key };
                 c._users++;
                 return c;
             }
@@ -43,17 +44,19 @@ namespace GoveeDreamView
             if (mode == 32) return 0;
             return Math.Max(0, (1 - (mode / 9.0) / _aspect) / 2);
         }
-        private ScreenCapture(int monitorIndex, int gridW = 0, int gridH = 36, double hdrWhiteNits = 203)
+        private ScreenCapture(double hdrWhiteNits)
         {
-            var bounds = MonitorBounds(monitorIndex);
+            var bounds = _bounds = Screen.PrimaryScreen.Bounds;
             _aspect = (double)bounds.Width / bounds.Height;
-            _h = gridH;
-            _w = gridW > 0 ? gridW : Clamp((int)Math.Round(gridH * (double)bounds.Width / bounds.Height), 16, 256);
+            _h = 36;
+            _w = Clamp((int)Math.Round(_h * (double)bounds.Width / bounds.Height), 16, 256);
             _bits = new byte[_w * _h * 4];
             _dxgi = new DxgiCapture(bounds, hdrWhiteNits);
         }
         public void Capture()
         {
+            // Switched from the desk to the TV: whoever follows the screen opens it anew.
+            if (Screen.PrimaryScreen.Bounds != _bounds) throw new InvalidOperationException("The main monitor changed.");
             lock (_sync)
             {
                 if (_clock.ElapsedMilliseconds - _last < 8) return; // The other user just did.
@@ -118,13 +121,6 @@ namespace GoveeDreamView
         }
 
         private static int Clamp(int v, int lo, int hi) => v < lo ? lo : (v > hi ? hi : v);
-
-        private static Rectangle MonitorBounds(int index)
-        {
-            var screens = Screen.AllScreens;
-            if (index < 0 || index >= screens.Length) return Screen.PrimaryScreen.Bounds;
-            return screens[index].Bounds;
-        }
 
         public void Dispose()
         {

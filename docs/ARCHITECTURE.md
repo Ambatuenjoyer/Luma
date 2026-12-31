@@ -114,18 +114,18 @@ Luma never talks to lights directly. It asks the lighting engine inside Luma Age
     {"op":"scene.save","name"}  {"op":"scene.apply|update|delete|open","id"}  {"op":"scene.rename","id","name"}
     {"op":"scene.light","id":"scene","light":"...", any of LOOK, "in":false}
     LOOK: "on" "brightness" "color":"#RRGGBB" "kelvin" "ambient" "effect":"|breathe|cycle|wave|candle" "palette":["#RRGGBB"] "speed"
-    reply: {"devices":[{"id","name","model","icon","online","area","split","flip","tuned","look":{LOOK}}],
+    reply: {"devices":[{"id","name","model","icon","online","area","split","flip","look":{LOOK}}],
             "scenes":[{"id","name"}],"scene":"active id","dirty":false,"open":{"light id":{LOOK}}}  open: lights of the scene last opened
 
 Light Control uses Govee's local LAN API (UDP, no account, no cloud). Each light needs **LAN Control** turned on once in the Govee Home phone app, and not every model offers it. Govee's own animated scenes and music modes are not reachable that way, so the effects are made in `RoomStream.cs`.
 
-DreamView works for every light. The bars Light Control is set up for (`tuned`) keep their own calibrated stream in `Program.cs`. All others go through `RoomStream.cs`: with `split`, ten colours along the light by the undocumented DreamView packets; without it, one colour about eight times a second by the documented command. `split` is on by default only for models named in the original source; for others it has to be tried. Both streams share one screen capture. State is in `%LOCALAPPDATA%\GoveeDreamView\lights.json`. Tested against simulated lights only.
+DreamView works for every light and follows the main monitor. It goes through `RoomStream.cs`: with `split`, ten colours along the light by the undocumented DreamView packets; without it, one colour about eight times a second by the documented command. `split` is on by default only for models named in the original source; for others it has to be tried. Effects share its screen capture. State is in `%LOCALAPPDATA%\GoveeDreamView\lights.json`. Tested against simulated lights only.
 
 ### Settings
 
-`LightSettings.cs` describes the pages behind **Settings** in the lighting panel, and the shell draws whatever rows it gets, in the same form as the settings of an effect. A new setting therefore only needs a line there. They are kept in `%LOCALAPPDATA%\GoveeDreamView\config.ini`. The engine has no window of its own any more, except the plain colours it shows on the monitor during the camera calibration; what to do meanwhile stands on the phone.
+`LightSettings.cs` describes the pages behind **Settings** in the lighting panel, and the shell draws whatever rows it gets, in the same form as the settings of an effect. A new setting therefore only needs a line there. They are kept in `%LOCALAPPDATA%\GoveeDreamView\config.ini`. The engine has no window of its own any more. Settings for a keyboard or mouse only show when it is there. Support for light bars set up as a pair, the camera calibration and the options for Govee Desktop were removed on 2026-12-31.
 
-    {"op":"setup","id":"main|keyboard|picture|color|bars|calibrate|programs|file"}   every reply is that page: "title" "note" "settings":[...]
+    {"op":"setup","id":"main|keyboard|picture|color|more"}   every reply is that page: "title" "note" "settings":[...]
     {"op":"setup.set","id","values":{"key":value}}   {"op":"setup.do","id","key"[,"path"]}   presses a button; path is the file that was picked
 
 The firewall rule needs administrator rights, so the shell starts `luma-agent.exe --firewall` for it.

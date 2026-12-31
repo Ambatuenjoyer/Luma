@@ -21,7 +21,7 @@ enum class Act {
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
 struct Light { std::wstring id, name; bool on = false; unsigned color = 0xffffff; int brightness = 100;
-  int kelvin = 0; bool online = true, follow = false, tuned = false; std::wstring icon = L"bulb";
+  int kelvin = 0; bool online = true, follow = false; std::wstring icon = L"bulb";
   std::wstring effect, area = L"all"; std::vector<unsigned> palette; int speed = 40;
   bool split = false, flip = false, in = true;  // in: part of the scene that is being edited
   bool usb = false, own = false, screen = false; float match[4] = {1, 1, 1, .5f}; std::wstring busy, effect_name; }; // screen: has one that plays a GIF; match: red, green, blue, colour strength (half = unchanged); busy: the other program that drives it
@@ -1254,7 +1254,7 @@ class Painter {
   void luma_settings(Model const& m) {
     title(L"Luma settings");
     bool gif = std::any_of(m.lights.begin(), m.lights.end(), [](auto& l) { return l.screen; });
-    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors, calibration" : L"Screen colors, light bars, calibration", L"Profiles for desk and TV, sound output", L"Pair a device with Luma",
+    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma",
       m.weather.place.empty() ? L"Choose your town" : m.weather.place, m.version, L"Everything that is not Luma's"};
     static_assert(std::size(hints) == std::size(LumaRows));
     float y = 52;
@@ -1436,11 +1436,6 @@ class Painter {
     if (l.usb) {
       c.text(L"Follows the part of the screen it sits below.", {Pad, 196, FlyoutWidth - Pad, 216}, Align::Center, .7f, false, -1);
       row(L"Mounted the other way round", L"Swaps left and right", 236, l.flip, Act::LightFlip);
-      return;
-    }
-    if (l.tuned) {
-      c.text(L"These bars use the screen areas and color", {Pad, 206, FlyoutWidth - Pad, 226}, Align::Center, .7f, false, -1);
-      c.text(L"tone from Lighting, Settings.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);
       return;
     }
     label(L"Part of the screen", L"", 180);

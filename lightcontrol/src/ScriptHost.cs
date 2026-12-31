@@ -113,6 +113,7 @@ namespace GoveeDreamView
         private readonly object _gate = new object();
         private readonly string _own, _store, _profile; private readonly string[] _folders;
         private readonly Func<IScreen> _screen;
+        private string _said;
         private readonly Dictionary<string, Page> _pages = new Dictionary<string, Page>();
         private readonly Dictionary<string, long> _failed = new Dictionary<string, long>();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -390,7 +391,7 @@ namespace GoveeDreamView
                 if (c.All(v => v == 0)) return null; // protected or not captured
                 return "palette:" + string.Join(":", Enumerable.Range(0, 3).Select(i => string.Concat(c.Skip(i * 3).Take(3).Select(v => v.ToString("X2")))));
             }
-            catch (Exception ex) { Log.Write("Screen colours: " + ex.Message); _shot?.Dispose(); _shot = null; _palette = now + 5000; return null; }
+            catch (Exception ex) { if (_said != ex.Message) Log.Write("Screen colours: " + (_said = ex.Message)); _shot?.Dispose(); _shot = null; _palette = now + 5000; return null; }
         }
 
         // Called with the lock held.
