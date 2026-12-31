@@ -172,6 +172,19 @@ Assert-True (!(Row $page 'enabled').value -and !(Invoke-RestMethod "$base/remote
 $page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$true}}
 Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'and on again'
 Assert-True ((Ask-Pages @{op='setup.do';id='devices';key='nothing'}).error) 'unknown buttons are refused'
+# A picture of the menu these pages belong to, for the pictures of the run.
+Add-Type -AssemblyName System.Drawing,System.Windows.Forms
+$shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
+New-Item -ItemType Directory -Force $shots | Out-Null
+$area=[Windows.Forms.SystemInformation]::VirtualScreen
+if ($desktop=(Get-Process luma-shell -ErrorAction SilentlyContinue | Select-Object -First 1).Path) {
+    & $desktop --open settings
+    Start-Sleep 3
+    $picture=New-Object Drawing.Bitmap $area.Width,$area.Height
+    $paint=[Drawing.Graphics]::FromImage($picture)
+    $paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
+    $picture.Save("$shots\settings.png");$paint.Dispose();$picture.Dispose()
+}
 Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body '{"enabled":false}'
 Remove-Item "$homeDir\apps.json"
 # A program that draws, in a folder where games lie: found as a game, with its frame rate, and shown by the panel.
