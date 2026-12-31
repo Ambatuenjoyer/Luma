@@ -58,17 +58,35 @@ Assert-True ($reply.status -eq 'ok') 'release display persistence without changi
 $frame = Invoke-RestMethod "$base/state" -Headers $owner
 Assert-True ($null -ne $frame.state.outputs_at) 'display snapshot or explicit unavailable result'
 Assert-True ($frame.state.display.quality -in 'confirmed','unavailable') 'output observation quality'
-# The test runner may use a headless or synthetic display. Exercise the
-# native panel and real Core bridge without changing any system outputs.
-$signal=[Threading.EventWaitHandle]::OpenExisting('Local\Luma.Agent.v1.Displays')
-try { [void]$signal.Set() } finally { $signal.Dispose() }
-for($i=0;$i -lt 30;$i++){
-    $window=(Get-Process luma-agent).MainWindowTitle
-    if($window -eq 'Luma Displays'){break}
-    Start-Sleep -Milliseconds 250
+# The pages of Luma's settings, over the pipe the shell uses.
+function Ask-Pages($request) {
+    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','LightControl.v1',[IO.Pipes.PipeDirection]::InOut)
+    try {
+        $pipe.Connect(5000);$pipe.ReadMode='Message'
+        $bytes=[Text.Encoding]::UTF8.GetBytes(($request|ConvertTo-Json -Depth 4 -Compress));$pipe.Write($bytes,0,$bytes.Length)
+        $buffer=New-Object byte[] 65536;$n=$pipe.Read($buffer,0,$buffer.Length)
+        [Text.Encoding]::UTF8.GetString($buffer,0,$n)|ConvertFrom-Json
+    } finally { $pipe.Dispose() }
 }
-Assert-True ($window -eq 'Luma Displays') 'Agent opens native displays window'
-[void](Get-Process luma-agent).CloseMainWindow()
+function Row($page,$key) { $page.settings|Where-Object key -eq $key }
+function Wait-Displays($id,$done) {
+    for($i=0;$i -lt 40;$i++){ $page=Ask-Pages @{op='setup';id=$id};if(& $done $page){return $page};Start-Sleep -Milliseconds 500 }
+    throw "Core failed: $id stays at $($page|ConvertTo-Json -Depth 5 -Compress)"
+}
+# The test runner may use a headless or synthetic display. Only a profile is saved and deleted here, no output changes.
+$page=Ask-Pages @{op='setup';id='displays'}
+Assert-True ($page.title -eq 'Displays' -and (Row $page 'displays.monitors') -and (Row $page 'displays.sound')) 'the displays page'
+Assert-True ((Ask-Pages @{op='setup.do';id='displays';key='delete'}).error) 'unknown display actions are refused'
+if($frame.state.display.quality -eq 'confirmed'){
+    [void](Wait-Displays 'displays' {param($p) Row $p 'save'})
+    [void](Ask-Pages @{op='setup.do';id='displays';key='save';path='CI desk'})
+    $page=Wait-Displays 'displays' {param($p) Row $p 'displays.profile:CI desk'}
+    Assert-True ($page) 'the layout of now is saved as a profile, through Core'
+    [void](Wait-Displays 'displays.delete:CI desk' {param($p) Row $p 'delete'})
+    [void](Ask-Pages @{op='setup.do';id='displays.delete:CI desk';key='delete'})
+    [void](Wait-Displays 'displays' {param($p) (Row $p 'save') -and !(Row $p 'displays.profile:CI desk')})
+    Assert-True (@((Invoke-RestMethod "$base/state" -Headers $owner).state.display.profiles|Where-Object name -eq 'CI desk').Count -eq 0) 'and deleted again'
+}else{"      no display information on this machine: $($page.note)"}
 Expect-Code 401 {Invoke-RestMethod "$base/state"}
 Expect-Code 403 {Invoke-RestMethod "$base/state" -Headers @{Authorization="Bearer $token";Origin="http://example.test"}}
 Expect-Code 400 {Send-Json commands @{op='system.shutdown'}}
@@ -151,16 +169,6 @@ $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path 
 [IO.File]::WriteAllText("$homeDir\apps.json",'{"Notepad":"C:\\Windows\\System32\\notepad.exe"}')
 $remote=Invoke-RestMethod "$base/remote" -Headers $owner
 Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body (@{enabled=$true;adapter=$remote.adapters[0].id}|ConvertTo-Json)
-function Ask-Pages($request) {
-    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','LightControl.v1',[IO.Pipes.PipeDirection]::InOut)
-    try {
-        $pipe.Connect(5000);$pipe.ReadMode='Message'
-        $bytes=[Text.Encoding]::UTF8.GetBytes(($request|ConvertTo-Json -Depth 4 -Compress));$pipe.Write($bytes,0,$bytes.Length)
-        $buffer=New-Object byte[] 65536;$n=$pipe.Read($buffer,0,$buffer.Length)
-        [Text.Encoding]::UTF8.GetString($buffer,0,$n)|ConvertFrom-Json
-    } finally { $pipe.Dispose() }
-}
-function Row($page,$key) { $page.settings|Where-Object key -eq $key }
 $page=Ask-Pages @{op='setup';id='devices'}
 Assert-True ((Row $page 'enabled').value -and (Row $page 'pair')) 'a device can be paired once access is on'
 $profile_=Get-NetConnectionProfile|Where-Object InterfaceAlias -eq $remote.adapters[0].name

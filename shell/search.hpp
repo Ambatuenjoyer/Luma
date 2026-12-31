@@ -42,7 +42,7 @@ class Finder {
     {L"Accounts", L"user sign in", L"ms-settings:yourinfo"}, {L"Windows Update", L"updates", L"ms-settings:windowsupdate"},
     {L"Privacy", L"camera location permissions", L"ms-settings:privacy"}, {L"Accessibility", L"contrast magnifier narrator", L"ms-settings:easeofaccess"},
     {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"},
-    {L"Luma Displays", L"monarch monitor profiles tv gaming audio output", DisplayProfiles},
+    {L"Display profiles", L"luma displays monarch monitor profiles tv gaming audio output", DisplayProfiles},
     {L"Tablet and phone", L"luma devices pair pairing code remote network stream deck approved apps", PairedDevices},
     {L"Analytics server", L"luma docker unraid backup history connect", ServerSettings},
     {L"Activity", L"luma usage statistics screen time fps frame rate games performance cpu gpu memory analytics", ShowActivity},

@@ -1,0 +1,328 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Row = System.Collections.Generic.Dictionary<string, object>;
+
+namespace GoveeDreamView
+{
+    // "Displays" in Luma's settings: monitor profiles and sound output, as pages in the same form as those of LightSettings.
+    // One hidden session window receives the shortcuts of the profiles even while the shell is closed.
+    // Everything only passes typed, single-use requests to Core and shows what Core last saw.
+    internal sealed class DisplayPages : NativeWindow, IDisposable
+    {
+        private readonly SynchronizationContext ui;
+        private readonly Action failed; // tells of a failure nobody is looking at
+        private readonly Dictionary<int,string> keys = new Dictionary<int,string>();
+        private readonly object gate = new object();
+        private string ticket, keySignature;
+        private Row queued, display, sound, settings;
+        private DateTime expires, looked, woken, reported;
+        private bool disposed, core = true, wrong;
+        private string report = "", conflicts = "";
+        private readonly System.Windows.Forms.Timer expiry = new System.Windows.Forms.Timer { Interval=1000 };
+        private bool pending => ticket != null;
+
+        public DisplayPages(SynchronizationContext context, Action failed)
+        {
+            ui = context; this.failed = failed;
+            CreateHandle(new CreateParams { Caption="Luma display shortcuts", Parent = new IntPtr(-3) });
+            expiry.Tick += (_, __) => {
+                if (!pending || DateTime.UtcNow < expires) return;
+                lock (gate) { queued = null; ticket = null; }
+                expiry.Stop();
+                Report("No response from Core. Check the current layout before trying again.", true);
+            };
+        }
+
+        private static string TextOf(Row row, string key) =>
+            row != null && row.TryGetValue(key,out var v) ? Convert.ToString(v) ?? "" : "";
+        private static bool Flag(Row row, string key) =>
+            row != null && row.TryGetValue(key,out var v) && v is bool yes && yes;
+        private static Row Child(Row row,string key) =>
+            row != null && row.TryGetValue(key,out var v) ? v as Row : null;
+        private static IEnumerable<Row> Rows(Row row,string key) =>
+            row != null && row.TryGetValue(key,out var v) && v is IEnumerable all ?
+                all.OfType<Row>() : Enumerable.Empty<Row>();
+
+        public void Sync(Row data) => ui.Post(_ => {
+            if (disposed) return;
+            display = Child(data,"display"); sound = Child(data,"audio"); settings = Child(data,"settings");
+            try { UpdateKeys(); }
+            catch (Exception ex) { Log.Write("Display pages: " + ex.Message); }
+        },null);
+
+        public object Take()
+        {
+            lock (gate)
+            {
+                if (queued == null || DateTime.UtcNow > expires) return new { };
+                var request = new { ticket, command = queued };
+                queued = null;
+                return request;
+            }
+        }
+
+        public void Done(Row data) => ui.Post(_ => {
+            if (disposed || TextOf(data,"ticket") != ticket) return;
+            lock (gate) { ticket = null; queued = null; }
+            expiry.Stop();
+            var result=Child(data,"result");
+            var message=TextOf(result,"detail");
+            if (message.Length==0) message=TextOf(result,"error").Replace('_',' ');
+            if (TextOf(result,"status")=="ok") Report("Done.", false);
+            else Report(message.Length==0 ? "Could not complete the request." : message, true);
+        },null);
+
+        // What went wrong stays until the next request. If no page is open, for example after a shortcut, the shell tells it.
+        private void Report(string text, bool bad)
+        {
+            report=text; wrong=bad; reported=DateTime.UtcNow;
+            if (bad && DateTime.UtcNow-looked>TimeSpan.FromSeconds(5)) failed();
+        }
+
+        private static bool Wake()
+        {
+            try {
+                using var signal=EventWaitHandle.OpenExisting(@"Local\Luma.Core.v1.Displays");
+                return signal.Set();
+            } catch (WaitHandleCannotBeOpenedException) { return false; }
+              catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private void Run(string op,string id=null,bool confirm=false,string audioId=null)
+        {
+            if (pending) return; // The page says that one is running.
+            var command = new Row { ["op"]=op, ["confirm"]=confirm };
+            if (id!=null) command["id"]=id;
+            if (audioId!=null) command["audio_id"]=audioId;
+            lock (gate) {
+                ticket=Guid.NewGuid().ToString("N"); queued=command;
+                expires=DateTime.UtcNow.AddSeconds(110);
+            }
+            report="";
+            if (!(core=Wake())) {
+                lock (gate) {ticket=null;queued=null;}
+                Report("Luma Core is not running.", true); return;
+            }
+            expiry.Start();
+        }
+
+        [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint mods,uint key);
+        [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
+
+        private void ClearKeys()
+        {
+            foreach (var id in keys.Keys) UnregisterHotKey(Handle,id);
+            keys.Clear();
+        }
+
+        private static bool Parse(string binding,out uint mods,out uint key)
+        {
+            mods=0x4000; key=0; // MOD_NOREPEAT
+            foreach (var part in binding.Split('+')) {
+                var value=part.Trim().ToUpperInvariant();
+                switch (value) {
+                    case "ALT": mods|=1;break;
+                    case "CTRL":case "CONTROL":case "COMMANDORCONTROL":mods|=2;break;
+                    case "SHIFT":mods|=4;break;
+                    case "WIN":case "SUPER":case "META":mods|=8;break;
+                    default:
+                        if (key!=0) return false;
+                        if (value.StartsWith("DIGIT")) value=value.Substring(5);
+                        if (value.StartsWith("KEY") && value.Length==4) value=value.Substring(3);
+                        if (value.Length==1 && char.IsLetterOrDigit(value[0]) && value[0]<128) key=value[0];
+                        else if (Enum.TryParse<Keys>(value,true,out var vk) && (int)vk>0 && (int)vk<255) key=(uint)vk;
+                        else return false;
+                        break;
+                }
+            }
+            return key!=0 && mods!=0x4000;
+        }
+
+        private void UpdateKeys()
+        {
+            var definitions=Rows(display,"profiles").Where(p=>TextOf(p,"shortcut")!="").ToArray();
+            var enabled=Flag(settings,"profile_hotkeys") && !Flag(display,"standalone") && TextOf(display,"quality")=="confirmed";
+            string signature=enabled ? string.Join("\n",definitions.Select(p=>TextOf(p,"name")+"\t"+TextOf(p,"shortcut"))) : "";
+            if (signature==keySignature && conflicts=="") return;
+            ClearKeys(); conflicts=""; keySignature=signature;
+            if (!enabled) return;
+            int id=100;
+            foreach (var p in definitions) {
+                string binding=TextOf(p,"shortcut");
+                if (Parse(binding,out var mods,out var key) && RegisterHotKey(Handle,id,mods,key))
+                    keys[id++]=TextOf(p,"name");
+                else conflicts+=" "+binding;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg==0x0312 && keys.TryGetValue(m.WParam.ToInt32(),out var name)) {
+                Run("display.apply",name); return;
+            }
+            base.WndProc(ref m);
+        }
+
+        private static string MonitorLine(Row m)
+        {
+            if (!Flag(m,"active")) return "Off";
+            var size=Child(m,"resolution");
+            double.TryParse(TextOf(m,"refresh_mhz"),out double rate);
+            var hdr=TextOf(m,"hdr");
+            return TextOf(size,"width")+" × "+TextOf(size,"height")+", "+
+                (rate/1000).ToString("0.##")+" Hz"+(TextOf(m,"rotation").ToLowerInvariant()=="landscape" ? "" : ", "+TextOf(m,"rotation").Replace('_',' ').ToLowerInvariant())+
+                (hdr=="" ? "" : Flag(m,"hdr") ? ", HDR" : ", SDR")+(Flag(m,"primary") ? ", main" : "");
+        }
+
+        // {"op":"setup","id":"displays"} and setup.do as in LightSettings. Called by the pipe; all state belongs to the UI thread.
+        public Row Ask(Row q)
+        {
+            Row reply = null; Exception error = null;
+            ui.Send(_ => { try { reply = Answer(q); } catch (Exception ex) { error = ex; } }, null);
+            if (error is ArgumentException) throw new ArgumentException(error.Message);
+            if (error != null) { Log.Write("Displays: " + error.Message); throw new InvalidOperationException("Displays are not available."); }
+            return reply;
+        }
+
+        private Row Answer(Row q)
+        {
+            string op=TextOf(q,"op"), id=TextOf(q,"id");
+            looked=DateTime.UtcNow;
+            // A look at the page asks Core for a fresh reading, now and then.
+            if (op=="setup" && !pending && looked-woken>TimeSpan.FromSeconds(10)) { woken=looked; core=Wake(); }
+            var rows=Page(id,out var title);
+            if (op=="setup.do") {
+                string key=TextOf(q,"key"), text=TextOf(q,"path").Trim();
+                if (!rows.Any(r=>TextOf(r,"key")==key && (TextOf(r,"type")=="button" || TextOf(r,"type")=="entry"))) throw new ArgumentException("Unknown action.");
+                Do(id,key,text);
+                rows=Page(id,out title);
+            } else if (op!="setup") throw new ArgumentException("Unknown op.");
+            return new Row { ["id"]=id, ["title"]=title, ["note"]=Note(id), ["picked"]=false, ["missing"]=new string[0], ["settings"]=rows };
+        }
+
+        private static readonly string ProfilePage="displays.profile:", BindPage="displays.bind:", DeletePage="displays.delete:";
+        private void Do(string id,string key,string text)
+        {
+            string output=key.StartsWith("output:") ? key.Substring(7) : null;
+            if (key=="save") {
+                if (text.Length==0 || text.Length>128) throw new ArgumentException("A name is needed.");
+                Run("display.save",text);
+            }
+            else if (key=="release") Run("display.release");
+            else if (key=="restore") Run("display.restore",null,true);
+            else if (key=="apply") Run("display.apply",id.Substring(ProfilePage.Length));
+            else if (key=="delete") Run("display.delete",id.Substring(DeletePage.Length),true);
+            else if (key=="unbind") Run("display.clear_audio",id.Substring(BindPage.Length));
+            else if (output!=null && id=="displays.sound") Run("audio.select",output);
+            else if (output!=null) Run("display.bind_audio",id.Substring(BindPage.Length),false,output);
+        }
+
+        private bool External => Flag(display,"standalone");
+        private bool Known => core && TextOf(display,"quality")=="confirmed";
+        private bool Live => Known && !External && !pending; // Luma may change things now
+        private string Active()
+        {
+            var active=TextOf(display,"active");
+            if (active=="" && display!=null && display.TryGetValue("matches",out var matches) && matches is IEnumerable names)
+                active=string.Join(" or ",names.OfType<string>());
+            return active;
+        }
+
+        private string Note(string id)
+        {
+            if (pending) return "Waiting for Windows. This can take a while.";
+            if (report!="" && (wrong || DateTime.UtcNow-reported<TimeSpan.FromSeconds(20))) return report;
+            if (!core) return "Luma Core is not running.";
+            if (display==null) return "Waiting for Luma Core.";
+            if (!Known) return "Windows does not tell about the displays right now. "+TextOf(display,"error");
+            if (External) return "Monarch is running. Profiles are applied through it; close it to change them here.";
+            if (id=="displays.restore") return "This brings back the monitor layout from before the last change, with its sound output.";
+            if (id.StartsWith(DeletePage)) return "This deletes the profile from Luma. The original Monarch file stays as it is.";
+            if (id!="displays") return "";
+            return conflicts!="" ? "Shortcuts used by another program:"+conflicts :
+                Flag(display,"recovery_pending") ? "The last change was not finished. Restore the previous layout to try again." :
+                TextOf(display,"last_error")!="" ? TextOf(display,"last_error") :
+                Rows(display,"profiles").Any() ? "" : "Save how your monitors are set up now to make the first profile.";
+        }
+
+        private static Row Item(string type,string key,string label,object value=null,string hint="") => new Row {
+            ["type"]=type, ["key"]=key, ["label"]=label, ["value"]=value, ["hint"]=hint, ["values"]=new string[0], ["min"]=0, ["max"]=0, ["step"]=0 };
+
+        private IEnumerable<Row> Outputs(string marked,string word) => Rows(sound,"devices").Where(d=>Flag(d,"available")).Select(d=>
+            Item("button","output:"+TextOf(d,"id"),TextOf(d,"name")+(TextOf(d,"id")==marked ? " ("+word+")" : "")));
+
+        private List<Row> Page(string id,out string title)
+        {
+            var rows=new List<Row>();
+            string now=Active(), requested=TextOf(display,"requested"), current=TextOf(Child(sound,"defaults"),"multimedia");
+            if (id=="displays") {
+                title="Displays";
+                rows.Add(Item("text","","Now",!Known ? "Unknown" : now=="" ? "No profile" : now));
+                foreach (var p in Rows(display,"profiles")) {
+                    var parts=new[] { TextOf(p,"name")==TextOf(display,"active") ? "In use" : "", TextOf(Child(p,"audio"),"name"), TextOf(p,"shortcut") }.Where(x=>x!="").ToArray();
+                    rows.Add(Item("page",ProfilePage+TextOf(p,"name"),TextOf(p,"name"),null,parts.Length==0 ? "Use, change or delete" : string.Join(", ",parts)));
+                }
+                if (Live) rows.Add(Item("entry","save","Save current layout as"));
+                var monitors=Rows(display,"monitors").ToArray();
+                int on=monitors.Count(m=>Flag(m,"active"));
+                rows.Add(Item("page","displays.monitors","Monitors",null,on+" of "+monitors.Length+" on"));
+                rows.Add(Item("page","displays.sound","Sound output",null,Rows(sound,"devices").Where(d=>TextOf(d,"id")==current).Select(d=>TextOf(d,"name")).FirstOrDefault() ?? "None"));
+                if (Live) rows.Add(Item("page","displays.restore","Restore the previous layout",null,"Undo the last change"));
+                if (requested!="" && !pending) {
+                    rows.Add(Item("text","","Applied again by itself",requested));
+                    rows.Add(Item("button","release","Stop applying it again"));
+                }
+                return rows;
+            }
+            if (id=="displays.monitors") {
+                title="Monitors";
+                rows.AddRange(Rows(display,"monitors").Select(m=>Item("headline","",MonitorLine(m),null,TextOf(m,"name"))));
+                if (rows.Count==0) rows.Add(Item("text","","None found"));
+                return rows;
+            }
+            if (id=="displays.sound") {
+                title="Sound output";
+                if (core && !External && !pending) rows.AddRange(Outputs(current,"now"));
+                if (rows.Count==0) rows.Add(Item("text","","Nothing to choose now"));
+                return rows;
+            }
+            if (id=="displays.restore") {
+                title="Previous layout";
+                rows.Add(Live ? Item("button","restore","Restore it") : Item("text","","Not possible now"));
+                return rows;
+            }
+            string prefix=new[] { ProfilePage, BindPage, DeletePage }.FirstOrDefault(id.StartsWith) ?? throw new ArgumentException("Unknown page.");
+            title=id.Substring(prefix.Length);
+            var name=title;
+            var profile=Rows(display,"profiles").FirstOrDefault(p=>TextOf(p,"name")==name);
+            if (profile==null) { rows.Add(Item("text","",display==null ? "Not known yet" : "This profile is not there")); return rows; }
+            var audio=Child(profile,"audio");
+            if (prefix==ProfilePage) {
+                rows.Add(Item("text","","In use",name==TextOf(display,"active") ? "Yes" : "No"));
+                if ((Known || External) && !pending) rows.Add(Item("button","apply","Use this profile"));
+                if (TextOf(profile,"shortcut")!="") rows.Add(Item("text","","Shortcut",TextOf(profile,"shortcut")));
+                rows.Add(Item("page",BindPage+name,"Its sound output",null,audio==null ? "Stays as it is" : TextOf(audio,"name")));
+                if (Live) rows.Add(Item("page",DeletePage+name,"Delete this profile",null,"Asks once more"));
+            }
+            else if (!Live) rows.Add(Item("text","","Not possible now"));
+            else if (prefix==DeletePage) rows.Add(Item("button","delete","Delete "+name));
+            else {
+                rows.AddRange(Outputs(TextOf(audio,"id"),"chosen"));
+                if (audio!=null) rows.Add(Item("button","unbind","Leave the sound as it is"));
+                if (rows.Count==0) rows.Add(Item("text","","No output found"));
+            }
+            return rows;
+        }
+
+        public void Dispose()
+        {
+            disposed=true;
+            expiry.Dispose(); ClearKeys(); DestroyHandle();
+        }
+    }
+}

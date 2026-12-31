@@ -989,7 +989,7 @@ class Shell {
   }
   std::wstring fx_ask(wchar_t const* op) { return model.fx.light.empty() ? Lights::make(op, model.fx.id) : Lights::make(op, model.fx.id, L"light", Lights::text(model.fx.light)); }
   std::vector<std::wstring> setup_path; // The settings pages that were opened on the way to this one, which is the last.
-  // The settings pages of the Agent: "main" leads to those of the lights, "devices" to those of paired devices.
+  // The settings pages of the Agent: "main" leads to those of the lights, "displays" and "devices" to theirs.
   void open_setup(std::wstring const& id, bool forward = true) {
     if (!flyout) return;
     if (model.page != Page::Setup) { model.setup_from = model.page == Page::Device || model.page == Page::Settings ? model.page : Page::Lights; setup_path.clear(); }
@@ -998,15 +998,10 @@ class Shell {
     go(Page::Setup, forward);
     ask(Lights::make(L"setup", id));
   }
-  void show_displays() { // The monitor profiles are a window of Luma Agent.
-    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\Luma.Agent.v1.Displays");
-    if (signal) { SetEvent(signal); CloseHandle(signal); }
-    else notice(L"Displays unavailable", L"Start Luma Agent and try again");
-  }
   void luma_setting(int row) { // The rows of Painter::LumaRows.
     switch (row) {
       case 0: open_setup(L"main"); break;
-      case 1: AllowSetForegroundWindow(ASFW_ANY); close_flyout(); show_displays(); break;
+      case 1: open_setup(L"displays"); break;
       case 2: open_setup(L"devices"); break;
       case 3: open_setup(L"server"); break;
       case 4: go(Page::Weather, true); if (model.weather.place.empty()) { type(); redraw(); } break;
@@ -1180,6 +1175,9 @@ class Shell {
       if (agenda) agenda->save(model);
       if (flyout) size_flyout();
       redraw();
+    } else if (model.page == Page::Setup) {
+      auto row = std::find_if(model.fx.settings.begin(), model.fx.settings.end(), [](auto& r) { return r.type == L"entry"; });
+      if (enter && row != model.fx.settings.end()) ask(Lights::press(model.fx.id, row->key, s)); // Half-typed names are dropped.
     } else if (model.page == Page::Device && Painter::has_device(model)) {
       auto& l = model.lights[model.device];
       if (l.name != s) { l.name = s; light(model.device, L"name", Lights::text(s)); }
@@ -1546,7 +1544,7 @@ class Shell {
       case WM_CHAR:
         if (!s.model.typing) return 0;
         if (wp == VK_BACK) { if (!s.model.field.empty()) s.model.field.pop_back(); }
-        else if (wp >= 32 && s.model.field.size() < (s.model.page == Page::Calendar ? 80u : 32u)) s.model.field += wchar_t(wp);
+        else if (wp >= 32 && s.model.field.size() < (s.model.page == Page::Calendar ? 80u : s.model.page == Page::Setup ? 64u : 32u)) s.model.field += wchar_t(wp);
         s.redraw();
         return 0;
       case WM_KEYDOWN: {
@@ -1709,9 +1707,9 @@ class Shell {
         d.removed = std::move(r->removed);
         if (d.page == Page::Removed && d.removed.empty()) d.page = Page::Lights;
         if (d.page == Page::Setup && !r->online) {
-          bool devices = d.fx.id.starts_with(L"devices");
-          d.page = devices ? Page::Settings : Page::Lights; // The page of the lights says what is missing.
-          if (devices) s.notice(L"Devices unavailable", L"Start Luma Agent and try again");
+          bool other = d.fx.id.starts_with(L"devices") || d.fx.id.starts_with(L"displays");
+          d.page = other ? Page::Settings : Page::Lights; // The page of the lights says what is missing.
+          if (other) s.notice(L"Settings unavailable", L"Start Luma Agent and try again");
         }
         d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty; d.gaming = r->gaming; d.game = r->game;
         d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
@@ -1840,6 +1838,7 @@ class Shell {
         if (wp == 23) { Shell::restart_explorer(); return 0; }
         if (wp == 24) { s.notice(L"Windows Firewall", L"The lights may answer now"); return 0; }
         if (wp == 25) { s.notice(L"Windows Firewall", L"Nothing was changed"); return 0; }
+        if (wp == 26) { s.notice(L"Displays: that did not work", L"See Displays in Luma's settings"); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
           if (wp == 10) { // The light settings. Asked for again they stay open.
@@ -2054,10 +2053,9 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
-  if (f.target == DisplayProfiles) { shell.show_displays(); return; }
-  if (f.target == LumaSettings || f.target == PairedDevices || f.target == ServerSettings) {
+  if (f.target == LumaSettings || f.target == PairedDevices || f.target == DisplayProfiles || f.target == ServerSettings) {
     shell.act({{}, Act::LumaSettings});
-    if (f.target != LumaSettings && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(f.target == PairedDevices ? L"devices" : L"server");
+    if (f.target != LumaSettings && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(f.target == PairedDevices ? L"devices" : f.target == ServerSettings ? L"server" : L"displays");
     return;
   }
   if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
@@ -2570,6 +2568,8 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     m.fx = {L"devices", L"Tablet and phone"}; m.fx.note = L"Windows treats this network as public and blocks your devices. At home, set it to private there:"; add(L"boolean", L"Allow access from your network", L"", 1); add(L"text", L"Address", L"192.168.100.100:17644"); add(L"button", L"Open the network in Windows settings"); add(L"headline", L"7K3M-Q2ZD-81VX", L"Type this on your device within five minutes"); add(L"button", L"Withdraw the code"); add(L"page", L"Paired devices", L"1 device"); add(L"page", L"Programs they may open", L"2 programs"); panel(L"flyout-setup-devices");
     m.fx = {L"server", L"Analytics server"}; m.fx.note = L"Copy the line that begins with luma-server from the log of the server, then:"; add(L"button", L"Connect with the copied line"); panel(L"flyout-setup-server-new");
     m.fx = {L"server", L"Analytics server"}; add(L"text", L"Address", L"192.168.100.100:17645"); add(L"text", L"Server", L"connected"); add(L"text", L"Last sent", L"18:42"); add(L"text", L"Still to send", L"nothing"); add(L"button", L"Send now"); add(L"button", L"Disconnect"); panel(L"flyout-setup-server");
+    m.fx = {L"displays", L"Displays"}; add(L"text", L"Now", L"Desk"); add(L"page", L"Desk", L"In use, Speakers, Ctrl+Alt+1"); add(L"page", L"TV", L"Television, Ctrl+Alt+2"); add(L"entry", L"Save current layout as"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Restore the previous layout", L"Undo the last change"); panel(L"flyout-setup-displays");
+    m.fx = {L"displays.monitors", L"Monitors"}; add(L"headline", L"5120 \u00D7 1440, 240 Hz, HDR, main", L"Sample ultrawide"); add(L"headline", L"1440 \u00D7 2560, 144 Hz, portrait, SDR", L"Sample portrait"); add(L"headline", L"Off", L"Sample television"); panel(L"flyout-setup-monitors");
     m.fx = effect; m.page = Page::Device; m.device = 2; m.lights[2].screen = m.lights[2].usb = true; panel(L"flyout-device-keyboard"); m.lights[2].screen = m.lights[2].usb = false; m.page = Page::Effect;
   }
   m.fx.light = m.lights[3].id = L"four"; m.fx.own = true; panel(L"flyout-effect-one"); m.fx.light.clear();
