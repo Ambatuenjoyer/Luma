@@ -352,10 +352,14 @@ def managed(pc):
     tap('Set it up')
     tap("Open Android's page")
     tap('Allow')
-    end = time.time() + 90
+    find('Developer options')
+    time.sleep(3)
+    shot('android-page')
+    end = time.time() + 120
     while not any('Wireless debugging' in n[0] for n in screen()):
         if time.time() > end: find('Wireless debugging', 1)
-        adb('shell', 'input swipe 1200 1200 1200 500 400')
+        # Slowly, or the list flies past it.
+        adb('shell', 'input swipe 1200 1300 1200 600 1500')
     # The switch asks about the network first. Setting it asks the same question.
     adb('shell', 'settings put global adb_wifi_enabled 1')
     tap('Always allow on this network')
