@@ -14,7 +14,7 @@
 #include <sstream>
 #include <thread>
 namespace luma {
-constexpr UINT WM_NOTES = WM_APP + 6, WM_DOWNLOADS = WM_APP + 7, WM_GAMES = WM_APP + 9, WM_NEXUS = WM_APP + 12;
+constexpr UINT WM_NOTES = WM_APP + 6, WM_DOWNLOADS = WM_APP + 7, WM_GAMES = WM_APP + 9, WM_NEXUS = WM_APP + 13;
 
 inline std::wstring known(REFKNOWNFOLDERID id) {
   PWSTR p = nullptr;
