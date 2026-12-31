@@ -270,13 +270,14 @@ pub async fn watch(core: Core) -> Result<()> {
         let mut recorder = activity::Recorder::new();
         while alive() {
             let sample = sampler.read();
+            let measured = sample.clone();
             thread.change("hardware.updated", Value::Null, |s| {
                 s["modules"]["hardware"] = json!("ready");
                 s["hardware"] = sample;
             });
             publish_volume(&thread, volume());
             let card = sampler.card.as_ref().filter(|_| sampler.counters.is_some()).map(|c| luid_name(c.luid));
-            recorder.sample(&thread, card.as_deref().map(|c| (c, &sampler.engines, &sampler.owned)));
+            recorder.sample(&thread, &measured, card.as_deref().map(|c| (c, &sampler.engines, &sampler.owned)));
             let game = thread.snapshot()["state"]["game"].is_string();
             thread.pause(&thread.wake.0, 3, if game { 10 } else { 30 });
         }
