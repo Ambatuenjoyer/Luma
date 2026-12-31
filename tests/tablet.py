@@ -202,7 +202,11 @@ def screen():
             for n in XML.fromstring(raw).iter('node'):
                 a, b, c, d = map(int, re.findall(r'\d+', n.get('bounds')))
                 found.append(({n.get('text'), n.get('content-desc')} - {''}, ((a + c) // 2, (b + d) // 2), n.get('enabled') == 'true'))
-            return found
+            # Android's own hint about full screen, which the setting below does not always keep away.
+            hint = next((n for n in found if 'Got it' in n[0]), None)
+            if not hint:
+                return found
+            adb('shell', 'input tap %d %d' % hint[1])
         time.sleep(1)
     raise SystemExit('FAILED the screen cannot be read')
 
