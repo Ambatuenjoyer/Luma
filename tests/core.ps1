@@ -211,10 +211,11 @@ $at=(Get-Date).AddMinutes(2)
 [void](Ask-Pages @{op='setup.set';id='rules.one:game';values=@{hour=$at.Hour}})
 $page=Ask-Pages @{op='setup.set';id='rules.one:game';values=@{minute=$at.Minute}}
 Assert-True ($page.title -eq "At $($at.ToString('HH:mm'))") "a rule gets its time: $($page.title)"
-for($i=0;$i -lt 160;$i++){ $ran=@(Invoke-RestMethod "$base/routines/history" -Headers $owner)|Where-Object id -eq 'game';if($ran){break};Start-Sleep 1 }
+for($i=0;$i -lt 160;$i++){ $ran=(Invoke-RestMethod "$base/routines/history" -Headers $owner)|Where-Object id -eq 'game';if($ran){break};Start-Sleep 1 }
 Assert-True ($ran.status -eq 'completed') 'and runs at that time'
+Assert-True ([bool]((Invoke-RestMethod "$base/routines" -Headers $owner)|Where-Object id -eq 'game')) 'the rule is in the list'
 [void](Ask-Pages @{op='setup.do';id='rules.one:game';key='delete'})
-Assert-True (!(@(Invoke-RestMethod "$base/routines" -Headers $owner)|Where-Object id -eq 'game')) 'a rule can be deleted'
+Assert-True (!((Invoke-RestMethod "$base/routines" -Headers $owner)|Where-Object id -eq 'game')) 'a rule can be deleted'
 # A picture of the menu these pages belong to, for the pictures of the run.
 Add-Type -AssemblyName System.Drawing,System.Windows.Forms
 $shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
