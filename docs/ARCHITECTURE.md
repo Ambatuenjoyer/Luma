@@ -153,7 +153,7 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 `UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. All three real devices accept every command; which LEDs light up has only been judged by eye.
 
-`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. **Lighting, Settings, Keyboard screen** and the page of the keyboard's light have the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen. Only nightly offers the GIF: `OledScreen.Offered` reads the channel in `version.json`.
+`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. A GIF of another shape is stretched to the screen; the settings can show all of it with black beside it, or cut off its edges. **Lighting, Settings, Keyboard screen** and the page of the keyboard's light have the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen. Only nightly offers the GIF: `OledScreen.Offered` reads the channel in `version.json`.
 
 Home Assistant would belong behind the same protocol.
 
