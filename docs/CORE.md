@@ -54,6 +54,8 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity | read | Latest 100 foreground or game session rows and latest 100 rows of load |
 | GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
 | GET /activity/unusual | read | Only what is unusual |
+| GET /activity/timeline | read | Sessions, updates, crashes and unusual things, newest first. See Timeline |
+| GET /activity/recap | read | One week in short |
 | GET /activity/history | read | Months and years, from Luma Server. See below |
 | GET, PUT or DELETE /server | owner | Connection to Luma Server: state, connect with `{"address":"192.168.1.5","code":"…"}`, or disconnect |
 | POST /server/send | owner | Send now instead of within five minutes |
@@ -210,6 +212,17 @@ An entry says that something differs, not why. A new graphics setting lowers the
 A program counts as a game once it is in front, if it was started from the library folder of a shop (Steam, GOG, Epic, Xbox, EA, Ubisoft, Riot, Rockstar, Amazon, itch), is Minecraft or RuneLite, or is on the list of games that Windows keeps for its Game Bar. Launchers and known tools from those folders do not count. It stays the game until it closes or another game comes to the front. The list of Windows is in `HKCU\System\GameConfigStore`, which Microsoft does not document.
 
 The graphics card is judged as a whole too: five minutes at 80% load or more and at least 4 °C hotter than in 98% of such minutes of the last two weeks. A built-in drive counts as full below 5% or 10 GB, but not while 50 GB are free, and is announced once a week at most. `state.hardware.drives` has the free and the total bytes of each.
+
+### Timeline and week
+
+`GET /activity/timeline` lists what happened: `at`, `until`, `kind`, `title`, `text`. `kind=games|updates|crashes|unusual` narrows it, `search` looks in the titles, `limit` is 1 to 200, and `before` takes the `at` of the last entry for the next page.
+
+- Core compares the versions of the graphics driver, Windows and the installed Steam games with those it saw last. What it finds on its first run is the starting point, not an update. Games from other shops are not covered.
+- Crashes and programs that stopped answering come from Windows' Application log, and the PC going off without shutting down from its System log. A blue screen looks the same as a power cut there.
+
+`GET /activity/recap?week=1` is one week from Monday, 0 the current one, up to 10: time and games per day and of the week before, the most used games and apps, crashes, updates, and in `changed` games whose frame rate differs since an update of the driver, Windows or the game itself. That says when it changed, not that the update is the cause.
+
+Both work without Luma Server. These entries are kept for two years.
 
 Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted. It leaves the PC only for a Luma Server that you connect.
 

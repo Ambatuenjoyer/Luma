@@ -178,6 +178,12 @@ class Hub(val context: Application, val store: Store) {
         if (seen.status != Status.Online) past?.reports?.get("$days") ?: throw LinkError("unreachable") else
         (link ?: throw LinkError("unreachable")).core.get("activity/report?days=$days" + (game?.let { "&game=" + android.net.Uri.encode(it) } ?: ""))
 
+    /** A week and what happened, or null from a PC whose Core is too old for it. Away, the server has the last two weeks and the latest entries. */
+    suspend fun recap(week: Int): JsonElement? = if (seen.status != Status.Online) past?.reports?.get("week$week") else fromCore("activity/recap?week=$week")
+    suspend fun timeline(kind: String?, search: String): List<JsonElement>? = if (seen.status != Status.Online) past?.reports?.get("timeline")?.items?.filter { it["title"].text.orEmpty().contains(search, true) }
+        else fromCore("activity/timeline?limit=150" + (kind?.let { "&kind=$it" } ?: "") + if (search.isEmpty()) "" else "&search=" + android.net.Uri.encode(search))?.items
+    private suspend fun fromCore(path: String): JsonElement? = try { (link ?: throw LinkError("unreachable")).core.get(path) } catch (e: LinkError) { if (e.status == 404) null else throw e }
+
     fun retry() { link?.retry() }
     fun touched() { link?.touched() }
 

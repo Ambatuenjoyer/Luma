@@ -383,6 +383,12 @@ async fn portrait(core: &Core, age: Duration) -> Result<Value> {
             for days in [1, 7, 30] {
                 reports[days.to_string()] = activity::overview(core, days, None).await?;
             }
+            let at = now();
+            let (weeks, events) = core.store.run(move |db| Ok(([journal::recap(db, 0, at)?, journal::recap(db, 1, at)?], journal::timeline(db, at + 1, None, "", 100)?))).await?;
+            for (i, week) in weeks.into_iter().enumerate() {
+                reports[format!("week{i}")] = week;
+            }
+            reports["timeline"] = json!(events);
             *core.server.reports.lock().unwrap() = Some((Instant::now(), reports.clone()));
             reports
         }

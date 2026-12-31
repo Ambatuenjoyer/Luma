@@ -18,7 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
 import luma.link.*
 
-private enum class View(val title: String) { Now("Now"), Apps("Apps"), Games("Games"), History("History") }
+private enum class View(val title: String) { Now("Now"), Apps("Apps"), Games("Games"), History("History"), Timeline("Timeline") }
 
 /** The desktop's Activity panel, read from the same report. */
 @Composable
@@ -31,7 +31,7 @@ fun ActivityScreen(hub: Hub, sample: JsonElement? = null, start: Int = 0) = Colu
     var span by remember { mutableIntStateOf(30) }
     val online = hub.seen.status == Status.Online
     val past = hub.past
-    if (sample == null) LaunchedEffect(days, game, online, view == View.Now, past) {
+    if (sample == null && view != View.Timeline && view != View.History) LaunchedEffect(days, game, online, view == View.Now, past) {
         // Away, the server has the PC's last answers. They do not change, so one look is enough.
         if (!online && past != null) { report = past.reports["$days"]; problem = null }
         while (online) {
@@ -48,10 +48,11 @@ fun ActivityScreen(hub: Hub, sample: JsonElement? = null, start: Int = 0) = Colu
         Words("Activity", 22.sp, modifier = Modifier.padding(horizontal = 6.dp))
         Choice(View.entries.filter { it != View.History || hub.hasServer || sample != null }.map { it to it.title }, view, Modifier.weight(1f)) { view = it }
         if (view == View.History) Choice(listOf(30 to "30 days", 90 to "90 days", 365 to "Year"), span) { span = it }
-        else if (view != View.Now) Choice(listOf(1 to if (online || past == null) "Today" else "1 day", 7 to "7 days", 30 to "30 days"), days) { days = it }
+        else if (view == View.Apps || view == View.Games) Choice(listOf(1 to if (online || past == null) "Today" else "1 day", 7 to "7 days", 30 to "30 days"), days) { days = it }
     }
     if (view == View.History) return@Column History(hub, span, sample)
     if (!online && past != null) Words("The PC is away. This is from ${moment(past.at).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM, HH:mm", java.util.Locale.ENGLISH))}.", 14.sp, Soft, Modifier.padding(horizontal = 6.dp))
+    if (view == View.Timeline) return@Column Timeline(hub, sample)
     val r = report
     when {
         problem != null -> Words(problem!!, 16.sp, Soft, Modifier.padding(6.dp), lines = 3)
@@ -145,6 +146,81 @@ private fun ColumnScope.Columns(daily: List<JsonElement>) {
                 }
             }
         }
+}
+
+private val Kinds = listOf(null to "All", "games" to "Games", "updates" to "Updates", "crashes" to "Crashes", "unusual" to "Unusual")
+
+/** One week in short, and beside it everything that happened on the PC. */
+@Composable
+private fun Timeline(hub: Hub, sample: JsonElement?) {
+    val online = hub.seen.status == Status.Online
+    var week by remember { mutableIntStateOf(1) }
+    var kind by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+    var recap by remember { mutableStateOf(sample["recap"]) }
+    var events by remember { mutableStateOf(sample["timeline"]?.items) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    if (sample == null) LaunchedEffect(week, kind, search, online, hub.past) {
+        if (search.isNotEmpty()) delay(300)
+        while (true) {
+            problem = try {
+                recap = hub.recap(week); events = hub.timeline(kind, search)
+                if (recap == null || events == null) if (online) "This comes with a later version of Luma on the PC." else "The PC is not connected." else null
+            } catch (e: LinkError) { words(e.code) }
+            if (!online) break
+            delay(60_000)
+        }
+    }
+    val r = recap; val all = events
+    if (r == null || all == null) return Words(problem ?: "Reading", 16.sp, Soft, Modifier.padding(6.dp))
+    Row(Modifier.fillMaxSize(), Arrangement.spacedBy(16.dp)) {
+        Card(Modifier.weight(1f).fillMaxHeight(), pad = 16.dp) {
+            Choice(listOf(1 to "Last week", 0 to "This week"), week) { week = it }
+            Spacer(Modifier.height(10.dp))
+            val total = r["seconds"].long ?: 0; val before = r["before"]["seconds"].number
+            Words(time(total), 28.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            Words("${time(r["games_seconds"].long ?: 0)} of it in games" + if (before != null && before > 0) Math.round((total / before - 1) * 100).let { ", ${if (it > 0) "+" else if (it < 0) "−" else ""}${kotlin.math.abs(it)}% on the week before" } else "",
+                14.sp, Soft, Modifier.padding(horizontal = 4.dp), lines = 2)
+            Spacer(Modifier.height(14.dp))
+            val daily = r["daily"].items
+            Columns(daily)
+            Spacer(Modifier.height(8.dp))
+            Under(daily) { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH) }
+            Spacer(Modifier.height(12.dp))
+            Legend("Games" to Orange, "Everything else" to Blue)
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.weight(1.3f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+                for (c in r["changed"].items) Note(c["slower"].flag, c["title"].text ?: "", "${whole(c["fps"])} fps since ${c["since"].text}, was ${whole(c["was"])}")
+                r["power_losses"].long?.takeIf { it > 0 }?.let { Note(true, "The PC went off without shutting down", if (it == 1L) "Once" else "$it times") }
+                r["crashes"].long?.takeIf { it > 0 }?.let { Note(true, if (it == 1L) "1 crash" else "$it crashes", "") }
+                for (g in r["games"].items) {
+                    val fps = g["fps"].number; val usual = g["usual"].number
+                    Note(false, g["title"].text ?: "", time(g["seconds"].long ?: 0) + (if (fps != null) ", ${Math.round(fps)} fps" else "") + if (fps != null && usual != null && kotlin.math.abs(fps - usual) >= 3) ", usually ${Math.round(usual)}" else "")
+                }
+                for (a in r["apps"].items) Note(false, a["title"].text ?: "", time(a["seconds"].long ?: 0))
+            }
+        }
+        Card(Modifier.weight(1.3f).fillMaxHeight(), pad = 16.dp) {
+            // The copy on the server is short and only as a whole.
+            if (online || sample != null) Choice(Kinds, kind) { kind = it }
+            Field(search, "Search the timeline", Modifier.fillMaxWidth().padding(vertical = 10.dp)) { search = it.take(60) }
+            if (all.isEmpty()) Words(if (search.isEmpty() && kind == null) "Nothing so far. Sessions, updates and crashes appear here." else "Nothing found.", 15.sp, Soft, Modifier.padding(4.dp), lines = 2)
+            val form = java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, HH:mm", java.util.Locale.ENGLISH)
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(14.dp)) {
+                for (e in all) Row(Modifier.fillMaxWidth()) {
+                    Box(Modifier.weight(1f)) { Note(e["kind"].text in setOf("crash", "hang", "power_loss", "unusual"), e["title"].text ?: "", e["text"].text ?: "", e["kind"].text == "game") }
+                    Words(e["at"].long?.let { moment(it).format(form) } ?: "", 13.sp, Soft)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Note(bad: Boolean, title: String, text: String, game: Boolean = false) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+    if (bad || game) Icon(if (bad) "alert-triangle" else "device-gamepad-2", 20.dp, if (bad) Orange else Soft)
+    else Box(Modifier.size(20.dp), Alignment.Center) { Box(Modifier.size(6.dp).background(Faint, RoundedCornerShape(3.dp))) }
+    Column { Words(title, 15.sp); if (text.isNotEmpty()) Words(text, 14.sp, Soft, lines = 2) }
 }
 
 /** Months and years, which only Luma Server has. It answers whether the PC is on or not. */

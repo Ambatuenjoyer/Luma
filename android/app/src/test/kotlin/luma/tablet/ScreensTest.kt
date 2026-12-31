@@ -114,6 +114,16 @@ class ScreensTest {
         picture("settings-deck") { Everything(hub, Tab.Settings, Quiet.No) {} }
         rule.onNodeWithText("Use it").assertExists()
     }
+    @Test fun activityTimeline() {
+        val day = 86_400_000L
+        picture("activity-timeline") { ActivityScreen(paired(), Json.parseToJsonElement("""{"recap":{"seconds":131000,"games_seconds":62000,"before":{"seconds":112000},
+            "daily":[${(0..6).joinToString { """{"day":"2026-12-${21 + it}","seconds":${9000 + it * 3000},"games":${it * 1800}}""" }}],
+            "changed":[{"title":"Sample game","fps":81,"was":118,"slower":true,"since":"graphics driver 566.36"}],"crashes":2,"power_losses":1,
+            "games":[{"title":"Sample game","seconds":51000,"fps":84,"usual":118}],"apps":[{"title":"Firefox","seconds":34800}]},
+            "timeline":[{"at":${now - day},"kind":"game","title":"Sample game","text":"2 h 5 min, 82 fps"},{"at":${now - 2 * day},"kind":"crash","title":"Sample game","text":"Crashed in nvwgf2umx.dll"},
+            {"at":${now - 3 * day},"kind":"driver","title":"NVIDIA GeForce RTX 4070 Ti","text":"Updated to 566.36, was 561.09"}]}"""), 4) }
+        rule.onNodeWithText("2 crashes").assertExists(); rule.onNodeWithText("Crashed in nvwgf2umx.dll").assertExists()
+    }
     @Test fun activityHistory() = picture("activity-history") { ActivityScreen(paired(), history, 3) }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {

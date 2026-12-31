@@ -1,6 +1,6 @@
 # Luma on a tablet
 
-An Android app for a tablet beside the PC. It can be the tablet's home screen. It shows the PC's load, the running game with its frame rate, what is playing, and activity. Its buttons run commands of [Luma Core](CORE.md), and it can wake the PC and put it to sleep.
+An Android app for a tablet beside the PC. It can be the tablet's home screen. It shows the PC's load, the running game with its frame rate, what is playing, and activity with a week in short and a searchable timeline. Its buttons run commands of [Luma Core](CORE.md), and it can wake the PC and put it to sleep.
 
 It needs Android 10 or later. It was made for a Galaxy Tab S4 in landscape. Phones are not laid out yet.
 

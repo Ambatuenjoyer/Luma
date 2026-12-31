@@ -191,6 +191,9 @@ def serve(pc):
             if path == '/v1/icon/sample.exe':
                 return self.reply(200, {'name': 'sample.exe', 'png': base64.b64encode(pc.icon()).decode()})
             answer = {'/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
+                      '/v1/activity/recap': lambda: {'seconds': 90000, 'games_seconds': 40000, 'before': None, 'daily': [{'day': f'2026-12-{21 + i}', 'seconds': 9000, 'games': 4000} for i in range(7)],
+                          'changed': [], 'crashes': 1, 'power_losses': 0, 'games': [], 'apps': []},
+                      '/v1/activity/timeline': lambda: [{'at': now() - 60000, 'until': None, 'kind': 'driver', 'title': 'Sample card', 'text': 'Updated to 2.0, was 1.0'}],
                       '/v1/games': lambda: [{'id': 'steam-440', 'name': 'Sample game', 'source': 'steam'}, {'id': 'steam-1', 'name': 'Gone game', 'source': 'steam'}]}.get(path)
             self.reply(200, answer()) if answer else self.reply(404, {'error': 'unknown'})
 
@@ -385,6 +388,9 @@ def main(apk):
     tap('History')
     find('An older app')
     ok('shows the long history from Luma Server')
+    tap('Timeline')
+    find('Sample card')
+    ok('shows the week and what happened')
     wait(lambda: pc.deck, 'leaves a copy of its deck on Luma Server')
     pc.change('activity.changed', activity={'unusual': [{'id': 7, 'title': 'Drive D:', 'text': 'Only 8.2 GB of 931.5 GB free', 'open': True}]})
     find('Drive D:')

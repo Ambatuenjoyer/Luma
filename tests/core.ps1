@@ -109,6 +109,12 @@ Assert-True (@($report.daily).Count -eq 7 -and $report.hardware.memory.total -gt
 Assert-True (@($report.now.apps | Where-Object {$_.memory -gt 0}).Count -gt 0) 'programs that run, with their memory'
 Expect-Code 400 {Invoke-RestMethod "$base/activity/report?days=0" -Headers $reader}
 Expect-Code 401 {Invoke-RestMethod "$base/activity/unusual"}
+$recap = Invoke-RestMethod "$base/activity/recap?week=0" -Headers $reader
+Assert-True (@($recap.daily).Count -eq 7) 'a week in short'
+Expect-Code 400 {Invoke-RestMethod "$base/activity/recap?week=11" -Headers $reader}
+$null = Invoke-RestMethod "$base/activity/timeline?kind=games" -Headers $reader
+Expect-Code 400 {Invoke-RestMethod "$base/activity/timeline?kind=other" -Headers $reader}
+Expect-Code 401 {Invoke-RestMethod "$base/activity/timeline"}
 # Luma Server, which this machine does not have.
 Assert-True (!(Invoke-RestMethod "$base/server" -Headers $owner).connected) 'no analytics server until one is connected'
 Expect-Code 403 {Invoke-RestMethod "$base/server" -Headers $reader}
