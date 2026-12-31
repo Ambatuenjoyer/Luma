@@ -48,7 +48,7 @@ class Hub(val context: Application, val store: Store) {
     private var question: Job? = null
     /** Whether somebody has to say yes to sleep first. */
     var sleepy by mutableStateOf(false)
-    var icon by mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null); private set
+    var icon by mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null); internal set
     // Without this many tablets drop what is sent to everybody, such as the PC's call that it is awake.
     private val calls by lazy {
         runCatching { (context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createMulticastLock("luma").apply { setReferenceCounted(false) } }.getOrNull()

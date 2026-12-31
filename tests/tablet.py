@@ -218,7 +218,8 @@ def find(text, seconds=30):
         if time.time() > end:
             shot('failed')
             print(sorted({t for n in seen for t in n[0]}))
-            print(adb('logcat', '-d', '-t', '80', '*:E', check=False).decode(errors='replace'))
+            log = adb('logcat', '-d', '*:E', check=False).decode(errors='replace').splitlines()
+            print('\n'.join(l for l in log if 'AndroidRuntime' in l or 'luma' in l.lower()) or '\n'.join(log[-40:]))
             raise SystemExit(f'FAILED "{text}" does not appear')
         time.sleep(.5)
 

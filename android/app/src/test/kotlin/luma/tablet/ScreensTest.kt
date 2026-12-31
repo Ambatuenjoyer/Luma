@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -98,17 +99,40 @@ class ScreensTest {
     @Test fun pairing() = picture("pairing") { Everything(hub.also { it.forget() }, Tab.Home, Quiet.No) {} }
     @Test fun rest() = picture("rest") { Everything(paired(), Tab.Home, Quiet.Rest) {} }
     @Test fun showcase() = picture("showcase") { Everything(paired(), Tab.Home, Quiet.Show) {} }
-    /** With a picture as wide as Steam's, and the layout the other way round. */
-    @Test fun showcaseWithArt() {
-        val art = Bitmap.createBitmap(1920, 620, Bitmap.Config.ARGB_8888).also { b ->
-            val p = android.graphics.Paint().apply { shader = android.graphics.LinearGradient(0f, 0f, 1920f, 620f, intArrayOf(0xFF2A6F97.toInt(), 0xFFE76F51.toInt(), 0xFFF4A261.toInt()), null, android.graphics.Shader.TileMode.CLAMP) }
-            android.graphics.Canvas(b).drawPaint(p)
+    /** A landscape as wide as Steam's pictures, because nothing is loaded in tests. */
+    private fun landscape() = Bitmap.createBitmap(3840, 1240, Bitmap.Config.ARGB_8888).also { b ->
+        val canvas = android.graphics.Canvas(b); val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        p.shader = android.graphics.LinearGradient(0f, 0f, 0f, 900f, intArrayOf(0xFF1B2A49.toInt(), 0xFF7A4E7E.toInt(), 0xFFF2A65A.toInt()), null, android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawPaint(p); p.shader = null
+        p.color = 0xFFFFE3B0.toInt(); canvas.drawCircle(2100f, 620f, 120f, p)
+        for ((i, color) in listOf(0xFF6B4A78, 0xFF45375F, 0xFF2A2744, 0xFF14162B).withIndex()) {
+            p.color = color.toInt()
+            canvas.drawPath(android.graphics.Path().apply {
+                moveTo(0f, 1240f)
+                for (x in 0..3840 step 8) lineTo(x.toFloat(), (620 + i * 130 + 110 * kotlin.math.sin(x / (260.0 - i * 30) + i * 2) + 45 * kotlin.math.sin(x / 71.0 + i) + 14 * kotlin.math.sin(x / 19.0)).toFloat())
+                lineTo(3840f, 1240f); close()
+            }, p)
         }
-        File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "covers").run { mkdirs(); File(this, "0-wide.jpg").outputStream().use { art.compress(Bitmap.CompressFormat.JPEG, 90, it) } }
+    }
+    private fun wallpaper(name: String, hub: Hub, minute: Long, ready: () -> Boolean) {
+        rule.setContent { WithIcons { CompositionLocalProvider(LocalNow provides { now }) { Box(Modifier.background(Ground)) { Showcase(hub, minute) } } } }
+        rule.waitUntil(8000) { ready() }
+        rule.waitForIdle(); snap(name)
+    }
+    @Test fun showcaseWithArt() {
+        File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "covers").run { mkdirs(); File(this, "0-wide2.jpg").outputStream().use { landscape().compress(Bitmap.CompressFormat.JPEG, 90, it) } }
         val hub = paired().also { it.save(Options(covers = true)) }
-        rule.setContent { WithIcons { CompositionLocalProvider(LocalNow provides { now }) { Box(Modifier.background(Ground)) { Showcase(hub, now / 60_000) } } } }
-        rule.waitUntil(5000) { hub.covers.ready("steam-0 wide") != null }
-        rule.waitForIdle(); snap("showcase-art")
+        wallpaper("wallpaper-game", hub, now / 60_000 + 6) { hub.covers.ready("steam-0 wide") != null }
+    }
+    @Test fun showcaseOfAProgram() {
+        val hub = paired()
+        hub.seen = Seen(Status.Online, JsonObject((state as JsonObject) + mapOf("game" to JsonNull, "play" to JsonNull)))
+        val b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888); val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        p.shader = android.graphics.LinearGradient(0f, 0f, 256f, 256f, 0xFFFFB02E.toInt(), 0xFFE5397E.toInt(), android.graphics.Shader.TileMode.CLAMP)
+        android.graphics.Canvas(b).drawCircle(128f, 128f, 120f, p)
+        p.shader = null; p.color = 0xFF5B3FD6.toInt(); android.graphics.Canvas(b).drawCircle(128f, 128f, 62f, p)
+        hub.icon = "firefox" to b.asImageBitmap()
+        wallpaper("wallpaper-program", hub, now / 60_000 + 6) { true }
     }
     @Test fun sleepAsksFirst() {
         val hub = paired()

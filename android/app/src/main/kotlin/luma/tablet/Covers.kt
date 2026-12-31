@@ -27,7 +27,8 @@ class Covers(context: Context) {
     suspend fun get(game: String): ImageBitmap? = load(game, game, "library_600x900.jpg", "", 2)
 
     /** The wide one, for the idle screen. */
-    suspend fun wide(game: String): ImageBitmap? = load("$game wide", game, "library_hero.jpg", "-wide", 1)
+    suspend fun wide(game: String): ImageBitmap? = 
+        load("$game wide", game, "library_hero_2x.jpg", "-wide2", 1) ?: load("$game wide", game, "library_hero.jpg", "-wide", 1)
 
     private suspend fun load(key: String, game: String, name: String, end: String, less: Int): ImageBitmap? = near[key] ?: withContext(Dispatchers.IO) {
         val number = game.removePrefix("steam-").toLongOrNull() ?: return@withContext null

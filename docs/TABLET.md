@@ -30,8 +30,8 @@ Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 
 - A button is lit when the PC reports that state, never because it was pressed. A tick means Core confirmed the command. A command is never sent twice, also not after a lost connection.
 - While the PC is away its last readings are not shown.
-- After five minutes without a touch the tablet shows what runs on the PC: the wide picture of a Steam game, or else the program's icon, with the PC's readings. The first touch just brings the screen back. A running game keeps its picture. Without one only a clock is left after an hour, and straight away when the PC is off. In Settings the time can be changed, or the screen only dims instead.
-- Against burn-in everything there moves a little each minute, and picture and readings change places every six minutes.
+- After five minutes without a touch the tablet shows what runs on the PC: the wide picture of a Steam game fills the screen, or else the program's icon in its own colours, with the PC's readings on it. The first touch just brings the screen back. A running game keeps its picture. Without one only a clock is left after an hour, and straight away when the PC is off. In Settings the time can be changed, or the screen only dims instead.
+- Against burn-in the picture moves from side to side, and the readings change between bottom and top every six minutes.
 - The app is connected only while it is on the screen.
 
 ## Security

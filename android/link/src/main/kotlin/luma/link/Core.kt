@@ -138,8 +138,11 @@ suspend fun ask(address: String, name: String, show: (Asked) -> Unit): Pairing {
         throw LinkError("request_expired")
     } finally {
         // Whoever leaves takes the question off the PC's screen.
-        if (open) withContext(NonCancellable + Dispatchers.IO) { runCatching { asked.http.ask(step("pair/cancel"), 5) } }
-        asked.http.connectionPool.evictAll()
+        // Closing writes to the network as well, which Android does not allow on the main thread.
+        withContext(NonCancellable + Dispatchers.IO) {
+            if (open) runCatching { asked.http.ask(step("pair/cancel"), 5) }
+            asked.http.connectionPool.evictAll()
+        }
     }
 }
 
@@ -174,8 +177,8 @@ class Core(pairing: Pairing) {
 
     fun close() {
         http.dispatcher.cancelAll()
-        http.connectionPool.evictAll()
-        http.dispatcher.executorService.shutdown()
+        // Closing writes to the network as well, which Android does not allow on the main thread.
+        http.dispatcher.executorService.run { execute { http.connectionPool.evictAll() }; shutdown() }
     }
 }
 
