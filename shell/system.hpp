@@ -493,7 +493,6 @@ class Lights {
         l.id = o.GetNamedString(L"id"); l.name = o.GetNamedString(L"name");
         l.online = o.GetNamedBoolean(L"online", true); l.icon = o.GetNamedString(L"icon", L"bulb");
         l.area = o.GetNamedString(L"area", L"all"); l.split = o.GetNamedBoolean(L"split", false); l.flip = o.GetNamedBoolean(L"flip", false);
-        l.tuned = o.GetNamedBoolean(L"tuned", false);
         l.usb = o.GetNamedBoolean(L"usb", false); l.own = o.GetNamedBoolean(L"own", false); l.screen = o.GetNamedBoolean(L"screen", false); l.busy = o.GetNamedString(L"busy", L"");
         if (auto g = o.GetNamedArray(L"gain", {}); g.Size() == 3) for (int i = 0; i < 3; i++) l.match[i] = float(g.GetNumberAt(i));
         l.match[3] = float(o.GetNamedNumber(L"vivid", 100) / 200);

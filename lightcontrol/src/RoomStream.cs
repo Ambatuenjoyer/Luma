@@ -12,7 +12,7 @@ namespace GoveeDreamView
         void AverageRegion(double x0, double y0, double x1, double y1, byte[] rgb, int off, double dominance = 0, bool adaptive = false);
     }
 
-    // Moving light for every Govee light except the one TrayApp already streams to: DreamView (the
+    // Moving light for every light: DreamView (the
     // light follows its part of the screen) and effects made here from a few colours.
     // Lights that take DreamView packets get one colour per segment. For the rest the same picture is
     // averaged to one colour and sent with the documented colorwc command, a few times a second.
@@ -28,7 +28,7 @@ namespace GoveeDreamView
             public UsbLight Usb;
             public double[] Place, Gain; public int Vivid = 100;
             public string Id, Ip, Area;
-            public bool Split, Flip, Bars;   // Bars: two upright bars, left and right of the screen, on one controller
+            public bool Split, Flip;
             public LightLook Look;
             public int Sent = -1;            // brightness last sent
             public long Started, LastPlain = -1000;
@@ -64,10 +64,10 @@ namespace GoveeDreamView
                 {
                     var usb = _usb?.Find(d.Id);
                     if (d.Usb && usb == null) return;
-                    _targets[d.Id] = t = new Target { Id = d.Id, Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, false, _port), Started = _clock.ElapsedMilliseconds };
+                    _targets[d.Id] = t = new Target { Id = d.Id, Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, _port), Started = _clock.ElapsedMilliseconds };
                 }
                 t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray(); t.Vivid = d.Vivid;
-                t.Area = d.Area; t.Split = d.Split; t.Bars = d.Split && d.Sku == "H6047"; t.Flip = d.Flip; t.Look = look;
+                t.Area = d.Area; t.Split = d.Split; t.Flip = d.Flip; t.Look = look;
                 if (_worker == null) { _worker = new Thread(Run) { IsBackground = true, Name = "room-stream" }; _worker.Start(); }
             }
         }
@@ -96,7 +96,7 @@ namespace GoveeDreamView
         private void Run()
         {
             IScreen screen = null;
-            Config used = null; int monitor = 0;
+            Config used = null;
             long retry = 0;
             bool said = false;
             try
@@ -112,14 +112,14 @@ namespace GoveeDreamView
                         follow = _targets.Values.Any(t => t.Look.On && t.Look.Ambient);
                         moving = follow || _targets.Values.Any(t => t.Usb == null || t.Look.On && !string.IsNullOrEmpty(t.Look.Effect));
                     }
-                    if (screen != null && (!follow || used != cfg || monitor != cfg.MonitorIndex)) { screen.Dispose(); screen = null; }
+                    if (screen != null && (!follow || used != cfg)) { screen.Dispose(); screen = null; }
                     double inset = 0;
                     if (follow && start >= retry)
                     {
                         // Outside the lock: a still desktop makes this wait a frame.
                         try
                         {
-                            if (screen == null) { monitor = cfg.MonitorIndex; screen = _open(cfg); used = cfg; }
+                            if (screen == null) { screen = _open(cfg); used = cfg; }
                             screen.Capture();
                             inset = screen.HorizontalInset(cfg.AspectMode);
                             said = false;
@@ -158,19 +158,18 @@ namespace GoveeDreamView
             if (t.Sent != t.Look.Brightness) { t.Client.SetBrightness(t.Look.Brightness); t.Sent = t.Look.Brightness; }
             if (!t.Split && now - t.LastPlain < PlainEveryMs) return;
 
-            int n = t.Bars ? cfg.BarSegments * 2 : t.Split ? Segments : 1;
-            var bars = t.Bars && t.Place == null ? Uprights(cfg, t.Flip) : null;
+            int n = t.Split ? Segments : 1;
             var want = new double[n * 3];
             if (Same(want)) { }
             else if (t.Look.Effect.StartsWith(ScriptMark))
             {
                 var drawn = Drawn(t);
                 if (drawn == null) return;
-                Picture(t, cfg, drawn, 0, n, want, false, bars);
+                Picture(t, cfg, drawn, 0, n, want, false);
             }
-            else if (!t.Look.Ambient) Effect(t, bars != null ? bars.Select(b => b[1]).ToArray() : Enumerable.Range(0, n).Select(i => (double)(t.Flip ? n - 1 - i : i) / n).ToArray(), now / 1000.0, want);
+            else if (!t.Look.Ambient) Effect(t, Enumerable.Range(0, n).Select(i => (double)(t.Flip ? n - 1 - i : i) / n).ToArray(), now / 1000.0, want);
             else if (screen == null) return;
-            else Picture(t, cfg, screen, inset, n, want, true, bars);
+            else Picture(t, cfg, screen, inset, n, want, true);
             Tune(t, want);
 
             if (t.Now == null || t.Now.Length != want.Length) t.Now = want;
@@ -241,21 +240,7 @@ namespace GoveeDreamView
             return F(r) << 16 | F(g) << 8 | F(b);
         }
 
-        // Where each LED group of the two bars sits on the picture (x0, y0, x1, y1). The same order as the screen stream in TrayApp.
-        private static double[][] Uprights(Config cfg, bool flip)
-        {
-            int n = cfg.BarSegments;
-            var at = new double[n * 2][];
-            for (int i = 0; i < n * 2; i++)
-            {
-                bool left = i < n != cfg.SwapBars;
-                int j = (left ? cfg.ReverseLeft : cfg.ReverseRight) != flip ? n - 1 - i % n : i % n;
-                at[i] = new[] { left ? 0 : .85, (double)j / n, left ? .15 : 1, (j + 1.0) / n };
-            }
-            return at;
-        }
-
-        private static void Picture(Target t, Config cfg, IScreen screen, double inset, int n, double[] outRgb, bool tune, double[][] bars = null)
+        private static void Picture(Target t, Config cfg, IScreen screen, double inset, int n, double[] outRgb, bool tune)
         {
             var one = new byte[3];
             double wide = 1 - 2 * inset, depth = cfg.SamplingDepth;
@@ -271,7 +256,6 @@ namespace GoveeDreamView
                     var p = t.Place; bool lying = p[2] >= p[3];
                     x0 = p[0] + (lying ? a * p[2] : 0); x1 = lying ? x0 + p[2] / n : p[0] + p[2]; y0 = p[1] + (lying ? 0 : a * p[3]); y1 = lying ? p[1] + p[3] : y0 + p[3] / n;
                 }
-                if (bars != null) { x0 = bars[i][0]; y0 = bars[i][1]; x1 = bars[i][2]; y1 = bars[i][3]; }
                 screen.AverageRegion(inset + x0 * wide, y0, inset + x1 * wide, y1, one, 0, tune ? cfg.Dominance : 0, true);
                 if (!tune) { outRgb[i * 3] = one[0]; outRgb[i * 3 + 1] = one[1]; outRgb[i * 3 + 2] = one[2]; continue; }
                 ColorFidelity.Transform(one[0], one[1], one[2], cfg.BlackThreshold, out var r, out var g, out var bl, cfg.GreenChroma, cfg.BlueChroma);

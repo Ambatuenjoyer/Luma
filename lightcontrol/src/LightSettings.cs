@@ -12,11 +12,12 @@ namespace GoveeDreamView
         void Changed(string what);          // a setting that needs more than being stored
         void Do(string action, string path);
         string Info(string what);
+        bool Has(string what);              // "keyboard", "mouse": settings are only offered for what is there
         string Note { get; }                // the last thing worth telling, or what is going on now
     }
 
     // The settings of the lighting engine as plain pages, drawn by Luma's lighting panel. Every reply describes a whole page:
-    //   {"op":"setup","id":"main"}   {"op":"setup.set","id":"bars","values":{"swap":true}}   {"op":"setup.do","id":"keyboard","key":"choose","path":"..."}
+    //   {"op":"setup","id":"main"}   {"op":"setup.set","id":"picture","values":{"smoothing":30}}   {"op":"setup.do","id":"keyboard","key":"choose","path":"..."}
     internal sealed class LightSettings
     {
         private sealed class Row
@@ -76,13 +77,9 @@ namespace GoveeDreamView
                 case "main":
                     title = "Light settings";
                     var all = new List<Row>();
-                    if (Screen) all.Add(Open("keyboard", "Keyboard screen", "The GIF on the Apex Pro"));
-                    all.Add(Open("picture", "Screen colors", "What the lights take from the screen"));
-                    all.Add(Open("color", "Color tone", "Strength, black and brightness"));
-                    all.Add(Open("bars", "Light bars", "Find, test and turn them round"));
-                    all.Add(Open("calibrate", "Camera calibration", "Match the wall to the screen"));
-                    all.Add(Open("programs", "Other programs", "Govee Desktop and SteelSeries"));
-                    all.Add(Open("file", "Settings file", "For everything else"));
+                    if (Screen && _host.Has("keyboard")) all.Add(Open("keyboard", "Keyboard screen", "The GIF on the Apex Pro"));
+                    all.Add(Open("picture", "Screen colors", "How the lights follow the screen"));
+                    all.Add(Open("more", "More", "Rarely needed"));
                     return all;
                 case "keyboard" when Screen:
                     title = "Keyboard screen";
@@ -95,75 +92,33 @@ namespace GoveeDreamView
                     };
                 case "picture":
                     title = "Screen colors";
-                    var screens = System.Windows.Forms.Screen.AllScreens.Select((s, i) => (i + 1) + ": " + s.Bounds.Width + " x " + s.Bounds.Height).ToArray();
                     return new List<Row>
                     {
-                        Choice("monitor", "Monitor", screens, Enumerable.Range(0, screens.Length).ToArray(), c.MonitorIndex, v => c.MonitorIndex = v),
                         Choice("aspect", "Picture width", new[] { "Automatic", "Full (32:9)", "21:9", "16:9" }, new[] { 0, 32, 21, 16 }, c.AspectMode, v => c.AspectMode = v),
-                        Choice("spatial", "Bars: areas", new[] { "Grid", "Gradient", "Overlapping", "Edges only" }, new[] { 0, 1, 2, 3 }, c.SpatialMode, v => c.SpatialMode = v),
-                        Choice("zones", "Bars: areas per bar", new[] { "3", "5", "10" }, new[] { 3, 5, 10 }, c.VerticalZones, v => c.VerticalZones = v),
-                        Percent("depth", "How far into the picture (%)", c.SamplingDepth, .1, .5, v => c.SamplingDepth = v),
-                        Percent("dominance", "Prefer the strongest color (%)", c.Dominance, 0, 1, v => c.Dominance = v),
-                        Percent("smoothing", "Smoothing (%)", c.Smoothing, 0, .95, v => c.Smoothing = v),
-                        Switch("quick", "Bars: faster when much changes", c.AdaptiveSmoothing, v => c.AdaptiveSmoothing = v)
+                        Percent("smoothing", "Smoothing (%)", c.Smoothing, 0, .95, v => c.Smoothing = v)
                     };
                 case "color":
-                    title = "Color tone";
-                    var tone = new List<Row>
+                    title = "Fine tuning";
+                    return new List<Row>
                     {
-                        Percent("brightness", "Brightness of the bars (%)", c.Brightness / 100.0, .01, 1, v => c.Brightness = (int)Math.Round(v * 100)),
+                        Percent("depth", "How far into the picture (%)", c.SamplingDepth, .1, .5, v => c.SamplingDepth = v),
+                        Percent("dominance", "Prefer the strongest color (%)", c.Dominance, 0, 1, v => c.Dominance = v),
                         Number("black", "Black below", c.BlackThreshold, 0, 64, 1, v => c.BlackThreshold = v),
-                        Switch("adaptive", "Colors as on the screen", c.AdaptiveColor, v => c.AdaptiveColor = v)
+                        Percent("green", "Green strength (%)", c.GreenChroma, 0, 2, v => c.GreenChroma = v),
+                        Percent("blue", "Blue strength (%)", c.BlueChroma, 0, 2, v => c.BlueChroma = v)
                     };
-                    if (c.AdaptiveColor)
+                case "more":
+                    title = "More";
+                    var more = new List<Row> { Open("color", "Fine tuning", "Of the colors taken from the screen") };
+                    if (_host.Has("mouse"))
                     {
-                        tone.Add(Percent("green", "Green strength (%)", c.GreenChroma, 0, 2, v => c.GreenChroma = v));
-                        tone.Add(Percent("blue", "Blue strength (%)", c.BlueChroma, 0, 2, v => c.BlueChroma = v));
+                        more.Add(Switch("steel", "Keep SteelSeries off the mouse", c.SteelSeriesProtection, v => c.SteelSeriesProtection = v));
+                        more.Add(Say("SteelSeries", _host.Info("steel")));
                     }
-                    else // Only the older way of making colours uses these.
-                    {
-                        tone.Add(Number("gamma", "Gamma", c.Gamma, .1, 5, .05, v => c.Gamma = v));
-                        tone.Add(Percent("saturation", "Saturation (%)", c.Saturation, 0, 3, v => c.Saturation = v));
-                        tone.Add(Number("exposure", "Exposure", c.Exposure, .5, 3, .05, v => c.Exposure = v));
-                        tone.Add(Switch("hdr", "Even out HDR", c.HdrCompensation, v => c.HdrCompensation = v));
-                    }
-                    return tone;
-                case "bars":
-                    title = "Light bars";
-                    return new List<Row>
-                    {
-                        Say("Now", _host.Info("bars")),
-                        Button("find", "Find the bars again"),
-                        Button("configure", "Set up an H6047 controller"),
-                        Button("test", "Test: light the segments one by one"),
-                        Switch("swap", "Swap left and right", c.SwapBars, v => c.SwapBars = v),
-                        Switch("left", "Left bar is upside down", c.ReverseLeft, v => c.ReverseLeft = v),
-                        Switch("right", "Right bar is upside down", c.ReverseRight, v => c.ReverseRight = v),
-                        Switch("sleep", "Off while the monitors are off", c.PauseOnDisplayOff, v => c.PauseOnDisplayOff = v),
-                        new Row { Key = "firewall", Label = "Allow the lights in Windows Firewall", Type = "firewall" } // Luma asks for the rights and starts this program with --firewall
-                    };
-                case "calibrate":
-                    title = "Camera calibration";
-                    var url = _host.Info("calibration");
-                    if (url == "") return new List<Row> { Button("calibrate", "Start with my phone's camera") };
-                    return new List<Row>
-                    {
-                        new Row { Key = "url", Label = url, Type = "headline", Hint = "Open this on your phone, in the same Wi-Fi" },
-                        Button("cancel", "Stop")
-                    };
-                case "programs":
-                    title = "Other programs";
-                    return new List<Row>
-                    {
-                        Switch("govee", "Follow the screen beside Govee Desktop", c.StreamEvenIfGoveeDesktop, v => c.StreamEvenIfGoveeDesktop = v),
-                        Switch("close", "Close Govee Desktop when starting", c.KillGoveeDesktop, v => c.KillGoveeDesktop = v),
-                        Button("kill", "Close Govee Desktop now"),
-                        Switch("steel", "Keep SteelSeries off the lights", c.SteelSeriesProtection, v => c.SteelSeriesProtection = v),
-                        Say("SteelSeries", _host.Info("steel"))
-                    };
-                case "file":
-                    title = "Settings file";
-                    return new List<Row> { Button("edit", "Open config.ini"), Button("reload", "Read it again") };
+                    more.Add(new Row { Key = "firewall", Label = "Allow the lights in Windows Firewall", Type = "firewall" }); // Luma asks for the rights and starts this program with --firewall
+                    more.Add(Button("edit", "Open config.ini"));
+                    more.Add(Button("reload", "Read it again"));
+                    return more;
                 default: throw new ArgumentException("Unknown page.");
             }
         }
@@ -186,7 +141,7 @@ namespace GoveeDreamView
             int at = Array.IndexOf(values, now);
             return new Row
             {
-                Key = key, Label = name, Type = "combobox", Values = names, Value = at < 0 ? "Not connected" : names[at],
+                Key = key, Label = name, Type = "combobox", Values = names, Value = at < 0 ? "" : names[at],
                 Set = v => { int i = Array.IndexOf(names, v as string); if (i < 0) throw new ArgumentException("Unknown choice."); set(values[i]); }
             };
         }
@@ -199,14 +154,10 @@ namespace GoveeDreamView
         public TestSettingsHost(Config c) { Cfg = c; }
         public Config Cfg { get; }
         public string Note { get; private set; } = "";
-        private string _url = "";
         public void Save() { }
         public void Changed(string what) => Note = "changed " + what;
-        public void Do(string action, string path)
-        {
-            Note = action + (path == "" ? "" : " " + path);
-            if (action == "calibrate") _url = "https://192.168.100.100:8443/"; else if (action == "cancel") _url = "";
-        }
-        public string Info(string what) => what == "calibration" ? _url : "test " + what;
+        public void Do(string action, string path) => Note = action + (path == "" ? "" : " " + path);
+        public string Info(string what) => "test " + what;
+        public bool Has(string what) => Environment.GetEnvironmentVariable("LIGHTCONTROL_TEST_BARE") == null;
     }
 }

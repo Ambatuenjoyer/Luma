@@ -51,18 +51,6 @@ namespace GoveeDreamView
         public Dictionary<string, LightLook> Lights { get; set; } = new Dictionary<string, LightLook>();
     }
 
-    // The screen-following stream belongs to TrayApp. The hub only asks it to start or stop, so
-    // there is never a second sender for one strip.
-    internal interface IAmbient
-    {
-        string ActiveIp { get; }                 // null when nothing streams
-        bool Pending { get; }                    // not streaming yet, but about to
-        bool Supports(string ip, string sku);
-        void Start(string ip);
-        void Stop();
-        void Brightness(int value);
-    }
-
     // Every Govee light on the LAN, plus room scenes. Uses Govee's documented LAN API:
     // scan, devStatus, turn, brightness and colorwc. Anything that moves goes through RoomStream.
     // No account and no cloud.
@@ -86,7 +74,6 @@ namespace GoveeDreamView
         private readonly string _file;
         private readonly int _controlPort, _replyPort;
         private readonly bool _scan;
-        private readonly IAmbient _ambient;
         private readonly Socket _send = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         private readonly Store _store;
         private readonly RoomStream _stream;
@@ -96,26 +83,21 @@ namespace GoveeDreamView
         private readonly Dictionary<string, LightLook> _again = new Dictionary<string, LightLook>(); // what moved when the program closed
         private string _open = ""; // scene whose lights are part of the answers, while it is being edited
         private bool _dirty;
-        // The calibrated stream may be restarted independently by Windows
-        // display/power events. Never take the hub lock from its UI thread.
-        public volatile bool BlocksAmbient;
         public Func<Dictionary<string, object>, Dictionary<string, object>> Pages; // the pages about displays and paired devices, which Luma Agent adds
         public LightSettings Settings; // the pages behind "Settings" in Luma's lighting panel
-        private void UpdateAmbientBlock()
-        {
-            BlocksAmbient = _ambient != null && _store.Removed.Any(d => !d.Usb && _ambient.Supports(d.Ip, d.Sku));
-        }
+        public Action Owned; // a light on USB was taken over or given back
+        public bool Owns(string id) { lock (_gate) return _store.Devices.Any(d => d.Id == id && d.Own); }
         private int _refreshing;
         private DateTime _lastRefresh = DateTime.MinValue, _lastScan = DateTime.MinValue;
 
-        public LightHub(string file, IAmbient ambient, int controlPort = 4003, int replyPort = 4002, string[] fixedIps = null, RoomStream stream = null, UsbLights usb = null, ScriptHost scripts = null)
+        public LightHub(string file, int controlPort = 4003, int replyPort = 4002, string[] fixedIps = null, RoomStream stream = null, UsbLights usb = null, ScriptHost scripts = null)
         {
             _usb = usb; _scripts = scripts;
             _later = new Timer(_ => { lock (_gate) Save(); });
-            _file = file; _ambient = ambient; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
+            _file = file; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
             _store = Load(file);
             _store.Removed ??= new List<LightDevice>();
-            UpdateAmbientBlock();
+            _store.Removed.RemoveAll(d => d.Sku == "H6047"); // the bars Luma no longer has anything for
             foreach (var d in _store.Devices.Where(d => !d.Usb))
             {
                 var look = _store.Before != null && _store.Before.TryGetValue(d.Id, out var before) ? before : d.Look; // closed during a game
@@ -165,8 +147,7 @@ namespace GoveeDreamView
         private static LightDevice New(string id, string ip, string sku) => new LightDevice
         {
             Id = id, Ip = ip, Sku = sku, Name = "Govee " + (sku.Length > 0 ? sku : ip),
-            Icon = sku == "H6047" || sku == "H6046" || sku == "H6056" ? "bars" : sku.StartsWith("H61") ? "strip" : "bulb",
-            Split = sku == "H6047" || sku == "H6046" || sku == "H6056" || sku == "H6609"
+            Icon = sku.StartsWith("H61") ? "strip" : "bulb", Split = sku == "H6609"
         };
 
         // ---- requests from the pipe -------------------------------------------------------
@@ -197,10 +178,6 @@ namespace GoveeDreamView
                         var light = Find(Str(q, "id"));
                         _store.Devices.Remove(light);
                         _store.Removed.Add(light);
-                        UpdateAmbientBlock();
-                        if (!light.Usb && _ambient != null &&
-                            (_ambient.ActiveIp == light.Ip || _ambient.Supports(light.Ip, light.Sku)))
-                            _ambient.Stop();
                         _stream?.Remove(light.Id);
                         _again.Remove(light.Id);
                         _store.Before?.Remove(light.Id);
@@ -208,6 +185,7 @@ namespace GoveeDreamView
                         light.Own = false;
                         light.Look = new LightLook();
                         Save();
+                        Owned?.Invoke();
                         break;
                     }
                     case "restore":
@@ -216,7 +194,6 @@ namespace GoveeDreamView
                             ?? throw new ArgumentException("Unknown removed light.");
                         _store.Removed.Remove(light);
                         _store.Devices.Add(light);
-                        UpdateAmbientBlock();
                         _lastScan = _lastRefresh = DateTime.MinValue;
                         Save();
                         break;
@@ -224,7 +201,7 @@ namespace GoveeDreamView
                     case "release": // the device goes back to its own lighting
                         var gone = Find(Str(q, "id"));
                         if (!gone.Usb) throw new ArgumentException("Only for lights on USB.");
-                        gone.Own = false; gone.Look = new LightLook(); _stream?.Remove(gone.Id); Save();
+                        gone.Own = false; gone.Look = new LightLook(); _stream?.Remove(gone.Id); Save(); Owned?.Invoke();
                         break;
                     case "game":
                         if (q.ContainsKey("id")) { if (_scripts == null || !_scripts.Has(Str(q, "id"))) throw new ArgumentException("Unknown effect."); if (_store.Before == null) _store.GameEffect = Str(q, "id"); else throw new ArgumentException("Not while a game runs."); }
@@ -265,26 +242,20 @@ namespace GoveeDreamView
             }
         }
 
-        // Once at the start: lights that showed an effect go on with it. True when the light bars got one, so the
-        // screen stream must not start over it.
-        public bool Resume()
+        // Once at the start: lights that showed an effect or the screen go on with it.
+        public void Resume()
         {
             lock (_gate)
             {
-                bool bars = false;
                 foreach (var d in _store.Devices)
                 {
                     if (!_again.TryGetValue(d.Id, out var look)) continue;
                     bool effect = !string.IsNullOrEmpty(look.Effect);
                     if (effect && look.Effect.StartsWith(RoomStream.ScriptMark) && (_scripts == null || !_scripts.Has(look.Effect.Substring(RoomStream.ScriptMark.Length)))) continue;
-                    bool tuned = _ambient != null && _ambient.Supports(d.Ip, d.Sku);
-                    if (tuned && !effect) continue; // TrayApp starts that one itself
                     Log.Write(d.Sku + ": goes on with " + (effect ? look.Effect : "the screen"));
                     Apply(d, look);
-                    bars |= tuned;
                 }
                 _again.Clear();
-                return bars;
             }
         }
 
@@ -396,33 +367,26 @@ namespace GoveeDreamView
             {
                 if (!want.On) want.Ambient = false;
                 want.Effect = want.Effect ?? "";
+                bool taken = !d.Own;
                 d.Look = want; d.Own = true; d.Touched = DateTime.UtcNow;
+                if (taken) Owned?.Invoke();
                 _stream?.Set(d, want);
                 _later.Change(2000, Timeout.Infinite); // not on every step of a slider
                 return;
             }
-            bool streaming = _ambient != null && _ambient.ActiveIp == d.Ip;
             if (!want.On) want.Ambient = false;
             if (want.Ambient) want.Effect = "";
-            bool tray = want.Ambient && _ambient != null && _ambient.Supports(d.Ip, d.Sku); // the light bars keep their own tuned stream
-            if (want.Ambient && !tray && _stream == null) want.Ambient = false;
-            bool move = _stream != null && want.On && !tray && (want.Ambient || !string.IsNullOrEmpty(want.Effect));
+            if (_stream == null) want.Ambient = false;
+            bool move = _stream != null && want.On && (want.Ambient || !string.IsNullOrEmpty(want.Effect));
             bool moved = _stream != null && _stream.Has(d.Id);
-            if (!tray && _ambient != null && (streaming || _ambient.Pending && _ambient.Supports(d.Ip, d.Sku))) _ambient.Stop();
             if (moved && !move) _stream.Remove(d.Id);
             if (move) _stream.Set(d, want);
-            else if (tray)
-            {
-                if (!streaming) _ambient.Start(d.Ip);
-                if (now.Brightness != want.Brightness || !streaming) _ambient.Brightness(want.Brightness);
-            }
             else if (!want.On) Send(d, "turn", "{\"value\":0}");
             else
             {
-                streaming |= moved;
-                if (!now.On || streaming) Send(d, "turn", "{\"value\":1}");
-                if (!now.On || streaming || now.Brightness != want.Brightness) Send(d, "brightness", "{\"value\":" + want.Brightness + "}");
-                if (!now.On || streaming || now.Color != want.Color || now.Kelvin != want.Kelvin)
+                if (!now.On || moved) Send(d, "turn", "{\"value\":1}");
+                if (!now.On || moved || now.Brightness != want.Brightness) Send(d, "brightness", "{\"value\":" + want.Brightness + "}");
+                if (!now.On || moved || now.Color != want.Color || now.Kelvin != want.Kelvin)
                 {
                     int c = Convert.ToInt32(want.Color.Substring(1), 16);
                     Send(d, "colorwc", "{\"color\":{\"r\":" + (c >> 16) + ",\"g\":" + ((c >> 8) & 255) + ",\"b\":" + (c & 255) + "},\"colorTemInKelvin\":" + want.Kelvin + "}");
@@ -454,7 +418,7 @@ namespace GoveeDreamView
             {
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
                 ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["screen"] = Settings?.Screen == true && d.Id == OledScreen.Keyboard, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
-                ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["vivid"] = d.Vivid, ["tuned"] = _ambient != null && _ambient.Supports(d.Ip, d.Sku),
+                ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["vivid"] = d.Vivid,
                 ["look"] = Show(d.Look, Following(d))
             }).ToList(),
             ["open"] = _store.Scenes.Where(s => s.Id == _open).SelectMany(s => s.Lights).ToDictionary(l => l.Key, l => (object)Show(l.Value, l.Value.Ambient)),
@@ -472,10 +436,9 @@ namespace GoveeDreamView
         // ---- talking to the lights --------------------------------------------------------
 
         // A strip that is streaming answers nothing else, but it is clearly there.
-        private bool Online(LightDevice d) => d.Usb ? _usb?.Find(d.Id)?.Present == true : DateTime.UtcNow - d.Seen < TimeSpan.FromSeconds(30) || (_ambient != null && _ambient.ActiveIp == d.Ip);
+        private bool Online(LightDevice d) => d.Usb ? _usb?.Find(d.Id)?.Present == true : DateTime.UtcNow - d.Seen < TimeSpan.FromSeconds(30);
 
-        // The stream also starts by itself, after sleep for example, and starting takes a few seconds.
-        private bool Following(LightDevice d) => (Moving(d) && d.Look.Ambient) || _ambient != null && (_ambient.ActiveIp == d.Ip || (d.Look.Ambient && d.Touched.AddSeconds(10) > DateTime.UtcNow));
+        private bool Following(LightDevice d) => Moving(d) && d.Look.Ambient;
 
         private void Refresh()
         {
@@ -521,8 +484,6 @@ namespace GoveeDreamView
                     }
                 }
                 List<string> ips;
-                // Never wait long for _gate here: its holder may be waiting for the UI thread, which in turn
-                // may be waiting for this port.
                 if (!Monitor.TryEnter(_gate, 200)) return;
                 try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); } finally { Monitor.Exit(_gate); }
                 foreach (var ip in ips) Ask(sock, ip);
@@ -563,7 +524,7 @@ namespace GoveeDreamView
                     var removed = _store.Removed.FirstOrDefault(x => x.Id == id);
                     if (removed != null)
                     {
-                        if (removed.Ip != ip) { removed.Ip = ip; UpdateAmbientBlock(); Save(); }
+                        if (removed.Ip != ip) { removed.Ip = ip; Save(); }
                         return false;
                     }
                     var d = _store.Devices.FirstOrDefault(x => x.Id == id);
@@ -583,7 +544,7 @@ namespace GoveeDreamView
                 if (light == null) return false;
                 light.Seen = DateTime.UtcNow;
                 // Lights report a new state a moment late; do not let the slider jump back.
-                if (light.Touched.AddSeconds(1.5) > asked || (_ambient != null && _ambient.ActiveIp == ip) || Moving(light)) return false;
+                if (light.Touched.AddSeconds(1.5) > asked || Moving(light)) return false;
                 var look = light.Look.Copy();
                 look.Ambient = false;
                 look.On = Convert.ToInt32(data["onOff"]) == 1;
