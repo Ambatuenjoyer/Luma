@@ -1,33 +1,11 @@
-//! An auto-reset session event lets Search open the lighting panel through
-//! the registry. No user text, access token or UI thread wait is involved.
+//! An auto-reset session event tells Core that Agent's display panel or one of
+//! its shortcuts wants something. The wake-up carries no data: Core only accepts
+//! a single typed output command from the local session pipe.
 use super::*;
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 
 pub fn connect(core: Core) -> std::io::Result<()> {
-    output_events(core.clone())?;
-    let runtime = tokio::runtime::Handle::current();
-    std::thread::Builder::new().name("desktop".into()).spawn(move || {
-        let name: Vec<_> = "Local\\Luma.Core.v1.LightingSettings\0".encode_utf16().collect();
-        // One process-lifetime waiter. Default DACL, local Windows session,
-        // fixed action. No pointer crosses the thread boundary.
-        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
-        if event.is_null() {
-            tracing::warn!("Desktop shortcut unavailable");
-            return;
-        }
-        while unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
-            let cmd = commands::Command { op: commands::Op::Settings, id: None, audio_id: None, value: None, confirm: false };
-            runtime.block_on(commands::execute(&core, cmd));
-        }
-        unsafe { CloseHandle(event); }
-    })?;
-    Ok(())
-}
-
-// Agent owns the form and global shortcuts. The wake-up carries no data.
-// Only accept a single typed output command from the local session pipe.
-fn output_events(core: Core) -> std::io::Result<()> {
     let runtime = tokio::runtime::Handle::current();
     std::thread::Builder::new().name("display-actions".into()).spawn(move || {
         let name: Vec<_> = "Local\\Luma.Core.v1.Displays\0".encode_utf16().collect();

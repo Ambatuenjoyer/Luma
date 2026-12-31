@@ -42,7 +42,7 @@ class Finder {
     {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"},
     {L"Luma Displays", L"monarch monitor profiles tv gaming audio output", DisplayProfiles},
     {L"Luma Devices", L"tablet phone pair pairing code remote network stream deck approved apps", PairedDevices},
-    {L"Luma Lighting", L"govee ambient lights calibration settings", LightingSettings},
+    {L"Luma Lighting", L"govee ambient lights calibration settings keyboard gif oled", LightingSettings},
     {L"Update Luma", L"luma updates version", UpdateLuma}};
 
   // 0 = no match. A name that starts with the text beats a later word, which beats the middle of a word.

@@ -119,6 +119,15 @@ Light Control uses Govee's local LAN API (UDP, no account, no cloud). Each light
 
 DreamView works for every light. The bars Light Control is set up for (`tuned`) keep their own calibrated stream in `Program.cs`. All others go through `RoomStream.cs`: with `split`, ten colours along the light by the undocumented DreamView packets; without it, one colour about eight times a second by the documented command. `split` is on by default only for models named in the original source; for others it has to be tried. Both streams share one screen capture. State is in `%LOCALAPPDATA%\GoveeDreamView\lights.json`. Tested against simulated lights only.
 
+### Settings
+
+`LightSettings.cs` describes the pages behind **Settings** in the lighting panel, and the shell draws whatever rows it gets, in the same form as the settings of an effect. A new setting therefore only needs a line there. They are kept in `%LOCALAPPDATA%\GoveeDreamView\config.ini`. The engine has no window of its own any more, except the plain colours it shows on the monitor during the camera calibration; what to do meanwhile stands on the phone.
+
+    {"op":"setup","id":"main|keyboard|picture|color|bars|calibrate|programs|file"}   every reply is that page: "title" "note" "settings":[...]
+    {"op":"setup.set","id","values":{"key":value}}   {"op":"setup.do","id","key"[,"path"]}   presses a button; path is the file that was picked
+
+The firewall rule needs administrator rights, so the shell starts `luma-agent.exe --firewall` for it.
+
 ### HTML effects
 
 `ScriptHost.cs` runs effects written for SignalRGB (one HTML file with a canvas and `<meta property>` settings) in hidden WebView2 pages, using the Edge runtime that is part of Windows. Files come from `%LOCALAPPDATA%\GoveeDreamView\effects` and `Documents\WhirlwindFX\Effects`. A page gets no network, no files and no way into Light Control. It draws about 32 pictures a second, shrunk to 64x40, and `RoomStream.cs` lays the lights over that picture. At most four effects run at once. Lights go on with their effect after a restart. A page closes a few seconds after the last light leaves it, and one that hangs is closed on its own.
@@ -142,7 +151,7 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 `UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. All three real devices accept every command; which LEDs light up has only been judged by eye.
 
-`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. **Luma Lighting** in the search has the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen.
+`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. **Lighting, Settings, Keyboard screen** and the page of the keyboard's light have the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen. Only nightly offers the GIF: `OledScreen.Offered` reads the channel in `version.json`.
 
 Home Assistant would belong behind the same protocol.
 
@@ -177,5 +186,6 @@ Home Assistant would belong behind the same protocol.
     local\shell\luma-shell.exe --log FILE    record window and input events and crash positions, no titles
     py tests\lights.py                       light hub against simulated lights
     py tests\lights_ui.py                    clicks through the lighting panel off-screen
+    py tests\light_settings.py               the pages behind Settings in the lighting panel
     py tests\oled.py                         GIFs turned into dots for the keyboard's screen
     cd lightcontrol; dotnet build -c Release GoveeDreamView.csproj -o ..\local\lightcontrol

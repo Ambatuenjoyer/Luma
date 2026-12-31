@@ -38,7 +38,7 @@ namespace GoveeDreamView
         public bool KillGoveeDesktop = false;          // true = kill GoveeDesktop.exe on every start instead of stepping aside
         public bool PauseOnDisplayOff = true;          // true = power the strip off while Windows has the display off
 
-        // --- colour correction (filled in by tray -> Calibrate colours) ---
+        // --- colour correction (filled in by the camera calibration) ---
         public double[] Ccm = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };   // 3x3 row-major, applied after gamma
         public int CalibPort = 8443;        // HTTPS port for the phone calibration page
 
@@ -118,7 +118,7 @@ namespace GoveeDreamView
         public void Save()
         {
             var text =
-                "# GoveeDreamView config. Edit, then use the tray menu 'Reload config'.\n" +
+                "# GoveeDreamView config. Edit, then press 'Read it again' under Settings file in Luma's light settings.\n" +
                 "# DeviceIp: last-known IP (auto-updated). DeviceMac: fixed device MAC, resolved to the\n" +
                 "# current IP each start so DHCP changes can't lose the device. Set either, or leave both blank to scan.\n" +
                 "HdrWhiteNits=" + HdrWhiteNits + "\n" +
@@ -153,7 +153,7 @@ namespace GoveeDreamView
                 "SteelSeriesProtection=" + SteelSeriesProtection + "\n" +
                 "OledGif=" + OledGif + "\nOledFill=" + OledFill + "\n" +
                 "PauseOnDisplayOff=" + (PauseOnDisplayOff ? "true" : "false") + "\n" +
-                "# Ccm: 3x3 colour-correction matrix (row-major), set by tray -> Calibrate colours.\n" +
+                "# Ccm: 3x3 colour-correction matrix (row-major), set by the camera calibration.\n" +
                 "Ccm=" + Join(Ccm) + "\n" +
                 "# CalibPort: HTTPS port for the phone calibration page.\n" +
                 "CalibPort=" + CalibPort + "\n";

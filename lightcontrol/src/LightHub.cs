@@ -99,6 +99,7 @@ namespace GoveeDreamView
         // The calibrated stream may be restarted independently by Windows
         // display/power events. Never take the hub lock from its UI thread.
         public volatile bool BlocksAmbient;
+        public LightSettings Settings; // the pages behind "Settings" in Luma's lighting panel
         private void UpdateAmbientBlock()
         {
             BlocksAmbient = _ambient != null && _store.Removed.Any(d => !d.Usb && _ambient.Supports(d.Ip, d.Sku));
@@ -172,6 +173,7 @@ namespace GoveeDreamView
         public Dictionary<string, object> Handle(Dictionary<string, object> q)
         {
             var op = Str(q, "op");
+            if (op.StartsWith("setup")) return (Settings ?? throw new InvalidOperationException("Settings are not available.")).Handle(q); // not under the lock: it may wait for a file
             if (op.StartsWith("effect") && op != "effect.all" || op == "event") return Effects(op, q);
             lock (_gate)
             {
@@ -448,7 +450,7 @@ namespace GoveeDreamView
             ["devices"] = _store.Devices.Select(d => new Dictionary<string, object>
             {
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
-                ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
+                ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["screen"] = Settings?.Screen == true && d.Id == OledScreen.Keyboard, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
                 ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["vivid"] = d.Vivid, ["tuned"] = _ambient != null && _ambient.Supports(d.Ip, d.Sku),
                 ["look"] = Show(d.Look, Following(d))
             }).ToList(),
