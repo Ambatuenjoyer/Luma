@@ -402,7 +402,7 @@ def main(apk):
     pc.change('activity.changed', activity={'unusual': [{'id': 7, 'title': 'Drive D:', 'text': 'Only 8.2 GB of 931.5 GB free', 'open': True}]})
     find('Drive D:')
     ok('says that a drive is full')
-    tap('Put away')
+    tap('Drive D:')
     wait(lambda: not any('Drive D:' in t for n in screen() for t in n[0]), 'and is quiet once somebody has seen it')
     tap('Apps')
     find('Apps on this tablet'); find('Settings')
