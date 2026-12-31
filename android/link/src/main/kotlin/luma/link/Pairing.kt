@@ -33,4 +33,8 @@ internal fun proof(code: String, vararg parts: String): String = Mac.getInstance
     doFinal(parts.joinToString("\n").toByteArray()).hex()
 }
 
+/** The six digits both screens show, see docs/CORE.md. */
+internal fun number(pin: String, name: String, own: String, theirs: String) =
+    "%06d".format(java.util.Locale.ROOT, proof(own, "luma-pair-number-v1", pin, theirs, name).take(8).toLong(16) % 1_000_000)
+
 internal fun same(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())

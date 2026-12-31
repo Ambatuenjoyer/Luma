@@ -473,6 +473,7 @@ class Shell {
       SetTimer(hub, TimerExplorer, 15, nullptr);
     }
     search = std::make_unique<Search>(*this);
+    model.version = Finder::version();
     if (!smoke) search->finder.refresh();
     media = std::make_unique<luma::Media>(hub);
     ask_bluetooth(hub);
@@ -937,7 +938,7 @@ class Shell {
     if (flyout) { close_flyout(); if (same) return; }
     else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
     search->close();
-    auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : page == Page::Activity ? Act::Activity : Act::Quick;
+    auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : page == Page::Activity ? Act::Activity : page == Page::Settings ? Act::LumaSettings : Act::Quick;
     if (from != Act::None) button = from;
     float k = GetDpiForWindow(b.wnd) / 96.f;
     RECT r;
@@ -978,13 +979,30 @@ class Shell {
     return Lights::set_fx(model.fx.id, key, value, model.fx.light, model.page == Page::Setup ? L"setup.set" : L"effect.set");
   }
   std::wstring fx_ask(wchar_t const* op) { return model.fx.light.empty() ? Lights::make(op, model.fx.id) : Lights::make(op, model.fx.id, L"light", Lights::text(model.fx.light)); }
-  // The settings pages of the lighting engine: "main" leads to the others.
+  std::vector<std::wstring> setup_path; // The settings pages that were opened on the way to this one, which is the last.
+  // The settings pages of the Agent: "main" leads to those of the lights, "devices" to those of paired devices.
   void open_setup(std::wstring const& id, bool forward = true) {
     if (!flyout) return;
-    if (model.page != Page::Setup) model.setup_from = model.page == Page::Device ? Page::Device : Page::Lights;
+    if (model.page != Page::Setup) { model.setup_from = model.page == Page::Device || model.page == Page::Settings ? model.page : Page::Lights; setup_path.clear(); }
+    if (forward) { if (id == L"main") setup_path.clear(); setup_path.push_back(id); }
     model.fx = {}; model.fx.id = id;
     go(Page::Setup, forward);
     ask(Lights::make(L"setup", id));
+  }
+  void show_displays() { // The monitor profiles are a window of Luma Agent.
+    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\Luma.Agent.v1.Displays");
+    if (signal) { SetEvent(signal); CloseHandle(signal); }
+    else notice(L"Displays unavailable", L"Start Luma Agent and try again");
+  }
+  void luma_setting(int row) { // The rows of Painter::LumaRows.
+    switch (row) {
+      case 0: open_setup(L"main"); break;
+      case 1: AllowSetForegroundWindow(ASFW_ANY); close_flyout(); show_displays(); break;
+      case 2: open_setup(L"devices"); break;
+      case 3: go(Page::Weather, true); if (model.weather.place.empty()) { type(); redraw(); } break;
+      case 4: close_flyout(); update(); break;
+      case 5: close_flyout(); luma::start(L"ms-settings:"); break;
+    }
   }
   // For a file that belongs to a settings page or an effect. The panel closes meanwhile, so the answer comes as a notice.
   static void pick_file(HWND w, wchar_t const* title, wchar_t const* kinds, std::function<std::wstring(std::wstring const&)> request) {
@@ -1265,13 +1283,16 @@ class Shell {
         if (flyout && model.weather.place.empty()) { type(); redraw(); }
         break;
       case Act::Settings: open(L"ms-settings:"); break;
+      case Act::LumaSettings: drop(Page::Settings); break;
+      case Act::LumaSetting: luma_setting(h.arg); break;
       case Act::Back:
         if (model.page == Page::Setup) {
-          if (model.fx.id != L"main" && model.setup_from != Page::Device) open_setup(L"main", false);
-          else go(model.setup_from == Page::Device && here ? Page::Device : Page::Lights, false);
+          if (!setup_path.empty()) setup_path.pop_back();
+          if (!setup_path.empty()) open_setup(std::wstring(setup_path.back()), false);
+          else go(model.setup_from == Page::Device && !here ? Page::Lights : model.setup_from, false);
           break;
         }
-        go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes || model.page == Page::Removed ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
+        go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes || model.page == Page::Removed ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : model.root == Page::Settings ? Page::Settings : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
       case Act::LightOpen: if (light_ok) open_device(h.arg); break;
       case Act::LightToggle: if (light_ok) { auto& l = set[h.arg]; l.on = !l.on; if (!l.on) l.follow = false; light(h.arg, L"on", Lights::flag(l.on)); redraw(); } break;
@@ -1297,6 +1318,7 @@ class Shell {
       case Act::SetupDo: if (ok(model.fx.settings)) {
         auto s = model.fx.settings[h.arg];
         if (s.type == L"firewall") { close_flyout(); allow_firewall(hub); }
+        else if (s.type == L"file" && s.key == L"program") pick_file(hub, L"A program your devices may open", L"Programs\0*.exe\0", [id = model.fx.id, key = s.key](auto& file) { return Lights::press(id, key, file); });
         else if (s.type == L"file") pick_file(hub, L"GIF for the keyboard's screen (128 x 40 fits exactly)", L"GIF\0*.gif\0", [id = model.fx.id, key = s.key](auto& file) { return Lights::press(id, key, file); });
         else { AllowSetForegroundWindow(ASFW_ANY); ask(Lights::press(model.fx.id, s.key)); } // It may open a window of its own.
       } break;
@@ -1657,7 +1679,7 @@ class Shell {
         if (!r->online) { s.requests.clear(); s.naming_new = false; }
         if (r->about) {
           auto& d = s.model;
-          if (r->fx.picked) s.notice(L"Keyboard screen", r->fx.note);
+          if (r->fx.picked) s.notice(r->fx.title, r->fx.note);
           if (r->about == 1) { d.effects = std::move(r->effects); std::stable_partition(d.effects.begin(), d.effects.end(), [](auto& e) { return e.favorite; }); }
           else if (s.drag < 0 && s.requests.empty() && (d.page == Page::Effect || d.page == Page::Setup) && d.fx.id == r->fx.id && d.fx.light == r->fx.light) d.fx = std::move(r->fx);
           else if (d.page == Page::Effects && s.requests.empty() && std::none_of(d.effects.begin(), d.effects.end(), [&](auto& e) { return e.id == r->fx.id; })) s.requests.push_back(Lights::make(L"effects")); // just added
@@ -1676,7 +1698,11 @@ class Shell {
         auto& d = s.model;
         d.removed = std::move(r->removed);
         if (d.page == Page::Removed && d.removed.empty()) d.page = Page::Lights;
-        if (d.page == Page::Setup && !r->online) d.page = Page::Lights;
+        if (d.page == Page::Setup && !r->online) {
+          bool devices = d.fx.id.starts_with(L"devices");
+          d.page = devices ? Page::Settings : Page::Lights; // The page of the lights says what is missing.
+          if (devices) s.notice(L"Devices unavailable", L"Start Luma Agent and try again");
+        }
         d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty; d.gaming = r->gaming; d.game = r->game;
         d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
         d.match = r->match;
@@ -1811,7 +1837,7 @@ class Shell {
             s.open_setup(L"main");
             break;
           }
-          s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : wp == 9 ? Page::Activity : Page::Overview);
+          s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : wp == 9 ? Page::Activity : wp == 11 ? Page::Settings : Page::Overview);
           break;
         }
         return 0;
@@ -2018,15 +2044,10 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
-  if (f.target == DisplayProfiles || f.target == PairedDevices) {
-    bool displays = f.target == DisplayProfiles;
-    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, displays ? L"Local\\Luma.Agent.v1.Displays" : L"Local\\Luma.Agent.v1.Devices");
-    if (signal) { SetEvent(signal); CloseHandle(signal); }
-    else shell.notice(displays ? L"Displays unavailable" : L"Devices unavailable", L"Start Luma Agent and try again");
-    return;
-  }
-  if (f.target == LightingSettings) {
-    for (auto& b : shell.bars) if (b->primary) { shell.toggle_flyout(*b, Page::Lights); break; }
+  if (f.target == DisplayProfiles) { shell.show_displays(); return; }
+  if (f.target == LumaSettings || f.target == PairedDevices) {
+    shell.act({{}, Act::LumaSettings});
+    if (f.target == PairedDevices && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(L"devices");
     return;
   }
   if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
@@ -2514,6 +2535,8 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   panel(L"flyout-overview-lights");
   m.page = Page::Outputs; panel(L"flyout-outputs"); m.page = Page::Weather; panel(L"flyout-weather");
   m.page = Page::Lights; panel(L"flyout-lights-sample");
+  m.version = L"Luma 1.2.3"; m.lights[2].screen = true; m.page = Page::Settings; panel(L"flyout-settings"); m.lights[2].screen = false;
+  m.root = Page::Settings; m.page = Page::Weather; panel(L"flyout-settings-weather"); m.root = Page::Overview;
   m.page = Page::Device; m.device = 0; m.hue = .02f; m.sat = .88f; panel(L"flyout-device-sample");
   m.device = 4; panel(L"flyout-device-dream");
   m.device = 2; m.typing = true; m.field = L"Desk"; panel(L"flyout-device-effect");
@@ -2534,6 +2557,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     m.fx = {L"keyboard", L"Keyboard screen"}; add(L"boolean", L"Play a GIF", L"", 1); add(L"file", L"Choose a GIF"); add(L"boolean", L"Fill the screen, cut off the edges"); add(L"text", L"Now", L"playing"); panel(L"flyout-setup-keyboard");
     m.fx = {L"color", L"Color tone"}; add(L"number", L"Brightness of the bars (%)", L"", 80); add(L"number", L"Gamma", L"", .85); m.fx.settings.back().max = 5; m.fx.settings.back().step = .05; add(L"combobox", L"Monitor", L"1: 5120 x 1440"); panel(L"flyout-setup-color");
     m.fx = {L"calibrate", L"Camera calibration"}; m.fx.note = L"Accept the security warning there and allow the camera. Turn the phone sideways."; add(L"headline", L"https://192.168.100.100:8443/", L"Open this on your phone, in the same Wi-Fi"); add(L"button", L"Stop"); panel(L"flyout-setup-calibrate");
+    m.fx = {L"devices", L"Tablet and phone"}; m.fx.note = L"Windows treats this network as public and blocks your devices. At home, set it to private there:"; add(L"boolean", L"Allow access from your network", L"", 1); add(L"text", L"Address", L"192.168.100.100:17644"); add(L"button", L"Open the network in Windows settings"); add(L"headline", L"7K3M-Q2ZD-81VX", L"Type this on your device within five minutes"); add(L"button", L"Withdraw the code"); add(L"page", L"Paired devices", L"1 device"); add(L"page", L"Programs they may open", L"2 programs"); panel(L"flyout-setup-devices");
     m.fx = effect; m.page = Page::Device; m.device = 2; m.lights[2].screen = m.lights[2].usb = true; panel(L"flyout-device-keyboard"); m.lights[2].screen = m.lights[2].usb = false; m.page = Page::Effect;
   }
   m.fx.light = m.lights[3].id = L"four"; m.fx.own = true; panel(L"flyout-effect-one"); m.fx.light.clear();
@@ -2648,7 +2672,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     GetWindowThreadProcessId(w, &pid);
     AllowSetForegroundWindow(pid);
     auto page = after(L"--open");
-    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"light-settings" ? 10 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : page == L"activity" ? 9 : 0, 0);
+    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"light-settings" ? 10 : page == L"settings" ? 11 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : page == L"activity" ? 9 : 0, 0);
     return 0;
   }
   wchar_t exe[MAX_PATH]{};
@@ -2671,7 +2695,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     shell.go(Page::Lights, true); shell.go(Page::Scenes, true); shell.go(Page::Overview, false);
     shell.show_volume();
     shell.notice(L"Test", L"12:00");
-    for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Activity, Page::Overview}) {
+    for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Activity, Page::Settings, Page::Overview}) {
       shell.toggle_flyout(*b, p);
       if (!shell.flyout || shell.model.page != p) return 8;
       if (p == Page::Activity) for (int tab : {1, 2, 3, 0}) { shell.act({{}, Act::ActivityTab, tab}); shell.paint_flyout(); }

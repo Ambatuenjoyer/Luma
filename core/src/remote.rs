@@ -5,6 +5,11 @@
 //! end. Core shows a short-lived code. Both sides send an HMAC keyed with that
 //! code over the certificate they see. Somebody in the middle has another
 //! certificate and cannot produce either proof. Afterwards the device pins it.
+//!
+//! The other way needs no code. The device asks, both screens show the same six
+//! digits, and the owner presses Allow on the PC. The digits come from the
+//! certificate and a random number of each side. The device commits to its own
+//! before it sees Core's, so nobody in between can steer towards equal digits.
 use super::*;
 use axum::{
     extract::State,
@@ -28,7 +33,12 @@ const ATTEMPTS: u8 = 5;
 // Without letters that are easy to misread. 12 characters are 60 bits, too
 // many to search in the five minutes before a code expires.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const SCOPES: [&str; 7] = ["read", "apps", "media", "lighting", "display", "audio", "scripts"];
+const SCOPES: [&str; 8] = ["read", "apps", "media", "lighting", "display", "audio", "scripts", "sleep"];
+// What Allow on the PC gives. Scripts are only for a code made for them.
+const ALLOWED: [&str; 7] = ["read", "apps", "media", "lighting", "display", "audio", "sleep"];
+/// How long the question stays on the PC, and how long a device may take to get there.
+const QUESTION_TIME: Duration = Duration::from_secs(90);
+const CONFIRM_TIME: Duration = Duration::from_secs(10);
 
 /// Marks requests that came in over the network.
 #[derive(Clone)]
@@ -58,7 +68,56 @@ struct Offer {
     attempts: u8,
 }
 
+struct Question {
+    /// Of the secret that only the asking device has.
+    key: Vec<u8>,
+    name: String,
+    commitment: String,
+    nonce: String,
+    shown: bool,
+    until: Instant,
+}
+
+/// One question at a time. A refused or ignored one makes the next one wait, longer each time.
+#[derive(Default)]
+struct Gate {
+    open: Option<Question>,
+    next: Option<Instant>,
+    refused: u32,
+}
+
+impl Gate {
+    fn tidy(&mut self, at: Instant) {
+        if self.open.as_ref().is_some_and(|q| q.until <= at) && self.open.take().unwrap().shown {
+            self.refuse(at);
+        }
+    }
+
+    fn refuse(&mut self, at: Instant) {
+        self.open = None;
+        self.next = Some(at + Duration::from_secs((30 << self.refused.min(7)).min(3600)));
+        self.refused += 1;
+    }
+
+    /// Seconds to wait, if it is too early for a question.
+    fn wait(&mut self, at: Instant) -> Option<u64> {
+        self.tidy(at);
+        let until = match &self.open {
+            Some(q) => Some(q.until),
+            None => self.next.filter(|n| *n > at),
+        }?;
+        Some((until - at).as_secs() + 1)
+    }
+
+    fn mine(&mut self, key: &str, at: Instant) -> Option<&mut Question> {
+        self.tidy(at);
+        let key = db::digest(key);
+        self.open.as_mut().filter(|q| bool::from(q.key.ct_eq(&key)))
+    }
+}
+
 pub struct Remote {
+    gate: Mutex<Gate>,
     tls: Arc<rustls::ServerConfig>,
     fingerprint: String,
     changed: Notify,
@@ -127,6 +186,7 @@ impl Remote {
             fingerprint,
             changed: Notify::new(),
             offer: Mutex::new(None),
+            gate: Mutex::default(),
             status: Mutex::new(json!({"listening":null,"error":null})),
         })
     }
@@ -276,7 +336,12 @@ pub async fn serve(core: Core) -> Result<()> {
         tracing::info!("listening for paired devices");
         let mut connections = tokio::task::JoinSet::new();
         let app = router(core.clone());
-        let mut check = tokio::time::interval(Duration::from_secs(20));
+        let mut check = tokio::time::interval(Duration::from_secs(10));
+        let beacon = tokio::net::UdpSocket::bind((adapter.address, 0)).await.ok();
+        if let Some(b) = &beacon {
+            let _ = b.set_broadcast(true);
+        }
+        let here = format!("luma-core 1 {}", core.remote.fingerprint);
         loop {
             tokio::select! {
                 accepted=listener.accept()=>{
@@ -289,7 +354,11 @@ pub async fn serve(core: Core) -> Result<()> {
                     connections.spawn(connection(core.remote.tls.clone(),app.clone(),stream));
                 }
                 Some(_)=connections.join_next()=>{}
-                _=check.tick()=>if find().as_ref()!=Some(&adapter) {break;},
+                _=check.tick()=>{
+                    if find().as_ref()!=Some(&adapter) {break;}
+                    // A device that knocks again and again would wake a sleeping PC. So it listens for this instead.
+                    if let Some(b)=&beacon {let _=b.send_to(here.as_bytes(),(adapter.broadcast,PORT)).await;}
+                }
                 _=core.remote.changed.notified()=>break,
             }
         }
@@ -329,6 +398,10 @@ async fn connection(tls: Arc<rustls::ServerConfig>, app: Router, stream: tokio::
 fn router(core: Core) -> Router {
     Router::new()
         .route("/v1/pair", post(pair))
+        .route("/v1/pair/request", post(request))
+        .route("/v1/pair/confirm", post(confirm))
+        .route("/v1/pair/result", post(result))
+        .route("/v1/pair/cancel", post(cancel))
         .layer(axum::extract::DefaultBodyLimit::max(2048))
         .with_state(core.clone())
         .merge(api::router(core))
@@ -383,14 +456,16 @@ fn claim(slot: &mut Option<Offer>, fingerprint: &str, request: &Pair) -> Option<
     None
 }
 
+fn valid(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && name.len() <= 64 && !name.chars().any(char::is_control)
+}
+
+fn long(hexadecimal: &str) -> bool {
+    unhex(hexadecimal).is_some_and(|n| n.len() == 32)
+}
+
 async fn pair(State(core): State<Core>, Json(request): Json<Pair>) -> Response {
-    let name = request.name.trim();
-    if name.is_empty()
-        || name != request.name
-        || name.len() > 64
-        || name.chars().any(char::is_control)
-        || !unhex(&request.nonce).is_some_and(|n| n.len() == 32)
-    {
+    if !valid(&request.name) || !long(&request.nonce) {
         return fail(StatusCode::BAD_REQUEST, "invalid_device");
     }
     let claimed = claim(
@@ -401,31 +476,164 @@ async fn pair(State(core): State<Core>, Json(request): Json<Pair>) -> Response {
     let Some(offer) = claimed else {
         return fail(StatusCode::FORBIDDEN, "wrong_or_expired_code");
     };
-    let (Ok(token), Ok(random)) = (db::secret(), db::secret()) else {
-        return fail(StatusCode::INTERNAL_SERVER_ERROR, "rng");
-    };
-    let id = format!("tablet-{}", &random[..12]);
-    let (key, hash) = (id.clone(), db::digest(&token));
-    let (label, scopes) = (request.name.clone(), serde_json::to_string(&offer.scopes).unwrap());
-    let saved = core
-        .store
-        .run(move |db| {
-            let tx = db.transaction()?;
-            tx.execute("INSERT INTO clients VALUES(?,?,?)", (&key, hash, scopes))?;
-            tx.execute("INSERT INTO network_clients VALUES(?,?,?)", (&key, label, now()))?;
-            tx.commit()?;
-            Ok(())
-        })
-        .await;
-    if saved.is_err() {
+    let Ok((id, token)) = admit(&core, request.name, &offer.scopes).await else {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, "cannot_pair");
-    }
-    core.change("device.paired", json!(id), |_| {});
+    };
     let proof = prove(
         &offer.code,
         &["luma-pair-core-v1", &core.remote.fingerprint, &request.nonce, &token],
     );
     Json(json!({"id":id,"token":token,"proof":hex(&proof),"scopes":offer.scopes})).into_response()
+}
+
+async fn admit(core: &Core, name: String, scopes: &[String]) -> Result<(String, String)> {
+    let (token, random) = (db::secret()?, db::secret()?);
+    let id = format!("tablet-{}", &random[..12]);
+    let (key, hash) = (id.clone(), db::digest(&token));
+    let scopes = serde_json::to_string(scopes)?;
+    core.store
+        .run(move |db| {
+            let tx = db.transaction()?;
+            tx.execute("INSERT INTO clients VALUES(?,?,?)", (&key, hash, scopes))?;
+            tx.execute("INSERT INTO network_clients VALUES(?,?,?)", (&key, name, now()))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    core.change("device.paired", json!(id), |_| {});
+    Ok((id, token))
+}
+
+/// The six digits on both screens.
+fn number(fingerprint: &str, name: &str, device: &str, core: &str) -> String {
+    let mac = prove(device, &["luma-pair-number-v1", fingerprint, core, name]);
+    format!("{:06}", u32::from_be_bytes(mac[..4].try_into().unwrap()) % 1_000_000)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ask {
+    name: String,
+    commitment: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Step {
+    request: String,
+    #[serde(default)]
+    nonce: Option<String>,
+}
+
+async fn request(State(core): State<Core>, Json(ask): Json<Ask>) -> Response {
+    if !valid(&ask.name) || !long(&ask.commitment) {
+        return fail(StatusCode::BAD_REQUEST, "invalid_device");
+    }
+    let (Ok(key), Ok(nonce)) = (db::secret(), db::secret()) else {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "rng");
+    };
+    let mut gate = core.remote.gate.lock().unwrap();
+    let at = Instant::now();
+    if let Some(seconds) = gate.wait(at) {
+        return (StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"status":"failed","error":"ask_later","retry_in":seconds}))).into_response();
+    }
+    // Also between questions that never got as far as the screen. Trying for equal digits takes far too long.
+    gate.next = Some(at + Duration::from_secs(2));
+    gate.open = Some(Question {
+        key: db::digest(&key),
+        name: ask.name,
+        commitment: ask.commitment.to_ascii_lowercase(),
+        nonce: nonce.clone(),
+        shown: false,
+        until: at + CONFIRM_TIME,
+    });
+    Json(json!({"request":key,"nonce":nonce})).into_response()
+}
+
+async fn confirm(State(core): State<Core>, Json(step): Json<Step>) -> Response {
+    let device = step.nonce.unwrap_or_default();
+    let (name, digits) = {
+        let mut gate = core.remote.gate.lock().unwrap();
+        let at = Instant::now();
+        let Some(q) = gate.mine(&step.request, at).filter(|q| !q.shown) else {
+            return fail(StatusCode::GONE, "request_expired");
+        };
+        if !long(&device) || hex(&db::digest(&device)) != q.commitment {
+            gate.open = None;
+            return fail(StatusCode::BAD_REQUEST, "invalid_device");
+        }
+        q.shown = true;
+        q.until = at + QUESTION_TIME;
+        (q.name.clone(), number(&core.remote.fingerprint, &q.name, &device, &q.nonce))
+    };
+    let shown = question(json!({"op":"pairing.ask","id":label(&step.request),"name":name,
+        "number":digits,"seconds":QUESTION_TIME.as_secs()})).await;
+    if !shown.is_ok_and(|r| r["accepted"] == true) {
+        let mut gate = core.remote.gate.lock().unwrap();
+        if gate.mine(&step.request, Instant::now()).is_some() {
+            gate.open = None;
+        }
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "agent_unreachable");
+    }
+    Json(json!({"expires_in":QUESTION_TIME.as_secs()})).into_response()
+}
+
+/// Names the question to Agent. The secret itself stays between Core and the device.
+fn label(request: &str) -> String {
+    hex(&db::digest(request))[..32].into()
+}
+
+async fn question(message: Value) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(4), agent(message)).await?
+}
+
+async fn result(State(core): State<Core>, Json(step): Json<Step>) -> Response {
+    let mine = |core: &Core| core.remote.gate.lock().unwrap()
+        .mine(&step.request, Instant::now()).filter(|q| q.shown).map(|q| q.name.clone());
+    if mine(&core).is_none() {
+        return fail(StatusCode::GONE, "request_expired");
+    }
+    let answer = question(json!({"op":"pairing.answer","id":label(&step.request)})).await;
+    match answer.as_ref().ok().and_then(|r| r["answer"].as_str()) {
+        Some("allowed") => {}
+        Some("waiting") => return Json(json!({"status":"waiting"})).into_response(),
+        Some(_) => {
+            let mut gate = core.remote.gate.lock().unwrap();
+            if gate.mine(&step.request, Instant::now()).is_some() {
+                gate.refuse(Instant::now());
+            }
+            return fail(StatusCode::FORBIDDEN, "declined");
+        }
+        // Agent may be restarting. The question ends by itself.
+        None => return Json(json!({"status":"waiting"})).into_response(),
+    }
+    // Whoever takes the question gets the only token.
+    let taken = {
+        let mut gate = core.remote.gate.lock().unwrap();
+        gate.mine(&step.request, Instant::now()).is_some().then(|| std::mem::take(&mut *gate)).and_then(|g| g.open)
+    };
+    let Some(q) = taken else {
+        return fail(StatusCode::GONE, "request_expired");
+    };
+    let scopes = ALLOWED.map(String::from);
+    match admit(&core, q.name, &scopes).await {
+        Ok((id, token)) => Json(json!({"status":"ok","id":id,"token":token,"scopes":scopes})).into_response(),
+        Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "cannot_pair"),
+    }
+}
+
+async fn cancel(State(core): State<Core>, Json(step): Json<Step>) -> StatusCode {
+    {
+        let mut gate = core.remote.gate.lock().unwrap();
+        if gate.mine(&step.request, Instant::now()).is_none() {
+            return StatusCode::NO_CONTENT;
+        }
+        gate.open = None;
+        gate.next = Some(Instant::now() + Duration::from_secs(5));
+    }
+    let _ = question(json!({"op":"pairing.drop","id":label(&step.request)})).await;
+    StatusCode::NO_CONTENT
 }
 
 async fn status(State(core): State<Core>) -> Response {
@@ -480,6 +688,10 @@ async fn configure(State(core): State<Core>, Json(next): Json<Config>) -> Status
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
     *core.remote.offer.lock().unwrap() = None;
+    let gate = std::mem::take(&mut *core.remote.gate.lock().unwrap());
+    if let Some(q) = gate.open.filter(|q| q.shown) {
+        let _ = question(json!({"op":"pairing.drop","id":&hex(&q.key)[..32]})).await;
+    }
     core.remote.changed.notify_one();
     StatusCode::NO_CONTENT
 }
@@ -491,7 +703,7 @@ struct Invite {
 }
 
 async fn invite(State(core): State<Core>, Json(invite): Json<Invite>) -> Response {
-    // Power is left out: Agent asks for approval at the PC, so it could not work from afar.
+    // Power is left out: Agent asks for approval at the PC, so it could not work from afar. Sleep alone can be given.
     if !invite.scopes.iter().any(|s| s == "read")
         || invite.scopes.len() > SCOPES.len()
         || !invite.scopes.iter().all(|s| SCOPES.contains(&s.as_str()))
@@ -576,6 +788,32 @@ mod tests {
             hex(&prove("0123456789AB", &["luma-pair-device-v1", "aa", "bb", "Tablet"])),
             "5912fc7c981e714f5ab870570feff60781737d53fe3b963d8e65d218e3b599db"
         );
+    }
+
+    #[test]
+    fn known_number() {
+        assert_eq!(number("aa", "Tablet", "bb", "cc"), "609829");
+        assert_ne!(number("ab", "Tablet", "bb", "cc"), number("aa", "Tablet", "bb", "cc"));
+    }
+
+    #[test]
+    fn questions_come_one_at_a_time_and_less_often_after_a_no() {
+        let at = Instant::now();
+        let later = |s| at + Duration::from_secs(s);
+        let open = |shown, until| Some(Question { key: db::digest("key"), name: "Tablet".into(),
+            commitment: String::new(), nonce: String::new(), shown, until });
+        let mut gate = Gate { open: open(true, later(90)), ..Default::default() };
+        assert!(gate.wait(at).is_some());
+        assert!(gate.mine("other", at).is_none() && gate.mine("key", at).is_some());
+        // Nobody answered.
+        assert!(gate.mine("key", later(90)).is_none());
+        assert_eq!(gate.wait(later(90)), Some(31));
+        assert_eq!(gate.wait(later(121)), None);
+        gate.refuse(later(121));
+        assert_eq!(gate.wait(later(121)), Some(61));
+        // A device that never got to the screen costs nothing.
+        let mut gate = Gate { open: open(false, later(10)), ..Default::default() };
+        assert_eq!(gate.wait(later(10)), None);
     }
 
     #[test]

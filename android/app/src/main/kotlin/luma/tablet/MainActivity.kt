@@ -5,6 +5,7 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -33,8 +34,20 @@ enum class Tab(val title: String, val icon: String) {
     Home("Home", "home"), Deck("Deck", "layout-grid"), Games("Games", "device-gamepad-2"), Activity("Activity", "activity"), Apps("Apps", "apps"), Settings("Settings", "settings")
 }
 
-/** Dim still takes touches, so a deck button works with one touch. Rest shows a clock, and the first touch only ends it. */
-enum class Quiet { No, Dim, Rest }
+/**
+ * Dim still takes touches, so a deck button works with one touch. Show is the picture of what runs on the PC,
+ * Rest only a clock. There the first touch only ends it.
+ */
+enum class Quiet { No, Dim, Show, Rest }
+
+private const val HOUR = 3_600_000L
+/** What to do after [still] milliseconds without a touch, when [limit] are allowed. A running game keeps its picture. */
+fun quiet(still: Long, limit: Long, picture: Boolean, subject: Boolean, game: Boolean): Quiet = when {
+    limit == 0L || still < limit -> Quiet.No
+    picture && subject && (game || still < maxOf(limit * 2, HOUR)) -> Quiet.Show
+    !picture && still < limit * 2 -> Quiet.Dim
+    else -> Quiet.Rest
+}
 
 class MainActivity : ComponentActivity() {
     private var touched = 0L
@@ -70,10 +83,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun alive() { touched = SystemClock.elapsedRealtime(); settle() }
+    private fun alive() { touched = SystemClock.elapsedRealtime(); hub.touched(); settle() }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) swallow = quiet == Quiet.Rest
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) swallow = quiet == Quiet.Rest || quiet == Quiet.Show
         alive()
         return swallow || super.dispatchTouchEvent(event)
     }
@@ -83,10 +96,12 @@ class MainActivity : ComponentActivity() {
     private fun settle() {
         val options = hub.options
         val still = SystemClock.elapsedRealtime() - touched
-        val limit = options.dim * 60_000L
-        val next = if (limit == 0L || still < limit) Quiet.No else if (still < limit * 2) Quiet.Dim else Quiet.Rest
+        val state = hub.seen.state.takeIf { hub.seen.status == Status.Online || hub.seen.status == Status.Connecting }
+        val next = quiet(still, options.dim * 60_000L, options.picture, subject(state) != null, gameName(state) != null)
         quiet = next
-        val light = when (next) { Quiet.No -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE; Quiet.Dim -> .08f; Quiet.Rest -> .01f }
+        val light = when (next) { Quiet.No -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE; Quiet.Dim -> .08f; Quiet.Rest -> .01f
+            // Bright enough to see from the desk, and never brighter than the tablet was.
+            Quiet.Show -> (Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f).coerceIn(.05f, .4f) }
         if (window.attributes.screenBrightness != light) window.attributes = window.attributes.apply { screenBrightness = light }
         val plugged = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
         val keep = plugged && options.awake
@@ -102,6 +117,7 @@ fun shift(minute: Long): Pair<Int, Int> = listOf(0 to 0, 2 to 1, 4 to 2, 3 to 4,
 fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifier.fillMaxSize().background(Ground)) {
     val minute = ticking(60_000) / 60_000
     if (quiet == Quiet.Rest) return@Box Rest(hub, minute)
+    if (quiet == Quiet.Show) return@Box Showcase(hub, minute)
     val (x, y) = shift(minute)
     Box(Modifier.fillMaxSize().padding(20.dp).offset(x.dp, y.dp)) {
         if (hub.pairing == null) {
@@ -109,11 +125,12 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
             // As the home screen the way out has to exist before pairing as well.
             Box(Modifier.align(Alignment.TopEnd)) { Push(if (tab == Tab.Apps) "Back" else "Tablet apps", icon = if (tab == Tab.Apps) "chevron-left" else "apps") { go(if (tab == Tab.Apps) Tab.Home else Tab.Apps) } }
         } else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(20.dp)) {
-            Column(Modifier.width(84.dp).fillMaxHeight().verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-                for (t in Tab.entries) Column(Modifier.fillMaxWidth().height(76.dp).semantics { selected = t == tab; contentDescription = t.title }.touch(label = t.title, rest = if (t == tab) Raised else Ground) { go(t) },
+            Column(Modifier.width(84.dp).fillMaxHeight()) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { for (t in Tab.entries) Column(Modifier.fillMaxWidth().height(76.dp).semantics { selected = t == tab; contentDescription = t.title }.touch(label = t.title, rest = if (t == tab) Raised else Ground) { go(t) },
                     Arrangement.Center, Alignment.CenterHorizontally) {
                     Icon(t.icon, 26.dp, if (t == tab) Ink else Soft); Spacer(Modifier.height(6.dp)); Words(t.title, 12.sp, if (t == tab) Ink else Soft)
-                }
+                } }
+                Power(hub)
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when (tab) {
@@ -126,12 +143,39 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
                 }
             }
         }
+        if (hub.sleepy) Over("Put the PC to sleep?", "Programs stay open. Wake PC brings it back.") {
+            Push("Cancel", Modifier.weight(1f)) { hub.sleepy = false }
+            Push("Sleep", Modifier.weight(1f), "moon", strong = true) { hub.sleepPc() }
+        }
+        if (hub.pairing != null && hub.asking) Box(Modifier.fillMaxSize().touch(label = "Behind") { }.background(Ground.copy(alpha = .75f)), Alignment.Center) { Card(pad = 32.dp) { Asking(hub) } }
         hub.note?.let { note ->
             LaunchedEffect(note) { delay(5000); if (hub.note == note) hub.note = null }
             Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).widthIn(max = 720.dp).touch(label = "Close", rest = Lifted) { hub.note = null }.padding(20.dp, 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Icon(if (note.good) "check" else "alert-triangle", 20.dp, if (note.good) Good else Bad); Words(note.text, 15.sp, lines = 3)
             }
         }
+    }
+}
+
+/** Always in the same corner: sleep while the PC is on, wake while it is not. */
+@Composable
+private fun Power(hub: Hub) {
+    val online = hub.seen.status == Status.Online
+    val text = if (online) "Sleep PC" else if (hub.waking != 0L) "Waking" else "Wake PC"
+    val on = if (online) simple.last() !in hub.busy else hub.waking == 0L && hub.pairing?.mac != null && hub.seen.status != Status.Refused
+    Column(Modifier.fillMaxWidth().height(76.dp).semantics { contentDescription = text }.touch(on, text, rest = if (!online && on) Raised else Ground) { if (online) hub.sleepy = true else hub.wakePc() },
+        Arrangement.Center, Alignment.CenterHorizontally) {
+        val color = if (!on) Faint else if (online) Soft else Ink
+        Icon(if (online) "moon" else "power", 26.dp, color); Spacer(Modifier.height(6.dp)); Words(text, 12.sp, color)
+    }
+}
+
+/** A question above everything else. */
+@Composable
+private fun Over(title: String, text: String, answers: @Composable RowScope.() -> Unit) = Box(Modifier.fillMaxSize().touch(label = "Behind") { }.background(Ground.copy(alpha = .75f)), Alignment.Center) {
+    Card(Modifier.width(460.dp), pad = 28.dp) {
+        Words(title, 22.sp); Spacer(Modifier.height(8.dp)); Words(text, 15.sp, Soft, lines = 2); Spacer(Modifier.height(24.dp))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), content = answers)
     }
 }
 
