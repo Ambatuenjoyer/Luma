@@ -14,7 +14,7 @@ namespace GoveeDreamView
     {
         private readonly LightHub hub;
         private readonly LumaPipe pipe;
-        private readonly DisplayPanel displays;
+        private readonly DisplayPages displays;
         private readonly PairingPrompt pairing;
         internal readonly Activity Activity = new Activity();
         private readonly int session = Process.GetCurrentProcess().SessionId;
@@ -28,8 +28,9 @@ namespace GoveeDreamView
         public SessionAgent(LightHub lights, SynchronizationContext ui)
         {
             hub = lights;
-            displays = new DisplayPanel(ui);
-            hub.Devices = new DevicePages().Handle;
+            displays = new DisplayPages(ui, () => Tell(26));
+            var devices = new DevicePages();
+            hub.Pages = q => (q["id"] as string).StartsWith("displays") ? displays.Ask(q) : devices.Handle(q);
             pairing = new PairingPrompt(ui);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
@@ -111,9 +112,7 @@ namespace GoveeDreamView
                         return new { scene = result["scene"], dirty = result["dirty"] };
                     case "lighting.settings":
                         // The settings are pages of Luma's own lighting panel, so the shell has to run.
-                        var shell = FindWindow("LumaHub", null);
-                        if (shell == IntPtr.Zero) return new { error = "shell_unavailable" };
-                        PostMessage(shell, 0x8000 + 21, (IntPtr)10, IntPtr.Zero); // WM_OPEN in shell/main.cpp
+                        if (!Tell(10)) return new { error = "shell_unavailable" };
                         return new { requested = true };
                     case "app.launch":
                         lock (launched)
@@ -167,6 +166,13 @@ namespace GoveeDreamView
                 }
             }
             catch (Exception ex) { Log.Write("Agent: " + ex.GetType().Name); return new { error = "agent_failed" }; }
+        }
+
+        // Opens a page or shows a notice in the shell: WM_OPEN in shell/main.cpp.
+        private static bool Tell(int what)
+        {
+            var shell = FindWindow("LumaHub", null);
+            return shell != IntPtr.Zero && PostMessage(shell, 0x8000 + 21, (IntPtr)what, IntPtr.Zero);
         }
 
         private static bool Confirm(string op)
