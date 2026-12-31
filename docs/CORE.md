@@ -283,7 +283,7 @@ A finding compares the last 14 days with the months before them, for programs, g
 
 ### Tablets the server manages
 
-A tablet that has allowed it at its own settings ([TABLET.md](TABLET.md#managed-by-luma-server)) can be managed by the server over adb. Core only passes on what the owner asks for, and the server knows a fixed list of things: `{"op":"open","app":"com.example"}`, `disable`, `enable` and `remove`; `brightness` and `size` in percent and `timeout` in minutes, with `value`; `auto_brightness`, `dark`, `animations`, `rotate` and `auto` (keep Luma up to date there) with `on`; `screen_off` and `restart`. There is no way to run a command. Paired devices cannot reach any of this.
+A tablet that has allowed it at its own settings ([TABLET.md](TABLET.md#managed-by-luma-server)) can be managed by the server over adb. Core only passes on what the owner asks for, and the server knows a fixed list of things: `{"op":"open","app":"com.example"}`, `disable`, `enable` and `remove`; `brightness` and `size` in percent and `timeout` in minutes, with `value`; `auto_brightness`, `dark`, `animations`, `rotate`, `lock` (the lock screen, as long as it has no PIN) and `auto` (keep Luma up to date there) with `on`; `screen_off` and `restart`. There is no way to run a command. Paired devices cannot reach any of this.
 
 An answer of 204 means done, 202 that the tablet needs longer. `last` in `GET /server/tablets/{id}` then has how it went, with Android's own reason in `error`. The page is **Analytics server**, **Tablets it manages** in Luma's settings.
 

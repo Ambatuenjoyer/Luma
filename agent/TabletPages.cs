@@ -102,6 +102,7 @@ namespace GoveeDreamView
                 rows.Add(Item("boolean", "dark", "Dark theme", Flag(seen, "dark")));
                 rows.Add(Item("boolean", "animations", "Animations", Flag(seen, "animations")));
                 rows.Add(Item("boolean", "rotate", "Turn with the tablet", Flag(seen, "rotate")));
+                if (seen.ContainsKey("lock")) rows.Add(Item("boolean", "lock", "Lock screen", Flag(seen, "lock")));
                 return "Settings";
             }
             if (!id.StartsWith(AskedTablet)) throw new ArgumentException("Unknown page.");
@@ -141,7 +142,7 @@ namespace GoveeDreamView
             var tablet = Parts(id)[0];
             if (one.Value is bool on)
             {
-                bool known = id.StartsWith(AskedTablet) ? one.Key == "auto" : id.StartsWith(TabletSettings) && new[] { "auto_brightness", "dark", "animations", "rotate" }.Contains(one.Key);
+                bool known = id.StartsWith(AskedTablet) ? one.Key == "auto" : id.StartsWith(TabletSettings) && new[] { "auto_brightness", "dark", "animations", "rotate", "lock" }.Contains(one.Key);
                 if (!known) throw new ArgumentException("Unknown setting.");
                 Tablet(tablet, new { op = one.Key, on });
                 return;
