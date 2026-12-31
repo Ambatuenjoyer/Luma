@@ -211,6 +211,19 @@ def wait(want, what, seconds=20):
     print('ok   ', what, flush=True)
 
 
+def write(field, text):
+    """Types like a slow person. A simulated tablet loses keys while its keyboard is still opening."""
+    for _ in range(4):
+        tap(field)
+        time.sleep(2)
+        adb('shell', 'input keyevent MOVE_END ' + ' '.join(['DEL'] * 20))
+        for part in re.findall('.{1,3}', text):
+            adb('shell', 'input text ' + part)
+        if any(text in n[0] for n in screen()):
+            return adb('shell', 'input keyevent ENTER')
+    raise SystemExit(f'FAILED cannot type into "{field}"')
+
+
 def ok(what): print('ok   ', what, flush=True)
 
 
@@ -221,14 +234,12 @@ def main(apk):
     adb('shell', 'pm', 'clear', APP)
     adb('logcat', '-c', check=False)
     adb('shell', 'am', 'start', '-W', '-n', f'{APP}/luma.tablet.MainActivity')
-    find('Found at 10.0.2.2', 60)
+    find('Found', 60); find('10.0.2.2') # An emulator's own name server answers at .3 as well.
     ok('finds the PC by itself')
-    tap('Code, such as')
-    adb('shell', 'input text 0000-0000-0000'); adb('shell', 'input keyevent ENTER')
+    write('Code, such as', '0000-0000-0000')
     find('That code is wrong')
     ok('a wrong code is refused')
-    adb('shell', 'input keyevent ' + ' '.join(['DEL'] * 14))
-    adb('shell', 'input text 7k3m-q2zd-8lvx'); adb('shell', 'input keyevent ENTER')
+    write('Code, such as', '7k3m-q2zd-8lvx')
     find('Sample PC')
     find('34%')
     ok('paired, and shows what the PC measures')
