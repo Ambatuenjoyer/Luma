@@ -214,6 +214,18 @@ class Server(val pass: Pass) {
     suspend fun light(id: String, change: JsonObject) { runInterruptible(Dispatchers.IO) { http.ask(request("lights/$id").post(body(change)).build(), 10) } }
     /** Sends the wake-up call from the server, which is wired as a rule. */
     suspend fun wake() { runInterruptible(Dispatchers.IO) { http.ask(request("wake").post(body(JsonObject(emptyMap()))).build(), 10) } }
+    /** Whether the server manages this tablet, and has a connection to it. */
+    suspend fun managed(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("tablet").build(), 25) }
+    /** Lets the server manage this tablet through [port], or says where it is now. [pair] is the port and code Android shows the first time. */
+    suspend fun manage(port: Int, pair: Pair<Int, String>?, names: Map<String, String>) {
+        val about = buildJsonObject {
+            put("port", port)
+            if (pair != null) putJsonObject("pair") { put("port", pair.first); put("code", pair.second) }
+            putJsonObject("names") { names.forEach { (id, name) -> put(id, name) } }
+        }
+        runInterruptible(Dispatchers.IO) { http.ask(request("tablet").post(body(about)).build(), 45) }
+    }
+    suspend fun unmanage() { runInterruptible(Dispatchers.IO) { http.ask(request("tablet").delete().build(), 10) } }
     suspend fun leave() { runInterruptible(Dispatchers.IO) { http.ask(request("self").delete().build(), 5) } }
 
     fun close() {

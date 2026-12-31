@@ -91,6 +91,11 @@ class Store(context: Context, private val vault: Vault = KeystoreVault) {
         get() = file.getLong("heard", 0)
         set(id) = file.edit().putLong("heard", id).apply()
 
+    /** Whether somebody here wants Luma Server to manage this tablet. */
+    var managed: Boolean
+        get() = file.getBoolean("managed", false)
+        set(on) = file.edit().putBoolean("managed", on).apply()
+
     var options: Options
         get() = Options(file.getInt("dim", 5), file.getBoolean("awake", true), file.getBoolean("covers", true), file.getBoolean("picture", true), file.getBoolean("alerts", true))
         set(o) = file.edit().putInt("dim", o.dim).putBoolean("awake", o.awake).putBoolean("covers", o.covers).putBoolean("picture", o.picture).putBoolean("alerts", o.alerts).apply()

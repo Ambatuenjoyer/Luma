@@ -114,6 +114,13 @@ class ScreensTest {
         picture("settings-deck") { Everything(hub, Tab.Settings, Quiet.No) {} }
         rule.onNodeWithText("Use it").assertExists()
     }
+    @Test @Config(sdk = [34]) fun managed() {
+        val hub = away().also { it.hasServerForTest() }
+        picture("settings-manage") { Everything(hub, Tab.Settings, Quiet.No) {} }
+        rule.onNodeWithText("Set it up").assertExists()
+        hub.inviting = true; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap("settings-manage-steps")
+        rule.onNodeWithText("Open Android's page").assertExists()
+    }
     @Test fun activityTimeline() {
         val day = 86_400_000L
         picture("activity-timeline") { ActivityScreen(paired(), Json.parseToJsonElement("""{"recap":{"seconds":131000,"games_seconds":62000,"before":{"seconds":112000},
