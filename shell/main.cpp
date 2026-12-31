@@ -1664,10 +1664,11 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
-  if (f.target == DisplayProfiles) {
-    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\Luma.Agent.v1.Displays");
+  if (f.target == DisplayProfiles || f.target == PairedDevices) {
+    bool displays = f.target == DisplayProfiles;
+    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, displays ? L"Local\\Luma.Agent.v1.Displays" : L"Local\\Luma.Agent.v1.Devices");
     if (signal) { SetEvent(signal); CloseHandle(signal); }
-    else shell.notice(L"Displays unavailable", L"Start Luma Agent and try again");
+    else shell.notice(displays ? L"Displays unavailable" : L"Devices unavailable", L"Start Luma Agent and try again");
     return;
   }
   if (f.target == LightingSettings) {

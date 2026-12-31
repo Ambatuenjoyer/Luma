@@ -17,7 +17,7 @@ pub fn connect(core: Core) -> std::io::Result<()> {
             return;
         }
         while unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
-            let cmd = commands::Command { op: commands::Op::Settings, id: None, audio_id: None, confirm: false };
+            let cmd = commands::Command { op: commands::Op::Settings, id: None, audio_id: None, value: None, confirm: false };
             runtime.block_on(commands::execute(&core, cmd));
         }
         unsafe { CloseHandle(event); }

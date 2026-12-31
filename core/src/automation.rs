@@ -183,6 +183,22 @@ pub fn routes() -> Router<Core> {
             .post(save),
         )
         .route(
+            "/v1/routines/history",
+            get(|State(c): State<Core>| async move {
+                c.store
+                    .run(|db| {
+                        let mut q = db.prepare("SELECT at,routine,status FROM executions ORDER BY rowid DESC LIMIT 100")?;
+                        let rows = q
+                            .query_map([], |r| Ok(json!({"at":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?})))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        Ok(rows)
+                    })
+                    .await
+                    .map(Json)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+            }),
+        )
+        .route(
             "/v1/routines/{id}",
             delete(|State(c): State<Core>, Path(id): Path<String>| async move {
                 match c

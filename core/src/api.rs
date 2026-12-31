@@ -18,6 +18,7 @@ struct Client {
     id: String,
     scopes: Vec<String>,
     digest: Vec<u8>,
+    network: bool,
 }
 
 impl Client {
@@ -44,24 +45,30 @@ async fn authenticate(State(core): State<Core>, mut req: Request, next: Next) ->
         return reject(StatusCode::UNAUTHORIZED, "unauthorized");
     };
     let hash = db::digest(token);
-    let client = if bool::from(core.owner.ct_eq(&hash)) {
+    // The owner credential never leaves this PC. Local clients do not become
+    // network clients either: only pairing makes those.
+    let network = req.extensions().get::<remote::Network>().is_some();
+    let client = if !network && bool::from(core.owner.ct_eq(&hash)) {
         Client {
             id: "$owner".into(),
             scopes: vec![],
             digest: hash,
+            network,
         }
     } else {
         let Ok(client) = core
             .store
             .run(move |db| {
                 let (id, scopes): (String, String) = db.query_row(
-                    "SELECT id,scopes FROM clients WHERE digest=?",
-                    [&hash],
+                    "SELECT id,scopes FROM clients WHERE digest=? AND ?=EXISTS(
+                        SELECT 1 FROM network_clients n WHERE n.id=clients.id)",
+                    (&hash, network),
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
                 Ok(Client {
                     id,
                     digest: hash,
+                    network,
                     scopes: serde_json::from_str(&scopes)?,
                 })
             })
@@ -71,7 +78,7 @@ async fn authenticate(State(core): State<Core>, mut req: Request, next: Next) ->
         };
         client
     };
-    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") {
+    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") || req.uri().path().starts_with("/v1/remote") {
         if client.id != "$owner" {
             return reject(StatusCode::FORBIDDEN, "owner_required");
         }
@@ -95,11 +102,11 @@ struct Pair {
 async fn pair(State(core): State<Core>, Json(pair): Json<Pair>) -> Response {
     if !commands::valid_id(&pair.id)
         || pair.scopes.is_empty()
-        || pair.scopes.len() > 7
+        || pair.scopes.len() > 8
         || !pair
             .scopes
             .iter()
-            .all(|s| matches!(s.as_str(), "read" | "apps" | "media" | "lighting" | "power" | "display" | "audio"))
+            .all(|s| matches!(s.as_str(), "read" | "apps" | "media" | "lighting" | "power" | "display" | "audio" | "scripts"))
     {
         return reject(StatusCode::BAD_REQUEST, "invalid_device");
     }
@@ -133,7 +140,13 @@ async fn revoke(
     let key = id.clone();
     if !matches!(
         core.store
-            .run(move |db| Ok(db.execute("DELETE FROM clients WHERE id=?", [key])?))
+            .run(move |db| {
+                let tx = db.transaction()?;
+                tx.execute("DELETE FROM network_clients WHERE id=?", [&key])?;
+                let gone = tx.execute("DELETE FROM clients WHERE id=?", [&key])?;
+                tx.commit()?;
+                Ok(gone)
+            })
             .await,
         Ok(1)
     ) {
@@ -197,6 +210,8 @@ async fn subscribe(core: Core, client: Client, mut socket: WebSocket) {
     core.change("client.connected", json!(client.id), |s| {
         s["clients"].as_array_mut().unwrap().push(json!(client.id))
     });
+    core.wake.0.notify_one();
+    core.wake.1.notify_one();
     let _guard = Connected(core.clone(), client.id.clone());
     let mut message = core.snapshot();
     let mut revision = message["revision"].as_u64().unwrap();
@@ -220,6 +235,7 @@ async fn subscribe(core: Core, client: Client, mut socket: WebSocket) {
                 event=rx.recv()=>match event {
                     Ok(e)=>{
                         if e["event"]=="device.revoked" && e["data"]==client.id {return;}
+                        if client.network && e["event"]=="remote.stopped" {return;}
                         let next=e["revision"].as_u64().unwrap();
                         if next<=revision {continue;}
                         revision=next;
@@ -249,7 +265,14 @@ pub fn router(core: Core) -> Router {
         .route("/v1/activity",get(|State(c):State<Core>|async move{
             c.store.history().await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
         }))
+        .route("/v1/games",get(||async{
+            tokio::task::spawn_blocking(games::list).await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
+        }))
+        .route("/v1/scripts",get(|State(c):State<Core>|async move{
+            scripts::list(&c).map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
+        }))
         .merge(settings::routes())
+        .merge(remote::routes())
         .merge(automation::routes())
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::from_fn_with_state(core.clone(),authenticate))

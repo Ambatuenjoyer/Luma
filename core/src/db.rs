@@ -19,6 +19,7 @@ impl Store {
         db.execute_batch("
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS clients(id TEXT PRIMARY KEY, digest BLOB UNIQUE, scopes TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS network_clients(id TEXT PRIMARY KEY, name TEXT NOT NULL, paired_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions(kind TEXT, name TEXT, pid INTEGER, start INTEGER, end INTEGER);
             CREATE TABLE IF NOT EXISTS samples(at INTEGER, name TEXT, cpu REAL, bytes INTEGER);
@@ -133,7 +134,7 @@ pub fn digest(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
 }
 
-fn dpapi(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
+pub fn dpapi(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     ensure!(data.len() < 16384);
     let input = CRYPT_INTEGER_BLOB {

@@ -62,8 +62,13 @@ mod automation;
 mod commands;
 mod db;
 mod desktop;
+mod games;
+mod hardware;
 mod modules;
+mod playback;
+mod remote;
 mod displays;
+mod scripts;
 mod settings;
 mod monarch_windows;
 
@@ -73,7 +78,7 @@ mod diagnostics {
     }
 }
 
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, Notify, Semaphore};
 
@@ -90,12 +95,18 @@ struct Core {
     owner: Arc<Vec<u8>>,
     state: Arc<Mutex<Value>>,
     events: broadcast::Sender<Value>,
-    dispatch: Arc<Semaphore>,
+    lanes: Arc<[Semaphore; 3]>,
+    executions: Arc<AtomicU64>,
+    root: std::path::PathBuf,
+    runtime: tokio::runtime::Handle,
+    // For hardware and playback, when there is a reason to look now.
+    wake: Arc<(Notify, Notify)>,
     refresh: Arc<Notify>,
     jobs: automation::Jobs,
     outputs: Arc<Mutex<displays::Engine>>,
     output_refresh: Arc<Notify>,
     settings_write: Arc<Mutex<()>>,
+    remote: Arc<remote::Remote>,
 }
 
 impl Core {
@@ -295,25 +306,33 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
     let store = db::Store(root.join("core.sqlite"));
     store.init()?;
     let owner = Arc::new(db::owner(root.join("owner.dpapi"))?);
+    let remote = Arc::new(remote::Remote::load(root.join("network.dpapi"))?);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 17643)).await?;
     let settings = settings::load(&store).await?;
     let core = Core {
         outputs: Default::default(),
         output_refresh: Arc::new(Notify::new()),
         settings_write: Default::default(),
+        remote,
         owner,
         store,
         events: broadcast::channel(128).0,
-        dispatch: Arc::new(Semaphore::new(1)),
+        lanes: Arc::new([Semaphore::new(1), Semaphore::new(1), Semaphore::new(1)]),
+        executions: Default::default(),
+        root,
+        runtime: tokio::runtime::Handle::current(),
+        wake: Arc::new((Notify::new(), Notify::new())),
         refresh: Arc::new(Notify::new()),
         jobs: Default::default(),
         state: Arc::new(Mutex::new(json!({"event":"snapshot","revision":0,"state":{
             "settings":settings,"display":{"quality":"unavailable"},"audio":null,
+            "host":{"name":std::env::var("COMPUTERNAME").ok(),"api":1,"core":env!("CARGO_PKG_VERSION"),"wake":null},
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
+            "hardware":null,"volume":null,"media":null,
             "requested":null,"observed_at":null,"apps":[],"game":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
-                "audio":"unavailable","hardware":"unavailable","unraid":"unavailable"}
+                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","unraid":"unavailable"}
         }}))),
     };
     let _providers = modules::Providers::start(&core);

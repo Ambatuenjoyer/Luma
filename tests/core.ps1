@@ -108,6 +108,61 @@ Assert-True ((Invoke-RestMethod "$base/routines" -Headers $owner)[0].id -eq 'ci'
 Send-Json routines/ci/run @{}
 Invoke-RestMethod "$base/routines/ci" -Method Delete -Headers $owner
 Invoke-RestMethod "$base/activity" -Headers $owner | Out-Null
+@{'ci-ok'=@{path="$env:SystemRoot\System32\whoami.exe"};'ci-bad'=@{path="$env:SystemRoot\System32\whoami.exe";args=@('/nonsense')}} |
+    ConvertTo-Json -Depth 4 | ForEach-Object { [IO.File]::WriteAllText("$homeDir\scripts.json",$_) }
+Assert-True ((Send-Json commands @{op='script.run';id='ci-ok'}).status -eq 'ok') 'approved script'
+$reply=Send-Json commands @{op='script.run';id='ci-bad'}
+Assert-True ($reply.error -eq 'script_failed' -and $reply.detail -ne 0) 'exit code of a failed script'
+python "$PSScriptRoot\remote.py" $token | Out-Host
+if ($LASTEXITCODE) { throw 'Network access checks failed' }
+Remove-Item "$homeDir\scripts.json"
+# The firewall rule of an installation in Program Files, which this test does not make.
+$tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path $PSScriptRoot) 'install\install.ps1'),[ref]$null,[ref]$null)
+& {
+    $ProgramFiles=$true;$rule='Luma-Core';$to='C:\Luma test'
+    foreach($f in $tree.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Add-Rule','Remove-Rule'},$true)){
+        Invoke-Expression $f.Extent.Text
+    }
+    Add-Rule;Add-Rule
+    $made=@(Get-NetFirewallRule -Name $rule)
+    $port=($made|Get-NetFirewallPortFilter).LocalPort
+    Assert-True ($made.Count -eq 1 -and "$($made.Profile)" -eq 'Domain, Private' -and $port -eq 17644) 'one firewall rule, for private networks'
+    Remove-Rule
+    Assert-True (!(Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)) 'the firewall rule goes away again'
+}
+# The panel for all of that, turned on, with a code and a program in it.
+[IO.File]::WriteAllText("$homeDir\apps.json",'{"Notepad":"C:\\Windows\\System32\\notepad.exe"}')
+$remote=Invoke-RestMethod "$base/remote" -Headers $owner
+Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body (@{enabled=$true;adapter=$remote.adapters[0].id}|ConvertTo-Json)
+$signal=[Threading.EventWaitHandle]::OpenExisting('Local\Luma.Agent.v1.Devices')
+try { [void]$signal.Set() } finally { $signal.Dispose() }
+for($i=0;$i -lt 30;$i++){
+    $window=(Get-Process luma-agent).MainWindowTitle
+    if($window -eq 'Luma Devices'){break}
+    Start-Sleep -Milliseconds 250
+}
+Assert-True ($window -eq 'Luma Devices') 'Agent opens the devices window'
+Start-Sleep 3
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
+$root=[Windows.Automation.AutomationElement]::FromHandle((Get-Process luma-agent).MainWindowHandle)
+function Find-Control($name) {
+    $root.FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$name)))
+}
+(Find-Control 'Pair a device').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+Start-Sleep 2
+$shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
+New-Item -ItemType Directory -Force $shots | Out-Null
+$area=[Windows.Forms.SystemInformation]::VirtualScreen
+$picture=New-Object Drawing.Bitmap $area.Width,$area.Height
+$paint=[Drawing.Graphics]::FromImage($picture)
+$paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
+$picture.Save("$shots\devices.png");$paint.Dispose();$picture.Dispose()
+Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'the button makes a code'
+[void](Get-Process luma-agent).CloseMainWindow()
+Start-Sleep 1
+Assert-True (!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'closing the window withdraws the code'
+Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body '{"enabled":false}'
+Remove-Item "$homeDir\apps.json"
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id
 Stop-ScheduledTask -TaskName 'Luma Agent'

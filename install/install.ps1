@@ -104,6 +104,17 @@ function Restore-Legacy {
   Start-ScheduledTask -TaskName $legacyName -TaskPath '\'
  }
 }
+# Lets paired devices reach Core from a private network. Nothing listens there until network access is turned on in
+# Luma Devices. Without administrator rights Windows asks by itself at that moment.
+$rule='Luma-Core'
+function Remove-Rule{if($ProgramFiles){Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue|Remove-NetFirewallRule}}
+function Add-Rule{
+ if(!$ProgramFiles){return}
+ try{
+  Remove-Rule
+  New-NetFirewallRule -Name $rule -DisplayName 'Luma Core' -Description 'Paired devices on the home network' -Direction Inbound -Action Allow -Program "$to\core\luma-core.exe" -Protocol TCP -LocalPort 17644 -RemoteAddress LocalSubnet -Profile Private,Domain -ErrorAction Stop|Out-Null
+ }catch{"No firewall rule for Luma Core ($($_.Exception.Message.Trim()))."}
+}
 function Start-Services {
  foreach($name in 'core','agent'){
   if(Test-Path "$to\$name\luma-$name.exe"){Add-Start $name '--background'}
@@ -150,6 +161,7 @@ if($Back){
 if(!$Update){foreach($n in $parts.Keys){Remove-Start $n}}
 if($Remove){
  Restore-Legacy
+ Remove-Rule
  if($ProgramFiles -and (Get-ScheduledTask 'Luma keys' -ErrorAction SilentlyContinue)){
   Stop-ScheduledTask 'Luma keys';Unregister-ScheduledTask 'Luma keys' -Confirm:$false
   Get-Process luma-keys -ErrorAction SilentlyContinue|Stop-Process -Force;Start-Sleep -Milliseconds 500
@@ -197,6 +209,7 @@ if($published){
  Copy-Item "$repo\version.json" $to -Force
  Show-Version
 }
+Add-Rule
 Get-ChildItem $to -Recurse -File|Unblock-File # Windows marks what came out of a downloaded zip and would hold it back at sign-in.
 Start-Services
 Add-Start shell '--dock'

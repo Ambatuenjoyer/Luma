@@ -1,0 +1,199 @@
+"""Pairs with a running Core over the network and checks what a paired device may do.
+
+  remote.py TOKEN    the owner's token, see docs/CORE.md
+
+Needs only Python. It is also the reference for a client: see pair() below.
+Turns network access on and leaves it as it was."""
+import base64, hashlib, hmac, http.client, json, os, secrets, socket, ssl, struct, sys, time
+
+LOOPBACK, OWNER = ('127.0.0.1', 17643), sys.argv[1]
+
+
+def ask(connection, method, path, body=None, token=None):
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
+    if body is not None:
+        body, headers['Content-Type'] = json.dumps(body), 'application/json'
+    connection.request(method, '/v1/' + path, body, headers)
+    reply = connection.getresponse()
+    data = reply.read()
+    try:
+        return reply.status, json.loads(data) if data else None
+    except ValueError:
+        return reply.status, data
+
+
+def owner(method, path, body=None):
+    c = http.client.HTTPConnection(*LOOPBACK, timeout=15)
+    try:
+        return ask(c, method, path, body, OWNER)
+    finally:
+        c.close()
+
+
+class Pinned(http.client.HTTPSConnection):
+    """Trusts one certificate, by its SHA-256, or any while pairing."""
+    def __init__(self, address, pin=None):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        super().__init__(address, timeout=15, context=context)
+        self.connect()
+        self.seen = hashlib.sha256(self.sock.getpeercert(True)).hexdigest()
+        if pin and pin != self.seen:
+            raise ssl.SSLError('another certificate')
+
+
+def proof(code, *parts):
+    return hmac.new(code.encode(), '\n'.join(parts).encode(), hashlib.sha256).hexdigest()
+
+
+def pair(address, code, name, seen=None):
+    code, nonce = code.replace('-', '').upper(), secrets.token_hex(32)
+    c = Pinned(address)
+    seen = seen or c.seen
+    status, reply = ask(c, 'POST', 'pair', {'name': name, 'nonce': nonce,
+                                            'proof': proof(code, 'luma-pair-device-v1', seen, nonce, name)})
+    c.close()
+    if status == 200:
+        # Only now is it certain that the certificate belongs to the PC that showed the code.
+        assert hmac.compare_digest(reply['proof'], proof(code, 'luma-pair-core-v1', seen, nonce, reply['token']))
+        reply['pin'] = seen
+    return status, reply
+
+
+class Events:
+    def __init__(self, address, pin, token):
+        self.c = Pinned(address, pin)
+        self.s = self.c.sock
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f'GET /v1/events HTTP/1.1\r\nHost: luma\r\nAuthorization: Bearer {token}\r\nUpgrade: websocket\r\n'
+                        f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+        self.f = self.s.makefile('rb')
+        self.status = int(self.f.readline().split()[1])
+        while self.f.readline().strip():
+            pass
+
+    def next(self):
+        """The next event, or None once Core has closed the connection."""
+        try:
+            head = self.f.read(2)
+            if len(head) < 2 or head[0] & 15 == 8:
+                return None
+            size = head[1] & 127
+            if size > 125:
+                size = struct.unpack('>H' if size == 126 else '>Q', self.f.read(2 if size == 126 else 8))[0]
+            return json.loads(self.f.read(size))
+        except (ssl.SSLError, ConnectionError):
+            return None
+
+    def until(self, name):
+        while (e := self.next()) and e['event'] != name:
+            pass
+        return e
+
+
+def check(ok, what):
+    if not ok:
+        raise SystemExit('FAILED ' + what)
+    print('ok   ', what)
+
+
+def wait(want, seconds=15):
+    end = time.time() + seconds
+    while time.time() < end:
+        r = owner('GET', 'remote')[1]
+        if want(r):
+            return r
+        time.sleep(.2)
+    raise SystemExit(f'FAILED waiting, last seen: {r}')
+
+
+status, before = owner('GET', 'remote')
+check(status == 200 and not before['enabled'] and not before['listening'], 'network access is off at first')
+check(before['adapters'], 'there is an adapter with a private address')
+adapter = before['adapters'][0]
+address = (adapter['address'], before['port'])
+try:
+    socket.create_connection(address, 1.5).close()
+    check(False, 'nothing listens while it is off')
+except OSError:
+    check(True, 'nothing listens while it is off')
+check(owner('POST', 'remote/pairing', {'scopes': ['read']})[0] == 409, 'no code while it is off')
+check(owner('PUT', 'remote', {'enabled': True, 'adapter': 'none'})[0] == 400, 'unknown adapter refused')
+devices = []
+try:
+    check(owner('PUT', 'remote', {'enabled': True, 'adapter': adapter['id']})[0] == 204, 'turned on')
+    wait(lambda r: r['listening'] == '%s:%d' % address)
+    c = Pinned(address[0] + ':%d' % address[1])
+    host = c.host + ':%d' % c.port
+    check(c.seen == before['fingerprint'], 'the certificate is the one Core reports')
+    check(ask(c, 'GET', 'state', token=OWNER)[0] == 401, "the owner's token does not work from the network")
+    check(ask(c, 'GET', 'state')[0] == 401, 'no token, no access')
+    c.close()
+    status, local = owner('POST', 'devices', {'id': 'local-only', 'scopes': ['read']})
+    c = Pinned(host)
+    check(ask(c, 'GET', 'state', token=local['token'])[0] == 401, 'a local client does not work from the network')
+    c.close()
+    owner('DELETE', 'devices/local-only')
+
+    check(owner('POST', 'remote/pairing', {'scopes': ['read', 'power']})[0] == 400, 'power cannot be given away')
+    scopes = ['read', 'media', 'audio', 'apps', 'scripts']
+    code = owner('POST', 'remote/pairing', {'scopes': scopes})[1]['code']
+    check(pair(host, code, 'Middle', 'ab' * 32)[0] == 403, 'a proof for another certificate is refused')
+    status, tablet = pair(host, code, 'Test tablet')
+    check(status == 200 and tablet['scopes'] == scopes, 'paired with the code, and Core proved itself')
+    devices.append(tablet['id'])
+    check(pair(host, code, 'Again')[0] == 403, 'a code works once')
+    code = owner('POST', 'remote/pairing', {'scopes': ['read']})[1]['code']
+    for _ in range(5):
+        pair(host, '0' * 12, 'Guess')
+    check(pair(host, code, 'Late')[0] == 403, 'five wrong tries end a code')
+
+    c = Pinned(host, tablet['pin'])
+    status, frame = ask(c, 'GET', 'state', token=tablet['token'])
+    check(status == 200 and frame['state']['host']['wake']['mac'] == adapter['mac'], 'state, with the address to wake this PC')
+    for path in 'settings', 'routines', 'remote':
+        check(ask(c, 'GET', path, token=tablet['token'])[0] == 403, f'{path} stays with the owner')
+    ops = {x['op']: x for x in ask(c, 'GET', 'commands', token=tablet['token'])[1]}
+    check(ops['volume.set']['requires_value'] and ops['game.launch']['scope'] == 'apps', 'commands can be discovered')
+    check(isinstance(ask(c, 'GET', 'games', token=tablet['token'])[1], list), 'games can be listed')
+    check(ask(c, 'POST', 'commands', {'op': 'display.release'}, tablet['token'])[0] == 403, 'missing scope refused')
+    check(ask(c, 'POST', 'commands', {'op': 'system.sleep', 'confirm': True}, tablet['token'])[0] == 403, 'no power from the network')
+    check(ask(c, 'POST', 'commands', {'op': 'volume.set', 'value': 101}, tablet['token'])[0] == 400, 'values are checked')
+
+    events = Events(host, tablet['pin'], tablet['token'])
+    first = events.next()
+    check(events.status == 101 and first['event'] == 'snapshot', 'events start with a snapshot')
+    check(events.until('hardware.updated')['state']['hardware']['memory']['total'] > 0, 'measured hardware arrives')
+    status, reply = ask(c, 'POST', 'commands', {'op': 'game.launch', 'id': 'steam-1'}, tablet['token'])
+    check(reply['error'] == 'unknown_game', 'only installed games start')
+    done = events.until('command.finished')
+    check(done['data']['outcome']['execution'] == reply['execution'], 'the event names the same execution')
+    status, reply = ask(c, 'POST', 'commands', {'op': 'script.run', 'id': 'ci-ok'}, tablet['token'])
+    check(reply['status'] == ('ok' if 'ci-ok' in owner('GET', 'scripts')[1] else 'failed'), 'only approved scripts run')
+    volume = frame['state']['volume']
+    if volume:
+        want = 40 if volume['level'] != 40 else 60
+        status, reply = ask(c, 'POST', 'commands', {'op': 'volume.set', 'value': want}, tablet['token'])
+        check(reply['result']['level'] == want, 'the volume Windows reports is the one asked for')
+        ask(c, 'POST', 'commands', {'op': 'volume.set', 'value': volume['level']}, tablet['token'])
+    else:
+        print('--    no audio output here, volume not tried')
+    owner('DELETE', 'devices/' + devices.pop())
+    check(events.until('nothing') is None, 'removing a device cuts its connection')
+    check(ask(c, 'GET', 'state', token=tablet['token'])[0] == 401, 'and its token')
+    c.close()
+
+    code = owner('POST', 'remote/pairing', {'scopes': ['read']})[1]['code']
+    second = pair(host, code, 'Second')[1]
+    devices.append(second['id'])
+    events = Events(host, second['pin'], second['token'])
+    events.next()
+    check([d['name'] for d in owner('GET', 'remote')[1]['devices']] == ['Second'], 'paired devices are listed')
+    owner('PUT', 'remote', {'enabled': False, 'adapter': adapter['id']})
+    check(events.until('nothing') is None, 'turning it off cuts every connection')
+    wait(lambda r: not r['listening'])
+finally:
+    for d in devices:
+        owner('DELETE', 'devices/' + d)
+    owner('PUT', 'remote', {'enabled': before['enabled'], 'adapter': before['adapter']})
+print('Network access checks passed')

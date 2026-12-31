@@ -37,6 +37,12 @@ jobs:
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Pictures
+          path: local/shots/
+          if-no-files-found: ignore
       - name: LibreWolf's look, on and off
         shell: powershell
         run: tests\librewolf.ps1
