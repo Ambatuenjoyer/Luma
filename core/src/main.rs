@@ -73,6 +73,7 @@ mod displays;
 mod scripts;
 mod server;
 mod settings;
+mod setup;
 mod monarch_windows;
 
 mod diagnostics {

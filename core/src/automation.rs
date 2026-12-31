@@ -57,6 +57,27 @@ async fn list(core: &Core) -> Result<Vec<Routine>> {
         .await
 }
 
+/// For a copy of the setup.
+pub async fn specs(store: &db::Store) -> Result<Vec<Value>> {
+    store.run(|db| {
+        let mut q = db.prepare("SELECT spec FROM routines ORDER BY id LIMIT 128")?;
+        let specs = q.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(specs.iter().filter_map(|s| serde_json::from_str(s).ok()).collect())
+    }).await
+}
+
+/// Those of a copy in place of the ones there are. What is not valid here is left out.
+pub async fn replace(store: &db::Store, specs: &Value) -> Result<()> {
+    let Some(specs) = specs.as_array() else { return Ok(()) };
+    let good: Vec<Routine> = specs.iter().filter_map(|s| serde_json::from_value(s.clone()).ok()).filter(Routine::valid).take(128).collect();
+    store.run(move |db| {
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM routines", [])?;
+        for r in good { tx.execute("INSERT OR REPLACE INTO routines VALUES(?,?)", (&r.id, serde_json::to_string(&r)?))?; }
+        Ok(tx.commit()?)
+    }).await
+}
+
 async fn save(State(c): State<Core>, Json(r): Json<Routine>) -> StatusCode {
     if !r.valid() {
         return StatusCode::BAD_REQUEST;

@@ -24,27 +24,30 @@ const BATCH: i64 = 4000;
 const PAUSE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Link {
-    address: String,
+pub struct Link {
+    pub address: String,
     fingerprint: String,
     token: String,
 }
 
 #[derive(Default)]
-struct Status {
+pub struct Status {
     last: Option<i64>,
     error: Option<&'static str>,
     /// The server is from before tablets could ask it.
-    old: bool,
+    pub old: bool,
 }
 
 pub struct Server {
     path: PathBuf,
     link: Mutex<Option<Link>>,
     changed: Notify,
-    status: Mutex<Status>,
+    pub status: Mutex<Status>,
     history: Mutex<Option<(Instant, u32, Value)>>,
     reports: Mutex<Option<(Instant, Value)>>,
+    /// The copy of the setup that the server has: which server, and its digest.
+    pub copied: Mutex<Option<(String, Vec<u8>)>>,
+    pub restored: Mutex<Value>,
 }
 
 impl Server {
@@ -54,14 +57,14 @@ impl Server {
         };
         // A damaged file means connecting again. It is no reason for Core not to start.
         let link = read().unwrap_or_else(|e| { tracing::warn!(error=%e,"server access unreadable"); None });
-        Self { path, link: Mutex::new(link), changed: Notify::new(), status: Default::default(), history: Default::default(), reports: Default::default() }
+        Self { path, link: Mutex::new(link), changed: Notify::new(), status: Default::default(), history: Default::default(), reports: Default::default(), copied: Default::default(), restored: Default::default() }
     }
 
     pub fn send_now(&self) {
         self.changed.notify_one();
     }
 
-    fn link(&self) -> Option<Link> {
+    pub fn link(&self) -> Option<Link> {
         self.link.lock().unwrap().clone()
     }
 
@@ -78,6 +81,7 @@ impl Server {
         *self.link.lock().unwrap() = link;
         *self.status.lock().unwrap() = Status::default();
         *self.history.lock().unwrap() = None;
+        *self.copied.lock().unwrap() = None;
         self.changed.notify_one();
         Ok(())
     }
@@ -208,7 +212,7 @@ impl danger::ServerCertVerifier for Pinned {
     }
 }
 
-struct Line {
+pub struct Line {
     send: SendRequest<Full<Bytes>>,
     fingerprint: String,
     token: Option<String>,
@@ -232,11 +236,11 @@ impl Line {
         Ok(Self { send, fingerprint, token })
     }
 
-    async fn to(link: &Link) -> Result<Self> {
+    pub async fn to(link: &Link) -> Result<Self> {
         tokio::time::timeout(Duration::from_secs(6), Self::open(&link.address, Some(link.fingerprint.clone()), Some(link.token.clone()))).await?
     }
 
-    async fn ask(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
+    pub async fn ask(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
         let mut request = hyper::Request::builder().method(method).uri(path).header("host", "luma-server");
         if let Some(token) = &self.token {
             request = request.header("authorization", format!("Bearer {token}"));
@@ -409,6 +413,22 @@ async fn show(core: &Core, link: &Link, age: Duration) -> Result<()> {
     Ok(())
 }
 
+/// After Windows was installed again: the server knows this PC as a new one until here. From now on it is the one the
+/// copy came from, and everything is sent once more, now into its history.
+pub async fn go_on_as(core: &Core, link: &Link, copy: i64) -> Result<()> {
+    let (status, reply) = Line::to(link).await?.ask("POST", &format!("/v1/backups/{copy}/pc"), None).await?;
+    if status == 409 {
+        return Ok(()); // It is that PC already, or the old one is still in use.
+    }
+    let pc = reply["pc"].as_str().filter(|_| status == 200).with_context(|| format!("the server answers {status}"))?.to_owned();
+    core.store.run(move |db| {
+        let tx = db.transaction()?;
+        tx.execute("INSERT OR REPLACE INTO settings VALUES('server_pc',?)", [pc])?;
+        tx.execute("INSERT OR REPLACE INTO settings VALUES('server_all','1')", [])?;
+        Ok(tx.commit()?)
+    }).await
+}
+
 pub async fn say_goodbye(core: &Core) -> Result<()> {
     match core.server.link() {
         Some(link) => show(core, &link, Duration::from_secs(300)).await,
@@ -460,6 +480,11 @@ pub async fn watch(core: Core) -> Result<()> {
         let mut result = send_all(&core, &link).await;
         if result.is_ok() {
             if let Err(e) = show(&core, &link, Duration::from_secs(900)).await {
+                result = Err(e.into());
+            }
+        }
+        if result.is_ok() {
+            if let Err(e) = setup::keep(&core, &link).await {
                 result = Err(e.into());
             }
         }

@@ -78,7 +78,7 @@ async fn authenticate(State(core): State<Core>, mut req: Request, next: Next) ->
         };
         client
     };
-    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") || req.uri().path().starts_with("/v1/remote") || req.uri().path().starts_with("/v1/server") {
+    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") || req.uri().path().starts_with("/v1/remote") || req.uri().path().starts_with("/v1/server") || req.uri().path().starts_with("/v1/setup") {
         if client.id != "$owner" {
             return reject(StatusCode::FORBIDDEN, "owner_required");
         }
@@ -317,6 +317,7 @@ pub fn router(core: Core) -> Router {
         }))
         .merge(activity::routes())
         .merge(settings::routes())
+        .merge(setup::routes())
         .merge(remote::routes())
         .merge(server::routes())
         .merge(automation::routes())

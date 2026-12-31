@@ -28,7 +28,7 @@ fun ticking(ms: Long): Long {
 
 fun moment(ms: Long): LocalDateTime = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(ms), java.time.ZoneId.systemDefault())
 private val hours = DateTimeFormatter.ofPattern("HH:mm")
-private val date = DateTimeFormatter.ofPattern("EEEE, d MMMM", java.util.Locale.ENGLISH)
+internal val date = DateTimeFormatter.ofPattern("EEEE, d MMMM", java.util.Locale.ENGLISH)
 
 /** What the PC is, in one line, also when it is not there. */
 fun condition(hub: Hub, now: Long): String = when (hub.seen.status) {

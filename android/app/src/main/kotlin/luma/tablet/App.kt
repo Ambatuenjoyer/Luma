@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonElement
 import luma.link.*
 
@@ -64,7 +66,14 @@ class Hub(val context: Application, val store: Store) {
     val scopes get() = pairing?.scopes.orEmpty()
     val covers = Covers(context)
 
-    fun save(next: Deck) { deck = next; store.deck = next }
+    /** A deck that another tablet, or this one before it was set up anew, has left on the server, and since when it is there. */
+    var kept by mutableStateOf<Pair<Long, Deck>?>(null)
+    private var copying: Job? = null
+
+    fun save(next: Deck) {
+        deck = next; store.deck = next
+        copying?.cancel(); copying = scope.launch { delay(5_000); runCatching { mirror() } }
+    }
     fun save(next: Options) { options = next; store.options = next }
 
     /** Connected only while somebody can see it, so the PC measures less often and the battery lasts. */
@@ -94,8 +103,10 @@ class Hub(val context: Application, val store: Store) {
 
     private fun arrived() {
         waking = 0
-        scope.launch { runCatching { load() } }
-        scope.launch { runCatching { meet() } }
+        scope.launch {
+            val ready = launch { runCatching { load() } }
+            runCatching { meet(); ready.join(); mirror() }
+        }
     }
 
     private fun take(pass: Pass?) {
@@ -104,7 +115,7 @@ class Hub(val context: Application, val store: Store) {
         server = pass?.let(::Server)
         store.pass = pass
         hasServer = pass != null
-        if (pass == null) past = null
+        if (pass == null) { past = null; kept = null }
     }
 
     /** Keeps the access to the server the PC is connected to. A PC without one ends it here as well. */
@@ -115,6 +126,15 @@ class Hub(val context: Application, val store: Store) {
         val own = server?.pass
         if (own?.pin != pin) take(core.pass())
         else theirs["address"].text?.let { take(own.copy(address = it)) }
+    }
+
+    /** Leaves a copy of the deck with the server when it is a new one, and sees what else is there. */
+    private suspend fun mirror() {
+        val on = server ?: return
+        val mine = deck?.write()?.let(Json::parseToJsonElement) ?: return
+        val all = on.decks().items
+        if (all.firstOrNull { it["own"].flag }?.get("deck") != mine) on.keep(mine.jsonObject)
+        kept = all.firstOrNull { !it["own"].flag && it["deck"] != mine }?.let { d -> runCatching { (d["at"].long ?: 0) to Deck.read(d["deck"].toString()) }.getOrNull() }
     }
 
     /** While the PC is away the server tells what it looked like. It is asked rarely, because nothing changes there. */

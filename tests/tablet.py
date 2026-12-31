@@ -79,7 +79,7 @@ def identity():
 def keep(pc):
     """A stand-in for Luma Server, which is there while the PC is not."""
     context, pin = identity()
-    pc.woken, pc.passes = 0, set()
+    pc.woken, pc.passes, pc.deck = 0, set(), None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
@@ -96,7 +96,13 @@ def keep(pc):
         def do_GET(self):
             if self.path == '/v1/last':
                 return self.reply(200, {'name': 'Sample PC', 'at': now() - 60000, 'can_wake': True, 'body': {'state': pc.state, 'reports': {'1': pc.report(), '7': pc.report()}}})
+            if self.path == '/v1/decks':
+                return self.reply(200, [{'at': now(), 'own': True, 'deck': pc.deck}] if pc.deck else [])
             self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
+
+        def do_PUT(self):
+            pc.deck = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            self.reply(204)
 
         def do_POST(self):
             pc.woken += self.path == '/v1/wake'
@@ -379,6 +385,7 @@ def main(apk):
     tap('History')
     find('An older app')
     ok('shows the long history from Luma Server')
+    wait(lambda: pc.deck, 'leaves a copy of its deck on Luma Server')
     tap('Apps')
     find('Apps on this tablet'); find('Settings')
     ok("opens the way to the tablet's own apps")

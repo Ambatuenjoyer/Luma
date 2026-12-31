@@ -200,6 +200,8 @@ namespace GoveeDreamView
                 else rows.Add(Item("text", "", "Not in the list"));
                 return rows;
             }
+            if (id == "server.copies") { title = "Copies of your setup"; CopiesPage(rows); return rows; }
+            if (id.StartsWith("server.copy:")) { title = CopyPage(rows, id.Substring(12)); return rows; }
             if (id == "server") { title = "Analytics server"; ServerPage(rows); return rows; }
             if (id != "devices" && id != "devices.paired" && !id.StartsWith("devices.one:")) throw new ArgumentException("Unknown page.");
 
@@ -282,7 +284,59 @@ namespace GoveeDreamView
             rows.Add(Item("text", "", "Still to send", waiting == "0" ? "nothing" : waiting == "1" ? "1 entry" : waiting + " entries"));
             if (error == "access_ended") Warning = "Disconnect, then connect again with a new line from its log.";
             else rows.Add(Item("button", "send", "Send now"));
+            if (error == "") rows.Add(Item("page", "server.copies", "Copies of your setup", null, "Dock, lights, display profiles and more"));
             rows.Add(Item("button", "part", "Disconnect"));
+        }
+
+        // What the server keeps of this PC's setup, and of PCs before it. Core makes them by itself.
+        private Row[] copies = new Row[0];
+        private static string When(object at)
+        {
+            var day = DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(at)).ToLocalTime();
+            var name = day.Date == DateTime.Today ? "Today" : day.Date == DateTime.Today.AddDays(-1) ? "Yesterday" : day.ToString("d MMMM", System.Globalization.CultureInfo.InvariantCulture);
+            return name + ", " + day.ToString("t");
+        }
+
+        private bool Refused(Row reply, List<Row> rows)
+        {
+            var error = TextOf(reply, "error");
+            if (reply != null && error == "") return false;
+            rows.Add(Item("text", "", reply == null ? "Luma Core" : "Server", reply == null ? "does not answer" : error == "server_too_old" ? "needs an update for this" : "not reachable"));
+            return true;
+        }
+
+        private void CopiesPage(List<Row> rows)
+        {
+            var now = Ask("GET", "setup");
+            if (Refused(now, rows)) return;
+            var last = now.TryGetValue("restored", out var r) ? r as Row : null;
+            Warning = TextOf(last, "status") == "failed" ? "The last try did not work, nothing or not all was put back." : TextOf(last, "status") == "running" ? "One is being put back. Luma restarts for it." : "A new one is made by itself when something changed.";
+            copies = Rows(now, "copies").ToArray();
+            rows.Add(Item("button", "copy", "Make one now"));
+            // After Windows was installed again, those of the old one are what somebody is looking for.
+            rows.AddRange(copies.Take(40).Select(c => Item("page", "server.copy:" + TextOf(c, "id"), When(c["at"]), null, Flag(c, "own") ? "This PC" : TextOf(c, "pc") + ", before")));
+            if (copies.Length == 0) rows.Add(Item("text", "", "None yet"));
+        }
+
+        private string CopyPage(List<Row> rows, string copy)
+        {
+            var one = copies.FirstOrDefault(c => TextOf(c, "id") == copy);
+            var name = one == null ? "Copy of your setup" : When(one["at"]);
+            var now = Ask("GET", "setup/" + copy);
+            if (Refused(now, rows)) return name;
+            Warning = "Luma closes for a few seconds. What is there now is saved as a copy first.";
+            foreach (var part in new[] { ("pinned_apps", "Pinned apps"), ("lights", "Lights"), ("scenes", "Light scenes"), ("effects", "Imported effects"),
+                ("display_profiles", "Display profiles"), ("routines", "Routines"), ("calendar_entries", "Calendar entries") })
+                if (TextOf(now, part.Item1) is var n && n != "" && n != "0") rows.Add(Item("text", "", part.Item2, n));
+            rows.Add(Item("button", "restore", "Put this back"));
+            var programs = Rows(now, "programs").ToArray();
+            if (programs.Length > 0)
+            {
+                // A tablet or a click can start these. They come from outside this PC, so they are shown and asked for separately.
+                rows.Add(Item("button", "restore.all", "Put it back with these programs"));
+                rows.AddRange(programs.Take(60).Select(p => Item("text", "", TextOf(p, "name"), TextOf(p, "does"))));
+            }
+            return name;
         }
 
         private void Connect()
@@ -346,6 +400,9 @@ namespace GoveeDreamView
             }
             else if (id == "server" && key == "connect") Connect();
             else if (id == "server" && key == "send") Did(Ask("POST", "server/send"), "Sending.");
+            else if (id == "server.copies" && key == "copy") Did(Ask("POST", "setup"), "Saved.");
+            else if (id.StartsWith("server.copy:") && (key == "restore" || key == "restore.all"))
+                Did(Ask("POST", "setup/" + id.Substring(12) + "/restore", new { programs = key == "restore.all" }), "Luma restarts for a moment.");
             else if (id == "server" && key == "part") Did(Ask("DELETE", "server"), "Disconnected. What the server has stays there.");
             else if (id == "devices" && key == "network") Process.Start("ms-settings:network-status")?.Dispose();
             else if (id == "devices" && key == "withdraw") { if (Did(Ask("DELETE", "remote/pairing"), "The code is withdrawn.")) code = ""; }

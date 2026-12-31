@@ -38,8 +38,13 @@ pub async fn load(store:&db::Store)->Result<Settings> {
 
 async fn update(State(core):State<Core>,Json(next):Json<Settings>)->StatusCode {
     if !next.valid() {return StatusCode::BAD_REQUEST;}
+    if put(&core,next).await.is_ok() {StatusCode::NO_CONTENT} else {StatusCode::INTERNAL_SERVER_ERROR}
+}
+
+pub async fn put(core:&Core,next:Settings)->Result<()> {
+    ensure!(next.valid(),"invalid module settings");
     let c=core.clone();
-    let result=core.store.run(move |db|{
+    core.store.run(move |db|{
         let _lock=c.settings_write.lock().unwrap();
         db.execute("INSERT OR REPLACE INTO settings VALUES('modules',?)",[serde_json::to_string(&next)?])?;
         c.change("settings.changed",json!(next),|s|{
@@ -49,8 +54,7 @@ async fn update(State(core):State<Core>,Json(next):Json<Settings>)->StatusCode {
         c.output_refresh.notify_one();
         c.refresh.notify_one();
         Ok(())
-    }).await;
-    if result.is_ok() {StatusCode::NO_CONTENT} else {StatusCode::INTERNAL_SERVER_ERROR}
+    }).await
 }
 
 pub fn routes()->Router<Core>{

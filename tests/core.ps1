@@ -329,4 +329,6 @@ for($i=0;$i -lt 60;$i++){
 }
 "measured: $($measured | ConvertTo-Json -Compress)"
 Assert-True ($measured.Count -gt 0 -and $measured[-1].memory -gt 0 -and $trend.step -eq 600000) 'the load of the PC over the day'
+python tests\setup.py $token
+if($LASTEXITCODE){throw 'A copy of the setup could not be put back'}
 'Core API checks passed'

@@ -57,6 +57,9 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity/history | read | Months and years, from Luma Server. See below |
 | GET, PUT or DELETE /server | owner | Connection to Luma Server: state, connect with `{"address":"192.168.1.5","code":"…"}`, or disconnect |
 | POST /server/send | owner | Send now instead of within five minutes |
+| GET or POST /setup | owner | Copies of the setup on Luma Server, or make one now. See below |
+| GET /setup/{id} | owner | What is in a copy |
+| POST /setup/{id}/restore | owner | Put it back, `{"programs":false}` |
 | POST /pass | read, paired devices only | Access of its own to Luma Server, for the time in which the PC is away. See below |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
@@ -222,6 +225,18 @@ To connect, copy the line `luma-server ADDRESS:17645 CODE` from the log of the c
 `GET /server` returns `connected`, `address`, `last` (the last time everything was sent), `waiting` (rows still to send) and `error`, which is null, `server_unreachable` or `access_ended`. A failed PUT returns 400 `invalid_address_or_code`, or 502 with `wrong_or_used_code`, `not_a_luma_server` or `server_unreachable`.
 
 `GET /activity/history?days=365` passes on what the server makes of 1 to 3660 days: `bars` with the time per day, week or month and the games in it, the time of the same span before, `apps` with both times, and `findings`. It answers 404 `no_server` or 502 `server_unreachable`, and repeats an answer for up to a minute. The **History** tab of the panel shows it.
+
+### Copies of the setup
+
+While a server is connected, Core sends it a copy of the setup whenever something in it has changed, looked at every five minutes: pinned apps, order of the shelf, Start, place for the weather, calendar entries, plugins, settings of the lights with their scenes and imported effects, display profiles, Core's settings, routines, and the lists `apps.json` and `scripts.json`. Never in it are keys, paired devices and the access to the server. Files over 1 MB are left out and named in `left_out`.
+
+`POST /setup/{id}/restore` checks the whole copy first and refuses it with 422 `unusable_copy` if anything in it is damaged or does not belong there. It answers 202, saves what is there now as a copy of its own, closes the Desktop and Luma Agent, writes, and starts both again. `GET /setup` has the `copies` and in `restored` how the last one went. Files that a copy does not have stay as they are.
+
+Programs that a tablet or a click could start (`apps.json`, `scripts.json`, plugins) are put back only with `"programs":true`. The page in the settings lists them first, because they come from outside this PC.
+
+A new Windows is a new PC to the server, so every connected PC sees the copies of all of them. If the mainboard is the same one, by a hash of its serial number, and the old Windows was not heard from since, the server continues its history for the new one.
+
+Paired tablets leave a copy of their stream deck there as well. A tablet that was set up anew offers it in its settings.
 
 ### For tablets while the PC is away
 

@@ -43,6 +43,20 @@ fn import(path: &std::path::Path) -> Result<AppConfig, ManagerError> {
     })
 }
 
+/// Profiles from a copy of the setup. As with Monarch's own, recovery data stays behind.
+pub fn replace(core: &Core, data: &[u8]) -> Result<()> {
+    let path = directory().join("profiles.copy");
+    std::fs::create_dir_all(directory())?;
+    std::fs::write(&path, data)?;
+    let config = import(&path);
+    let _ = std::fs::remove_file(&path);
+    let config = config.map_err(|e| anyhow::anyhow!("display profiles: {e}"))?;
+    let mut engine = core.outputs.lock().unwrap();
+    engine.release();
+    engine.manager = None; // It reads the file again when it is needed.
+    LocalStore(directory().join("profiles.json")).save(&config).map_err(|e| anyhow::anyhow!("display profiles: {e}"))
+}
+
 impl ConfigStore for LocalStore {
     fn load(&self) -> Result<AppConfig, ManagerError> {
         if self.0.try_exists()? { return read_config(&self.0); }

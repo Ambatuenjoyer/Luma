@@ -95,6 +95,11 @@ class ScreensTest {
         rule.onNodeWithText("The PC is away", substring = true).assertExists()
         rule.onNodeWithText("Running when the PC was last seen").assertExists()
     }
+    @Test fun keptDeck() {
+        val hub = away().also { it.kept = now - 86_400_000 to it.deck!! }
+        picture("settings-deck") { Everything(hub, Tab.Settings, Quiet.No) {} }
+        rule.onNodeWithText("Use it").assertExists()
+    }
     @Test fun activityHistory() = picture("activity-history") { ActivityScreen(paired(), history, 3) }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {
