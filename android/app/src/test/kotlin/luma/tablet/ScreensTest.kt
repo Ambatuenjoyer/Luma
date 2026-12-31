@@ -177,6 +177,7 @@ class ScreensTest {
         assertEquals("and ended by it", Way.Pc, way(two, Look(color = "#FF0000")))
         assertEquals("without Home Assistant the PC does it", Way.Pc, way(lamps(of(shelf), emptyList())[0], Look(on = false)))
         val away = lamps(null, home)
+        assertEquals("under the PC's name", "Deckenlicht", lamps(null, home, mapOf("2A:11:C5:32:32:36:72:4F" to "Deckenlicht"))[0].name)
         assertEquals(3, away.size); assertEquals(Way.Home, way(away[0], Look(on = false))); assertNull(way(away[0], Look(effect = "html:a")))
         assertEquals("a keyboard is only the PC's", null, lamps(of(keys), home)[0].home)
     }

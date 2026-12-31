@@ -40,12 +40,14 @@ fun way(lamp: Lamp, change: Look): Way? = when {
 
 private fun plain(id: String) = id.lowercase().filter { it.isLetterOrDigit() }
 
-/** The lamps of both. [pc] is null while the PC is away: then only those of Home Assistant can be reached. */
-fun lamps(pc: List<JsonElement>?, home: List<JsonElement>): List<Lamp> {
+private fun same(id: String, home: JsonElement) = plain(id).length >= 12 && home["names"].items.any { plain(id) in plain(it.text.orEmpty()) }
+
+/** The lamps of both. [called] has the PC's names for its lamps. [pc] is null while the PC is away: then only those of Home Assistant can be reached. */
+fun lamps(pc: List<JsonElement>?, home: List<JsonElement>, called: Map<String, String> = emptyMap()): List<Lamp> {
     val left = home.toMutableList()
     val own = pc.orEmpty().mapNotNull { l ->
         val id = l["id"].text ?: return@mapNotNull null
-        val same = left.firstOrNull { h -> !l["usb"].flag && plain(id).length >= 12 && h["names"].items.any { plain(id) in plain(it.text.orEmpty()) } }?.also(left::remove)
+        val same = left.firstOrNull { h -> !l["usb"].flag && same(id, h) }?.also(left::remove)
         val effect = if (l["ambient"].flag) SCREEN else l["effect"].text.orEmpty()
         Lamp(id, same["id"].text, l["name"].text ?: id, Look(l["on"].flag, l["brightness"].long?.toInt(), l["color"].text, l["kelvin"].long?.toInt() ?: 0, effect), l["effect_name"].text?.ifEmpty { null },
             l["online"].flag || same["online"].flag, same["online"].flag, l["usb"].flag, l["own"].flag || !l["usb"].flag, l["busy"].text?.ifEmpty { null })
@@ -53,7 +55,7 @@ fun lamps(pc: List<JsonElement>?, home: List<JsonElement>): List<Lamp> {
     return own + left.mapNotNull { h ->
         val id = h["id"].text ?: return@mapNotNull null
         val whites = h["whites"].items.mapNotNull { it.number?.toFloat() }
-        Lamp(null, id, h["name"].text ?: id, Look(h["on"].flag, h["brightness"].long?.toInt(), h["color"].text, h["kelvin"].long?.toInt() ?: 0, ""), null, h["online"].flag, h["online"].flag,
+        Lamp(null, id, called.entries.find { same(it.key, h) }?.value ?: h["name"].text ?: id, Look(h["on"].flag, h["brightness"].long?.toInt(), h["color"].text, h["kelvin"].long?.toInt() ?: 0, ""), null, h["online"].flag, h["online"].flag,
             dims = h["dims"].flag, colors = h["colors"].flag, whites = if (whites.size == 2 && whites[0] < whites[1]) whites[0]..whites[1] else null)
     }
 }
@@ -74,7 +76,9 @@ class Lights(private val hub: Hub, private val scope: CoroutineScope) {
     private val online get() = hub.seen.status == Status.Online
     /** False with a Core from before this page. */
     val known get() = !online || hub.seen.state["lighting"]["lights"] != null
-    val all: List<Lamp> get() = lamps(if (online) hub.seen.state["lighting"]["lights"].items else null, home["lights"].items).map { l ->
+    private val found get() = lamps(if (online) hub.seen.state["lighting"]["lights"].items else null, home["lights"].items, called)
+    private var called by mutableStateOf(hub.store.lamps)
+    val all: List<Lamp> get() = found.map { l ->
         val wish = wishes[l.id]?.look ?: return@map l
         l.copy(look = l.look.then(wish), effectName = if (wish.effect != null) effects.find { it.first == wish.effect }?.second else l.effectName)
     }
@@ -87,6 +91,8 @@ class Lights(private val hub: Hub, private val scope: CoroutineScope) {
     suspend fun look() {
         val now = System.currentTimeMillis()
         wishes.entries.filter { it.value.until < now }.forEach { wishes.remove(it.key) }
+        if (online) hub.seen.state["lighting"]["lights"].items.filter { !it["usb"].flag }.mapNotNull { l -> l["name"].text?.let { (l["id"].text ?: return@mapNotNull null) to it } }.toMap()
+            .let { if (it.isNotEmpty() && it != called) { called = it; hub.store.lamps = it } }
         val on = hub.server ?: return
         try { home = on.lights(); trouble = null } catch (e: LinkError) {
             // 404 is a server without Home Assistant, or one from before this page.
@@ -111,7 +117,7 @@ class Lights(private val hub: Hub, private val scope: CoroutineScope) {
         sending[id] = scope.launch {
             while (true) {
                 val next = waiting.remove(id) ?: break
-                try { send(lamps(if (online) hub.seen.state["lighting"]["lights"].items else null, home["lights"].items).find { it.id == id } ?: lamp, next) }
+                try { send(found.find { it.id == id } ?: lamp, next) }
                 catch (e: LinkError) {
                     waiting.remove(id); wishes.remove(id)
                     hub.note = Note("${lamp.name}: ${words(e.code)}", false)

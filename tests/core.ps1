@@ -98,6 +98,32 @@ Expect-Code 400 {Send-Json commands @{op='system.shutdown'}}
 Expect-Code 422 {Send-Json commands @{op='shell';command='noop'}}
 $reply = Send-Json commands @{op='app.launch';id='not-approved'}
 Assert-True ($reply.error -eq 'not_approved') 'no arbitrary application path'
+# A lamp, from finding it to its colour, as a tablet asks for it.
+$lamp = Start-Process python -ArgumentList "`"$PSScriptRoot\lamp.py`"" -PassThru -WindowStyle Hidden
+try {
+    $id='1F:80:C5:32:32:36:72:4E'
+    function Wait-Lamp($done,$what) {
+        for($i=0;$i -lt 40;$i++){
+            [void](Ask-Pages @{op='scan'})
+            $found=(Invoke-RestMethod "$base/state" -Headers $owner).state.lighting.lights|Where-Object {$_.id -eq $id}
+            if($found -and (& $done $found)){"ok    $what";return}
+            Start-Sleep -Milliseconds 500
+        }
+        throw "Core failed: $what, $($found|ConvertTo-Json -Compress)"
+    }
+    Wait-Lamp {param($l) $l.online -and !$l.on -and $l.brightness -eq 40} 'finds a lamp and its state'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{color='#FF8000';brightness=70}}).status -eq 'ok') 'sets a lamp'
+    Start-Sleep 3 # Until what is shown comes from the lamp again and not from the command.
+    Wait-Lamp {param($l) $l.on -and $l.brightness -eq 70 -and $l.color -eq '#FF8000'} 'and the lamp shows it'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{effect='breathe'}}).status -eq 'ok') 'starts an effect'
+    Wait-Lamp {param($l) $l.effect -eq 'breathe'} 'which the state names'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{on=$false}}).status -eq 'ok') 'switches it off'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{effect='html:none'}}).error -eq 'unknown_light_or_effect') 'unknown effect rejected'
+    [void](Ask-Pages @{op='remove';id=$id})
+} finally { Stop-Process -InputObject $lamp -ErrorAction SilentlyContinue }
+Assert-True ((Send-Json commands @{op='lighting.set';id='nothere';light=@{on=$true}}).error -eq 'unknown_light_or_effect') 'unknown lamp rejected'
+Expect-Code 400 {Send-Json commands @{op='lighting.set';id='x';light=@{brightness=0}}}
+Assert-True (@(Invoke-RestMethod "$base/lights/effects" -Headers $owner|ForEach-Object {$_}|Where-Object {$_.id -eq 'breathe'}).Count -eq 1) 'list of effects'
 $device = Send-Json devices @{id='ci-reader';scopes=@('read')}
 $reader = @{Authorization="Bearer $($device.token)"}
 Expect-Code 403 {Invoke-RestMethod "$base/settings" -Headers $reader}
