@@ -219,6 +219,8 @@ for($i=0;$i -lt 20;$i++){
 Assert-True ($i -lt 20) 'the reader ends with the game'
 $report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
 "$($report.fps), games: $($report.games | ConvertTo-Json -Compress), frames: $(@($report.frames).Count)"
+$measured=@($report.trend.points | Where-Object {$null -ne $_.memory})
+Assert-True ($measured.Count -gt 0 -and $measured[-1].memory -gt 0 -and $report.trend.step -eq 600000) 'the load of the PC over the day'
 Assert-True ($report.fps -eq 'ready' -and @($report.games)[0].app -eq 'lumatestgame' -and $report.games[0].fps -gt 15 -and @($report.frames).Count -ge 3) 'the session is kept'
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id

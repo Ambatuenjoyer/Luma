@@ -172,13 +172,14 @@ An entry says that something differs, not why. A new graphics setting lowers the
 | `play` | The running game: `fps`, `average`, `low` and `recent`, or null |
 | `daily` | Seconds in front per day, and how much of it in games |
 | `apps` | Time in front per app, with average load |
+| `trend` | The PC as a whole over these days, in steps of `step` ms: 10 minutes for one day, an hour up to 7, six hours up to 31, then a day. Each of `points` has the average and, as `cpu_high` and so on, the highest minute of `cpu`, `gpu`, `temperature`, `memory` and `vram`, and `games`, the share of the time with a game running. `gaming` and `other` have the same for all of it together |
 | `games`, `game`, `plays`, `frames` | Games, the chosen one, its last 20 sessions, and the course of the latest with frame rates |
 | `unusual` | What differed, newest first, with `text`, `value`, `usual`, and `open` while it goes on |
 | `fps` | `ready`, `denied`, `missing`, `failed` or `starting` |
 
 `GET /activity/unusual` has only that list. Events are `play.changed` every five seconds while a game is in front, and `activity.unusual`. `state.play` and `state.activity.unusual` hold the same. A value that was not measured is null.
 
-Load per minute is kept for 30 days, frame rates, findings and time in front for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
+Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
 
 ## Not there yet
 
