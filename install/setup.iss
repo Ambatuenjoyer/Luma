@@ -1,8 +1,11 @@
 ; Luma-Setup.exe: installs Luma in Program Files, with an entry under Installed apps to remove it again.
 ; package.ps1 -Setup builds it. It carries the same Luma.zip the updater fetches, and install.ps1 in there does the work,
 ; so a first install, an update and a removal all go the same way.
-#ifndef Build
-  #define Build "0"
+#ifndef Version
+  #define Version "0"
+#endif
+#ifndef Numbers
+  #define Numbers "0.0.0.0"
 #endif
 #ifndef Zip
   #define Zip "..\local\package\Luma.zip"
@@ -11,11 +14,13 @@
 ; install.ps1 looks for this name to keep the version under Installed apps right.
 AppId=Luma
 AppName=Luma
-AppVersion={#Build}
+AppVersion={#Version}
 AppVerName=Luma
 AppPublisher=Ambatuenjoyer
 AppPublisherURL=https://github.com/Ambatuenjoyer/Luma
-VersionInfoVersion={#Build}
+; Windows takes only four numbers here. The last one is the build.
+VersionInfoVersion={#Numbers}
+VersionInfoTextVersion={#Version}
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
