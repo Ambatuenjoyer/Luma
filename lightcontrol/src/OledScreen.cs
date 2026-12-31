@@ -24,8 +24,8 @@ namespace GoveeDreamView
         // Greys become a fixed pattern of dots, so what stands still in the GIF does not flicker.
         private static readonly int[] Pattern = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
 
-        // fill: the GIF covers the screen and loses its edges. Otherwise all of it shows, with black beside it.
-        public OledGif(Stream file, bool fill)
+        // fit: see Config.OledFit.
+        public OledGif(Stream file, int fit)
         {
             using (var gif = Image.FromStream(file))
             using (var small = new Bitmap(W, H, PixelFormat.Format32bppArgb))
@@ -39,11 +39,11 @@ namespace GoveeDreamView
                     if (count > 1 && gif.PropertyIdList.Contains(0x5100)) delays = gif.GetPropertyItem(0x5100).Value;
                 }
                 double across = (double)W / gif.Width, down = (double)H / gif.Height;
-                double scale = fill ? Math.Max(across, down) : Math.Min(across, down);
-                int w = Math.Max(1, (int)Math.Round(gif.Width * scale)), h = Math.Max(1, (int)Math.Round(gif.Height * scale));
+                if (fit != 0) across = down = fit == 2 ? Math.Max(across, down) : Math.Min(across, down);
+                int w = Math.Max(1, (int)Math.Round(gif.Width * across)), h = Math.Max(1, (int)Math.Round(gif.Height * down));
                 var place = new Rectangle((W - w) / 2, (H - h) / 2, w, h);
                 // A GIF made for this screen keeps its exact dots.
-                g.InterpolationMode = scale == 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
+                g.InterpolationMode = across == 1 && down == 1 ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 edge.SetWrapMode(WrapMode.TileFlipXY); // or the outermost dots would fade to black
                 int at = 0;
@@ -112,12 +112,12 @@ namespace GoveeDreamView
         public string Status => _status;
 
         // The chosen GIF, or the one that comes with Luma while there is none.
-        public static OledGif Load(bool fill)
+        public static OledGif Load(int fit)
         {
             if (File.Exists(OwnGif))
-                try { using (var f = File.OpenRead(OwnGif)) return new OledGif(f, fill); }
+                try { using (var f = File.OpenRead(OwnGif)) return new OledGif(f, fit); }
                 catch (Exception ex) { Log.Write("Keyboard screen: " + OwnGif + ": " + ex.Message); }
-            using (var f = typeof(OledScreen).Assembly.GetManifestResourceStream("oled.gif")) return new OledGif(f, fill);
+            using (var f = typeof(OledScreen).Assembly.GetManifestResourceStream("oled.gif")) return new OledGif(f, fit);
         }
 
         public void Play(OledGif gif)
@@ -200,11 +200,11 @@ namespace GoveeDreamView
 
         public void Dispose() { lock (_gate) _stop = true; _wake.Set(); _worker?.Join(1500); }
 
-        // For tests: --oled GIF OUT [fill] writes the end times on one line, then every picture's bytes in hex on its own.
-        public static void Dump(string gif, string to, bool fill)
+        // For tests: --oled GIF OUT [FIT] writes the end times on one line, then every picture's bytes in hex on its own.
+        public static void Dump(string gif, string to, int fit)
         {
             OledGif g;
-            if (gif == "-") g = Load(fill); else using (var f = File.OpenRead(gif)) g = new OledGif(f, fill);
+            if (gif == "-") g = Load(fit); else using (var f = File.OpenRead(gif)) g = new OledGif(f, fit);
             File.WriteAllLines(to, new[] { string.Join(" ", g.Ends) }.Concat(g.Frames.Select(b => BitConverter.ToString(b).Replace("-", ""))));
         }
     }

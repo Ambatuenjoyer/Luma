@@ -19,7 +19,7 @@ namespace GoveeDreamView
 
             if (args.Length > 0 && args[0] == "--calibrate") { CliCalibrate(); return; }
             if (args.Length > 0 && args[0] == "--firewall") { Environment.ExitCode = AllowFirewall(); return; }
-            if (args.Length > 2 && args[0] == "--oled") { OledScreen.Dump(args[1], args[2], args.Length > 3); return; }
+            if (args.Length > 2 && args[0] == "--oled") { OledScreen.Dump(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : 0); return; }
 
             // Light control without the tray, the stream or the real config. For tests:
             //   --hub PIPE FILE CONTROLPORT REPLYPORT IP...
@@ -216,7 +216,7 @@ namespace GoveeDreamView
             {
                 switch (what)
                 {
-                    case "gif": case "fill": PlayOled(); break;
+                    case "gif": case "fit": PlayOled(); break;
                     case "steel": _steel.SetEnabled(_cfg.SteelSeriesProtection); break;
                     case "monitor": case "swap": case "left": case "right": if (_running) { Stop(); Start(); } break;
                     case "brightness": try { _client?.SetBrightness(_cfg.Brightness); } catch (Exception ex) { Log.Write("SetBrightness: " + ex.Message); } break;
@@ -865,7 +865,7 @@ namespace GoveeDreamView
 
         private void PlayOled()
         {
-            try { _oled.Play(_cfg.OledGif && OledScreen.Offered ? OledScreen.Load(_cfg.OledFill) : null); }
+            try { _oled.Play(_cfg.OledGif && OledScreen.Offered ? OledScreen.Load(_cfg.OledFit) : null); }
             catch (Exception ex) { Log.Write("Keyboard screen: " + ex.Message); }
         }
 
@@ -876,7 +876,7 @@ namespace GoveeDreamView
             {
                 if (new FileInfo(file).Length > 64 << 20) throw new InvalidDataException("it is larger than 64 MB");
                 var bytes = File.ReadAllBytes(file);
-                var gif = new OledGif(new MemoryStream(bytes), _cfg.OledFill); // stops here if it is not a picture
+                var gif = new OledGif(new MemoryStream(bytes), _cfg.OledFit); // stops here if it is not a picture
                 File.WriteAllBytes(OledScreen.OwnGif, bytes);
                 _cfg.OledGif = true; SaveCfg();
                 _oled.Play(gif);
