@@ -59,25 +59,23 @@ remembering it after.
 One thing on the Govee side: the strip needs **LAN Control** switched on (Govee Home app,
 your device, settings). Without it nothing on your network can reach it.
 
-## Tray menu
+## Settings
 
-- **Start / Stop**, or double-click the icon.
-- **Settings** tunes brightness, gamma and saturation live. Once brightness is maxed,
-  gamma is the knob that actually changes how bright it looks: higher means deeper blacks
-  but dimmer mid-tones. It also holds **Start with Windows**, **Turn off with display** and the two Govee Desktop
-  switches below.
-- **Kill Govee Desktop** clears the way when Govee's own app has the strip. Both stream
-  the same protocol, so together they make it blink; by default this app steps aside and
-  skips auto-start while GoveeDesktop.exe runs.
-- **Calibrate colours** points your phone camera at the wall behind the strip and solves
-  a colour matrix so the reflected light matches the screen. Never leaves your LAN.
-- **Allow in Windows Firewall** (Settings) fixes a blocked firewall in one click: the strip's
-  answers come back on UDP 4002, and a cancelled first-run firewall prompt blocks them.
-- Plus Reload/Edit config and Rediscover device.
+This program has no window of its own. Luma's lighting panel is its face: colours, effects and scenes there, everything
+else under **Settings** (`LightSettings.cs`). The tray icon of the standalone build only closes it.
+
+- **Color tone** tunes brightness, gamma and saturation live. Once brightness is maxed, gamma is the knob that actually
+  changes how bright it looks: higher means deeper blacks but dimmer mid-tones.
+- **Other programs**: Govee's own app streams the same protocol, so together they make the strip blink. By default this
+  program steps aside while GoveeDesktop.exe runs.
+- **Camera calibration** points your phone camera at the wall behind the strip and solves a colour matrix so the
+  reflected light matches the screen. Never leaves your LAN.
+- **Allow the lights in Windows Firewall** (Light bars): the strip's answers come back on UDP 4002, and a cancelled
+  first-run firewall prompt blocks them.
 
 Lock Windows, let the display turn off, or put the PC to sleep, and the strip goes off.
 Unlock, wake the display or the PC, and it comes back (after sleep it rediscovers the strip
-by itself). Untick Settings → **Turn off with display** to keep it lit while the display
+by itself). Turn off **Off while the monitors are off** to keep it lit while the display
 is off. Everything gets saved to a `config.ini` next to the exe, each key commented.
 
 ## Files
@@ -86,10 +84,11 @@ The code is in `src/`.
 
 | File | What's in it |
 |------|--------------|
-| `Program.cs` | Tray app: menu, streaming loop, animated icon, lock/sleep/display handling |
+| `Program.cs` | Streaming loop, lock/sleep/display handling |
 | `GoveeClient.cs` | The Govee LAN protocol: discover, power, stream, razer packets |
 | `DisplayState.cs` | Display on/off notifications from Windows |
 | `Net.cs` | MAC-to-IP via an ARP sweep, so DHCP doesn't lose the strip |
 | `ScreenCapture.cs` | GDI StretchBlt capture and per-zone averaging |
+| `LightSettings.cs` | The settings pages Luma draws |
 | `Config.cs` | The flat `key=value` config |
 | `Calibration.cs`, `CameraServer.cs` | The phone-camera colour calibration |

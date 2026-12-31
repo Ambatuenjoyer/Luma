@@ -18,6 +18,7 @@ namespace GoveeDreamView
             Application.SetCompatibleTextRenderingDefault(false);
 
             if (args.Length > 0 && args[0] == "--calibrate") { CliCalibrate(); return; }
+            if (args.Length > 0 && args[0] == "--firewall") { Environment.ExitCode = AllowFirewall(); return; }
             if (args.Length > 2 && args[0] == "--oled") { OledScreen.Dump(args[1], args[2], args.Length > 3); return; }
 
             // Light control without the tray, the stream or the real config. For tests:
@@ -33,20 +34,19 @@ namespace GoveeDreamView
                 using (var stream = new RoomStream(() => plain, _ => new TestScreen(), int.Parse(args[3]), usb, scripts))
                 using (var hub = new LightHub(args[2], null, int.Parse(args[3]), int.Parse(args[4]), ips, stream, usb, scripts))
                 using (new GameWatch(hub.Game, args[2] + ".game"))
-                using (new LumaPipe(hub, args[1])) { hub.Resume(); Thread.Sleep(Timeout.Infinite); }
+                using (new LumaPipe(hub, args[1])) { hub.Settings = new LightSettings(new TestSettingsHost(plain), true); hub.Resume(); Thread.Sleep(Timeout.Infinite); }
                 return;
             }
 
             // Single instance: bail if another copy already holds the mutex.
             using var mutex = new System.Threading.Mutex(true, "GoveeDreamView_SingleInstance", out bool created);
-            using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, "LightControl_ShowWindow");
-            if (!created) { if (Array.IndexOf(args, "--background") < 0) showWindow.Set(); return; }
+            if (!created) return;
 
 #if LUMA_AGENT
-            try { Application.Run(new TrayApp(showWindow, true)); }
+            try { Application.Run(new TrayApp()); }
             catch (Exception ex) { Log.Write("Agent startup: " + ex); Environment.ExitCode = 1; }
 #else
-            try { Application.Run(new TrayApp(showWindow, Array.IndexOf(args, "--background") >= 0)); } catch (Exception ex) { Log.Write("Fatal startup: " + ex); MessageBox.Show(ex.Message, "Light Control startup error"); }
+            try { Application.Run(new TrayApp()); } catch (Exception ex) { Log.Write("Fatal startup: " + ex); MessageBox.Show(ex.Message, "Light Control startup error"); }
 #endif
         }
 
@@ -57,58 +57,77 @@ namespace GoveeDreamView
             if (string.IsNullOrWhiteSpace(cfg.DeviceIp)) { Log.Write("CliCalibrate: set DeviceIp in config.ini"); return; }
             try
             {
-                cfg.Ccm = RunWebCalibration(cfg, 10, Log.Write);
+                cfg.Ccm = RunWebCalibration(cfg, 10, Log.Write, _ => { }, () => false);
                 cfg.Save();
                 Log.Write("CliCalibrate done: Ccm=" + string.Join(",", Array.ConvertAll(cfg.Ccm, x => x.ToString("0.###"))));
+                Thread.Sleep(ReportStays); // the phone still shows the result
             }
             catch (Exception ex) { Log.Write("CliCalibrate failed: " + ex); }
         }
 
-        // Hosts the phone-camera page, waits for the phone, runs the sweep, returns the CCM.
-        internal static double[] RunWebCalibration(Config cfg, int segments, Action<string> say)
+        private const int ReportStays = 60000;
+        private static CameraServer _page; // the last one, still showing its result
+
+        // Hosts the phone-camera page, waits for the phone, runs the sweep, returns the CCM. `address` gets the page to
+        // open on the phone, which from then on tells the person what to do.
+        internal static double[] RunWebCalibration(Config cfg, int segments, Action<string> say, Action<string> address, Func<bool> cancelled)
         {
-            using (var server = new CameraServer())
+            void Pump() { Application.DoEvents(); if (cancelled()) throw new OperationCanceledException("Calibration stopped"); }
+            _page?.Dispose();
+            var server = _page = new CameraServer();
+            try
             {
                 int port = server.Start(cfg.CalibPort);
                 string url = "https://" + CameraServer.LocalIp() + ":" + port + "/";
-                using (var status = new CalibStatusForm(url))
+                address(url);
+                say("Accept the security warning there and allow the camera. Turn the phone sideways.");
+                Log.Write("Calibration page: " + url);
+                server.SetStatus("Connected. One moment...");
+                if (!server.WaitForPhone(300000, Pump)) throw new Exception("no phone connected");
+                say("Phone connected. It shows what to do next.");
+
+                CalibResult res;
+                using (var client = new GoveeClient(cfg.DeviceIp, cfg.StretchToFit))
                 {
-                    status.Show();
-                    Application.DoEvents();
-                    say("Open on your phone: " + url);
-                    server.SetStatus("Waiting for phone... open " + url);
-                    if (!server.WaitForPhone(300000, Application.DoEvents))
-                        throw new Exception("no phone connected (open " + url + " on your phone)");
-                    say("Phone connected - starting colour sweep");
-
-                    CalibResult res;
-                    using (var client = new GoveeClient(cfg.DeviceIp, cfg.StretchToFit))
+                    client.Activate(cfg.Brightness);
+                    try
                     {
-                        client.Activate(cfg.Brightness);
-                        try
-                        {
-                            var cal = new Calibrator(client,
-                                m => { say(m); server.SetStatus(m); status.SetStatus(m); Application.DoEvents(); },
-                                () => server.LatestFrame(),
-                                () => server.Lock(),
-                                png => server.SetMask(png));
-                            res = cal.Run(cfg.MonitorIndex, segments);
-                        }
-                        finally { try { client.Deactivate(); } catch (Exception ex) { Log.Write("calib deactivate: " + ex.Message); } }
+                        var cal = new Calibrator(client,
+                            m => { say(m); server.SetStatus(m); Pump(); },
+                            () => server.LatestFrame(),
+                            () => server.Lock(),
+                            png => server.SetMask(png));
+                        res = cal.Run(cfg.MonitorIndex, segments);
                     }
-
-                    // Surface the report: phone page, PC status window, and a file next to the exe.
-                    say(res.Report);
-                    server.SetStatus(res.Report);
-                    status.SetStatus(res.Report);
-                    try { File.WriteAllText(System.IO.Path.Combine(Config.DataDirectory, "calibration-report.txt"), res.Report); }
-                    catch (Exception ex) { Log.Write("report write: " + ex.Message); }
-
-                    // Hold the page open ~60s so the result stays readable on the phone before we exit/restart.
-                    int hold = Environment.TickCount + 60000;
-                    while (Environment.TickCount < hold && !status.IsDisposed) { Application.DoEvents(); Thread.Sleep(50); }
-                    return res.Ccm;
+                    finally { try { client.Deactivate(); } catch (Exception ex) { Log.Write("calib deactivate: " + ex.Message); } }
                 }
+
+                Log.Write(res.Report);
+                server.SetStatus(res.Report);
+                try { File.WriteAllText(System.IO.Path.Combine(Config.DataDirectory, "calibration-report.txt"), res.Report); }
+                catch (Exception ex) { Log.Write("report write: " + ex.Message); }
+                System.Threading.Tasks.Task.Delay(ReportStays).ContinueWith(_ => server.Dispose());
+                return res.Ccm;
+            }
+            catch { server.Dispose(); throw; }
+        }
+
+        // The lights answer on UDP 4002 as new packets, so Windows Firewall drops them unless the exe has an inbound rule.
+        // A cancelled first-run firewall prompt leaves Block rules, which win over Allow, so every rule for this exe goes
+        // first. The Allow covers all inbound: the phone calibration page needs its HTTPS port too. Run as administrator:
+        // Luma's panel starts this program once more for it, with --firewall.
+        private static int AllowFirewall()
+        {
+            var program = " program=\"" + Application.ExecutablePath + "\"";
+            Netsh("delete rule name=all" + program); // fails when there is none
+            return Netsh("add rule name=\"Luma lights\" dir=in action=allow profile=any" + program);
+        }
+        private static int Netsh(string args)
+        {
+            using (var p = Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "netsh.exe"), "advfirewall firewall " + args) { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                p.WaitForExit();
+                return p.ExitCode;
             }
         }
     }
@@ -129,18 +148,16 @@ namespace GoveeDreamView
         }
     }
 
-    internal sealed class TrayApp : ApplicationContext, IAmbient
+    internal sealed class TrayApp : ApplicationContext, IAmbient, ISettingsHost
     {
         [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint ms);
         [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint ms);
 
-        private readonly NotifyIcon _tray;
-        private readonly ToolStripMenuItem _toggleItem;
-        private readonly ToolStripMenuItem _statusItem;
-        private readonly Icon _trayLogo;
+#if !LUMA_AGENT
+        private readonly NotifyIcon _tray; // only to close it: everything else is in Luma's lighting panel
+#endif
 
         private readonly OledScreen _oled = new OledScreen();
-        private Form _controlWindow;
         private Config _cfg;
         private SteelSeriesService _steel;
         private System.Windows.Forms.Timer _startupTimer;
@@ -157,7 +174,6 @@ namespace GoveeDreamView
         private string _lastIp;        // last resolved device IP, so we can power it off after Stop() disposes the client
         private volatile bool _tuningDirty;   // set by the Settings menu so the loop rebuilds gamma/saturation live
 
-        private readonly System.Windows.Forms.Timer _launcherTimer;
         private readonly SynchronizationContext _ui;
         private readonly LightHub _hub;
         private readonly RoomStream _stream;
@@ -182,62 +198,65 @@ namespace GoveeDreamView
             try { _client?.SetBrightness(value); } catch (Exception ex) { Log.Write("SetBrightness: " + ex.Message); }
         }, null);
 
-        public TrayApp(EventWaitHandle showWindow, bool background = false)
+        // --- ISettingsHost: Luma's lighting panel, from the pipe thread as well ---
+        private readonly object _saving = new object();
+        private volatile string _state = "Stopped", _note = "", _url = "";
+        private volatile string _busy;             // a test or the calibration has the bars; nothing else may stream to them
+        private volatile bool _cancel;
+        private int _notedAt;
+        Config ISettingsHost.Cfg => _cfg;
+        void ISettingsHost.Save() => SaveCfg();
+        string ISettingsHost.Note => _busy != null || unchecked(Environment.TickCount - _notedAt) < 120000 ? _note : "";
+        private void Note(string text) { _note = (text ?? "").Split('\r', '\n')[0]; _notedAt = Environment.TickCount; }
+        string ISettingsHost.Info(string what) => what == "screen" ? _oled.Status : what == "steel" ? _steel.Status : what == "calibration" ? _url : _busy ?? _state;
+        void ISettingsHost.Changed(string what)
+        {
+            Note("");
+            _ui.Post(_ =>
+            {
+                switch (what)
+                {
+                    case "gif": case "fill": PlayOled(); break;
+                    case "steel": _steel.SetEnabled(_cfg.SteelSeriesProtection); break;
+                    case "monitor": case "swap": case "left": case "right": if (_running) { Stop(); Start(); } break;
+                    case "brightness": try { _client?.SetBrightness(_cfg.Brightness); } catch (Exception ex) { Log.Write("SetBrightness: " + ex.Message); } break;
+                    case "govee": if (_cfg.StreamEvenIfGoveeDesktop && !_running) Start(); break; // opted in -> start now
+                    default: _tuningDirty = true; break;
+                }
+            }, null);
+        }
+        void ISettingsHost.Do(string action, string path)
+        {
+            if (action == "cancel") { _cancel = true; return; }
+            if (action == "choose") { ChooseOled(path); return; }
+            if (_busy != null) return;
+            Note("");
+            _ui.Post(_ =>
+            {
+                if (_busy != null) return;
+                CancelRetry();
+                switch (action)
+                {
+                    case "find": Rediscover(); break;
+                    case "configure": ConfigureBars(); break;
+                    case "test": TestBars(); break;
+                    case "calibrate": Calibrate(); break;
+                    case "kill": KillGoveeDesktop(); Note("Govee Desktop is closed"); if (!_running) Start(); break;
+                    case "edit": OpenConfig(); break;
+                    case "reload": ReloadConfig(); break;
+                }
+            }, null);
+        }
+
+        public TrayApp()
         {
             _cfg = Config.Load();
             _steel = new SteelSeriesService();
 
-            _statusItem = new ToolStripMenuItem("Ambient lights stopped") { Enabled = false };
-            _toggleItem = new ToolStripMenuItem("Start ambient lights", null, (s, e) => Toggle());
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("Open Light Control", null, (s, e) => ShowControlWindow());
-            menu.Items.Add(_statusItem);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(_toggleItem);
-            menu.Items.Add(BuildSettingsMenu());
-            menu.Items.Add(BuildMonitorMenu());
-            var oled = new ToolStripMenuItem("Keyboard OLED");
-            var oledStatus = new ToolStripMenuItem { Enabled = false };
-            oled.DropDownItems.Add(oledStatus);
-            var oledOn = Tickbox("Play a GIF", _cfg.OledGif, on => { _cfg.OledGif = on; SaveCfg(); PlayOled(); });
-            oled.DropDownItems.Add(oledOn);
-            oled.DropDownItems.Add("Choose GIF...", null, (s, e) => ChooseOled());
-            oled.DropDownItems.Add(Tickbox("Fill the screen, cut off the edges", _cfg.OledFill, on => { _cfg.OledFill = on; SaveCfg(); PlayOled(); }));
-            oled.DropDownOpening += (s, e) => { oledStatus.Text = "Screen: " + _oled.Status; oledOn.Checked = _cfg.OledGif; };
-            menu.Items.Add(oled);
-            var steelStatus = new ToolStripMenuItem("SteelSeries: starting") { Enabled = false };
-            menu.Items.Add(steelStatus);
-            menu.Opening += (s,e) => steelStatus.Text = "SteelSeries: " + _steel.Status;
-            menu.Items.Add(Tickbox("SteelSeries RGB Conflict Protection", _cfg.SteelSeriesProtection, on => { _cfg.SteelSeriesProtection = on; SaveCfg(); _steel.SetEnabled(on); }));
-            menu.Items.Add("Reload config", null, (s, e) => ReloadConfig());
-            menu.Items.Add("Edit config", null, (s, e) => OpenConfig());
-            menu.Items.Add("Configure H6047 controller", null, (s, e) => ConfigureBars());
-            menu.Items.Add("Test bar segments", null, (s, e) => TestBars());
-            menu.Items.Add("Rediscover device", null, (s, e) => Rediscover());
-            menu.Items.Add("Kill Govee Desktop", null, (s, e) => { KillGoveeDesktop(); if (!_running) Start(); });
-            menu.Items.Add("Calibrate colours", null, (s, e) => Calibrate());
-            menu.Items.Add(new ToolStripSeparator());
 #if !LUMA_AGENT
-            menu.Items.Add("Exit", null, (s, e) => ExitApp());
+            _tray = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = "Light Control", Visible = true, ContextMenuStrip = new ContextMenuStrip() };
+            _tray.ContextMenuStrip.Items.Add("Exit", null, (s, e) => ExitApp());
 #endif
-
-            _trayLogo = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-
-            _tray = new NotifyIcon
-            {
-                Icon = _trayLogo,
-                Text = "Light Control",
-#if LUMA_AGENT
-                Visible = false,
-#else
-                Visible = true,
-#endif
-                ContextMenuStrip = menu,
-            };
-            _tray.DoubleClick += (s, e) => ShowControlWindow();
-            _launcherTimer = new System.Windows.Forms.Timer { Interval = 200 };
-            _launcherTimer.Tick += (s, e) => { if (showWindow.WaitOne(0)) ShowControlWindow(); };
-            _launcherTimer.Start();
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             _usb = new UsbLights(new ApexPro(), new Rival5(), new AuraBoard());
             _scripts = new ScriptHost(Config.DataDirectory, new[] { System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WhirlwindFX", "Effects") },
@@ -245,9 +264,10 @@ namespace GoveeDreamView
             _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.MonitorIndex, c.HdrWhiteNits), usb: _usb, scripts: _scripts);
             _rearm = new System.Threading.Timer(_ => _stream.Rearm());
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream, usb: _usb, scripts: _scripts);
+            _hub.Settings = new LightSettings(this, OledScreen.Offered);
             _pipe = new LumaPipe(_hub);
 #if LUMA_AGENT
-            _agent = new SessionAgent(_hub, _ui, ShowControlWindow);
+            _agent = new SessionAgent(_hub, _ui);
             _games = new GameWatch(name => {
                 _agent.Activity.GameChanged(name, _games.GamePid);
                 _hub.Game(name);
@@ -265,14 +285,6 @@ namespace GoveeDreamView
             _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             _startupTimer.Tick += (s,e) => { _startupTimer.Stop(); PlayOled(); if (!_hub.Resume()) StartWithRetry(); };
             _startupTimer.Start();
-            if (!background) ShowControlWindow();
-        }
-
-        private void Toggle()
-        {
-            CancelRetry();
-            if (_running) Stop();
-            else Start();
         }
 
         // Lock -> always stop capturing and power the strip off. Streaming while locked is pointless
@@ -328,7 +340,7 @@ namespace GoveeDreamView
             {
                 Log.Write("Resume while paused -> rediscover on unlock/display-on");
                 _cfg.DeviceIp = "";
-                _cfg.Save();
+                SaveCfg();
                 return;
             }
             bool resume = _running || _pausedBySleep;
@@ -337,7 +349,7 @@ namespace GoveeDreamView
             if (!resume) return;
             Stop();
             _cfg.DeviceIp = "";
-            _cfg.Save();
+            SaveCfg();
             StartWithRetry();
         }
 
@@ -407,107 +419,9 @@ namespace GoveeDreamView
             catch (Exception ex) { Log.Write("PowerOff: " + ex.Message); }
         }
 
-        // Live colour tuning. Brightness re-sends to the device; gamma/saturation flag the loop to
-        // rebuild its LUT (no device round-trip, so no flicker). All three persist to config.ini.
-        private ToolStripMenuItem BuildMonitorMenu()
-        {
-            var menu = new ToolStripMenuItem("Capture monitor");
-            menu.DropDownOpening += (s, e) => {
-                menu.DropDownItems.Clear();
-                var screens = Screen.AllScreens;
-                for (int i = 0; i < screens.Length; i++) {
-                    int index = i;
-                    var screen = screens[i];
-                    var item = new ToolStripMenuItem($"{screen.DeviceName} ({screen.Bounds.Width} x {screen.Bounds.Height})" + (screen.Primary ? " - Primary" : ""));
-                    item.Checked = _cfg.MonitorIndex == index;
-                    item.Click += (sender, args) => {
-                        bool was = _running;
-                        if (was) Stop();
-                        _cfg.MonitorIndex = index;
-                        SaveCfg();
-                        if (was) Start();
-                    };
-                    menu.DropDownItems.Add(item);
-                }
-            };
-            return menu;
-        }
-
-        private ToolStripMenuItem BuildSettingsMenu()
-        {
-            var settings = new ToolStripMenuItem("Settings");
-            settings.DropDownItems.Add(PresetMenu("Active image width", new[] { 0.0, 32, 21, 16 },
-                v => v == 0 ? "Auto (pillarboxes)" : v == 32 ? "Full width (32:9)" : v + ":9",
-                _cfg.AspectMode, v => { _cfg.AspectMode = (int)v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("H6047 spatial mode", new[] { 0.0, 1, 2, 3 },
-                v => new[] { "DreamView Grid", "DreamView Gradient", "Continuous overlapping", "Legacy edges" }[(int)v],
-                _cfg.SpatialMode, v => { _cfg.SpatialMode = (int)v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Vertical zones per bar", new[] { 3.0, 5, 10 }, v => v.ToString(), _cfg.VerticalZones, v => { _cfg.VerticalZones = (int)v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Horizontal sampling depth", new[] { .15, .25, 1.0/3, .5 }, v => v.ToString("P0"), _cfg.SamplingDepth, v => { _cfg.SamplingDepth = v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Green chroma (adaptive)", new[] { .7, .85, 1.0, 1.15, 1.3 }, v => v.ToString("P0"), _cfg.GreenChroma, v => { _cfg.GreenChroma = v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Blue chroma (adaptive)", new[] { .7, .85, 1.0, 1.15, 1.3 }, v => v.ToString("P0"), _cfg.BlueChroma, v => { _cfg.BlueChroma = v; SaveCfg(); }));
-            settings.DropDownItems.Add(Tickbox("Adaptive colour fidelity", _cfg.AdaptiveColor, v => { _cfg.AdaptiveColor = v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Brightness",
-                new[] { 25.0, 50, 75, 100 }, v => v + "%", _cfg.Brightness,
-                v => { _cfg.Brightness = (int)v; SaveCfg(); try { _client?.SetBrightness(_cfg.Brightness); } catch (Exception ex) { Log.Write("SetBrightness: " + ex.Message); } }));
-            settings.DropDownItems.Add(PresetMenu("Gamma (legacy colour)",
-                new[] { 0.5, 0.65, 0.8, 1.0, 1.4, 1.8, 2.2, 2.6, 3.2 }, v => v.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), _cfg.Gamma,
-                v => { _cfg.Gamma = v; SaveCfg(); _tuningDirty = true; }));
-            settings.DropDownItems.Add(PresetMenu("Saturation (legacy colour)",
-                new[] { 1.0, 1.25, 1.5, 1.75 }, v => v.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), _cfg.Saturation,
-                v => { _cfg.Saturation = v; SaveCfg(); _tuningDirty = true; }));
-
-            settings.DropDownItems.Add(PresetMenu("Dominant colour", new[] { 0.0, 0.3, 0.55, 0.8 }, v => v.ToString("P0"), _cfg.Dominance, v => { _cfg.Dominance = v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Black threshold", new[] { 0.0, 4, 8, 16, 32 }, v => v.ToString(), _cfg.BlackThreshold, v => { _cfg.BlackThreshold = v; SaveCfg(); _tuningDirty = true; }));
-            settings.DropDownItems.Add(PresetMenu("Exposure (legacy colour)", new[] { 1.0, 1.15, 1.35, 1.6, 2.0 }, v => v.ToString("0.00"), _cfg.Exposure, v => { _cfg.Exposure = v; SaveCfg(); _tuningDirty = true; }));
-            settings.DropDownItems.Add(Tickbox("HDR compensation (legacy colour)", _cfg.HdrCompensation, v => { _cfg.HdrCompensation = v; SaveCfg(); _tuningDirty = true; }));
-            settings.DropDownItems.Add(Tickbox("Adaptive smoothing", _cfg.AdaptiveSmoothing, v => { _cfg.AdaptiveSmoothing = v; SaveCfg(); }));
-            settings.DropDownItems.Add(PresetMenu("Smoothing", new[] { 0.0, 0.25, 0.45, 0.7, 0.85 }, v => v.ToString("0.00"), _cfg.Smoothing, v => { _cfg.Smoothing = v; SaveCfg(); }));
-
-            settings.DropDownItems.Add(Tickbox("Stream even if Govee Desktop runs", _cfg.StreamEvenIfGoveeDesktop, on =>
-            {
-                _cfg.StreamEvenIfGoveeDesktop = on;
-                SaveCfg();
-                if (on && !_running) Start(); // opted in -> start now
-            }));
-            settings.DropDownItems.Add(Tickbox("Kill Govee Desktop on start", _cfg.KillGoveeDesktop,
-                on => { _cfg.KillGoveeDesktop = on; SaveCfg(); }));
-            settings.DropDownItems.Add(Tickbox("Turn off with display", _cfg.PauseOnDisplayOff,
-                on => { _cfg.PauseOnDisplayOff = on; SaveCfg(); }));
-            
-            settings.DropDownItems.Add("Allow in Windows Firewall", null, (s, e) => AllowFirewall());
-            return settings;
-        }
-
-        private static ToolStripMenuItem Tickbox(string text, bool value, Action<bool> set)
-        {
-            var item = new ToolStripMenuItem(text) { Checked = value, CheckOnClick = true };
-            item.CheckedChanged += (s, e) => set(item.Checked);
-            return item;
-        }
-
-        // Radio-style preset list: the value matching current is ticked; picking one unticks the siblings.
-        private static ToolStripMenuItem PresetMenu(string title, double[] values, Func<double, string> label, double current, Action<double> apply)
-        {
-            var parent = new ToolStripMenuItem(title);
-            foreach (var value in values)
-            {
-                double v = value;
-                var item = new ToolStripMenuItem(label(v)) { Checked = Math.Abs(v - current) < 1e-6 };
-                item.Click += (s, e) =>
-                {
-                    foreach (ToolStripMenuItem sib in parent.DropDownItems) sib.Checked = false;
-                    item.Checked = true;
-                    apply(v);
-                };
-                parent.DropDownItems.Add(item);
-            }
-            return parent;
-        }
-
         private void SaveCfg()
         {
-            try { _cfg.Save(); } catch (Exception ex) { Log.Write("SaveCfg: " + ex.Message); }
+            lock (_saving) try { _cfg.Save(); } catch (Exception ex) { Log.Write("SaveCfg: " + ex.Message); }
         }
 
         private static bool GoveeDesktopRunning() =>
@@ -523,18 +437,19 @@ namespace GoveeDreamView
             }
         }
 
-        // auto = launched/resumed automatically. Manual start (tray toggle) passes false and always runs.
-        // quiet = log failures only, no balloon (a retry follows).
+        // auto = launched/resumed automatically. A start by hand (Luma's panel) passes false and always runs.
+        // quiet = log failures only (a retry follows).
         private void Start(bool auto = false, bool quiet = false)
         {
-            if (_running || _hub.BlocksAmbient) return;
+            if (_running || _busy != null) return;
+            if (_hub.BlocksAmbient) { Note("The bars were removed from Luma. Restore them under Removed lights."); return; }
 
             if (_cfg.KillGoveeDesktop) KillGoveeDesktop();
 
             if (auto && !_cfg.StreamEvenIfGoveeDesktop && GoveeDesktopRunning())
             {
-                Log.Write("GoveeDesktop is running -> not auto-streaming (tray Settings -> 'Stream anyway', or start manually)");
-                SetStatus("Idle - Govee Desktop running");
+                Log.Write("GoveeDesktop is running -> not auto-streaming (see Other programs in Luma's light settings, or start manually)");
+                SetStatus("Waiting: Govee Desktop runs");
                 return;
             }
 
@@ -543,7 +458,7 @@ namespace GoveeDreamView
                 string ip = ResolveDeviceIp();
                 if (string.IsNullOrWhiteSpace(ip))
                 {
-                    Notify("No Govee device found. Set DeviceIp/DeviceMac in config.ini and check LAN Control is on.", quiet ? ToolTipIcon.Info : ToolTipIcon.Error);
+                    Notify("No light bars found. Is LAN Control on in the Govee Home app?", !quiet);
                     return;
                 }
 
@@ -556,13 +471,13 @@ namespace GoveeDreamView
                 _worker = new Thread(Loop) { IsBackground = true, Name = "govee-stream" };
                 _worker.Start();
 
-                SetStatus("Streaming -> " + ip);
+                SetStatus("Following the screen");
                 Log.Write("Ambient light stream started.");
             }
             catch (Exception ex)
             {
                 if (!quiet) Log.Write("Start failed: " + ex);   // quiet: Notify below logs the message, no stack trace per retry
-                Notify("Start failed: " + ex.Message, quiet ? ToolTipIcon.Info : ToolTipIcon.Error);
+                Notify("Start failed: " + ex.Message, !quiet);
                 Stop();
             }
         }
@@ -576,7 +491,7 @@ namespace GoveeDreamView
 
             if (mac != null)
             {
-                Notify("Locating Govee by MAC...", ToolTipIcon.Info);
+                Log.Write("Locating Govee by MAC...");
                 ip = DeviceLocator.FindByMac(mac);
                 Log.Write(ip != null ? "Located " + _cfg.DeviceMac + " at " + ip
                                      : "MAC " + _cfg.DeviceMac + " not on LAN yet");
@@ -587,9 +502,9 @@ namespace GoveeDreamView
 
             if (ip == null)
             {
-                Notify("Discovering Govee device...", ToolTipIcon.Info);
+                Log.Write("Discovering Govee device...");
                 var found = _cfg.DualBars ? GoveeClient.DiscoverAll().Find(d => d.sku == "H6047") : GoveeClient.Discover().GetValueOrDefault();
-                if (!string.IsNullOrEmpty(found.ip)) { ip = found.ip; Log.Write("Discovered " + ip + " sku=" + found.sku); if (found.sku == "H6047") { _cfg.DualBars = true; _cfg.Save(); } }
+                if (!string.IsNullOrEmpty(found.ip)) { ip = found.ip; Log.Write("Discovered " + ip + " sku=" + found.sku); if (found.sku == "H6047") { _cfg.DualBars = true; SaveCfg(); } }
             }
 
             if (ip == null) return null;
@@ -602,7 +517,7 @@ namespace GoveeDreamView
                 var learned = DeviceLocator.MacOf(ip);
                 if (learned != null) { _cfg.DeviceMac = DeviceLocator.FormatMac(learned); dirty = true; Log.Write("Learned MAC " + _cfg.DeviceMac); }
             }
-            if (dirty) { try { _cfg.Save(); } catch { } }
+            if (dirty) { SaveCfg(); }
             return ip;
         }
 
@@ -656,40 +571,57 @@ namespace GoveeDreamView
         private void ConfigureBars()
         {
             Stop();
-            try {
+            try
+            {
                 var found = GoveeClient.DiscoverAll().FindAll(d => d.sku == "H6047");
-                if (found.Count != 1) { MessageBox.Show("Expected one H6047 controller; found " + found.Count + ". Set DeviceIp and DualBars=True in config.ini manually if needed."); return; }
+                if (found.Count != 1) { Notify("Expected one H6047 controller, found " + found.Count + ".", true); return; }
                 _cfg.DeviceIp = found[0].ip; _cfg.DeviceMac = ""; _cfg.DualBars = true;
-                _cfg.Save();
-                MessageBox.Show("Controller: " + _cfg.DeviceIp + ". Test bar segments to identify the physical order.");
+                SaveCfg();
+                Notify("Controller found. The test shows the order of the bars.", true);
                 Start();
-            } catch (Exception ex) { MessageBox.Show(ex.Message); }
+            }
+            catch (Exception ex) { Notify(ex.Message, true); }
         }
 
+        // First left red and right blue, then every segment green, one after the other. On a thread of its own: it takes
+        // half a minute.
         private void TestBars()
         {
-            if (!_cfg.DualBars) { MessageBox.Show("Configure H6047 controller first."); return; }
+            if (!_cfg.DualBars) { Note("Set up the H6047 controller first."); return; }
             bool resume = _running;
             Stop();
-            try {
-                string ip = ResolveDeviceIp();
-                if (string.IsNullOrEmpty(ip)) throw new InvalidOperationException("No controller found.");
-                using (var client = new GoveeClient(ip, _cfg.StretchToFit)) {
-                    client.Activate(50); Thread.Sleep(1500); client.Activate(50);
-                    try {
-                        int n = _cfg.BarSegments * 2;
-                        var rgb = new byte[n*3];
-                        for (int i = 0; i < n; i++) rgb[i*3 + (i < n/2 ? 0 : 2)] = 255;
-                        for (int k = 0; k < 20; k++) { client.SendColors(rgb,n); Thread.Sleep(100); }
-                        for (int i = 0; i < n; i++) {
-                            Array.Clear(rgb,0,rgb.Length); rgb[i*3 + 1] = 255;
-                            Log.Write("Testing H6047 packet segment " + (i+1) + "/" + n);
-                            for (int k = 0; k < 10; k++) { client.SendColors(rgb,n); Thread.Sleep(100); }
+            _busy = "Testing";
+            Note("Left should be red and right blue, then green walks along the segments.");
+            new Thread(() =>
+            {
+                try
+                {
+                    string ip = ResolveDeviceIp();
+                    if (string.IsNullOrEmpty(ip)) throw new InvalidOperationException("No light bars found.");
+                    using (var client = new GoveeClient(ip, _cfg.StretchToFit))
+                    {
+                        client.Activate(50); Thread.Sleep(1500); client.Activate(50);
+                        try
+                        {
+                            int n = _cfg.BarSegments * 2;
+                            var rgb = new byte[n * 3];
+                            for (int i = 0; i < n; i++) rgb[i * 3 + (i < n / 2 ? 0 : 2)] = 255;
+                            for (int k = 0; k < 20; k++) { client.SendColors(rgb, n); Thread.Sleep(100); }
+                            for (int i = 0; i < n; i++)
+                            {
+                                Array.Clear(rgb, 0, rgb.Length); rgb[i * 3 + 1] = 255;
+                                Note("Segment " + (i + 1) + " of " + n);
+                                for (int k = 0; k < 10; k++) { client.SendColors(rgb, n); Thread.Sleep(100); }
+                            }
                         }
-                    } finally { client.Deactivate(); }
+                        finally { client.Deactivate(); }
+                    }
+                    Note("Test done");
                 }
-            } catch (Exception ex) { MessageBox.Show(ex.Message); }
-            if (resume) Start();
+                catch (Exception ex) { Notify(ex.Message, true); }
+                _busy = null;
+                if (resume) _ui.Post(_ => Start(), null);
+            }) { IsBackground = true, Name = "bar-test" }.Start();
         }
 
         private void Loop()
@@ -709,7 +641,7 @@ namespace GoveeDreamView
             int frameMs = Math.Max(1, 1000 / _cfg.Fps);
 
             // Saturation + perceptual gamma LUT (linear 0-255 -> gamma-corrected). Rebuilt live when
-            // the tray Settings menu changes gamma/saturation, so tuning takes effect without a restart.
+            // Luma's panel changes gamma/saturation, so tuning takes effect without a restart.
             double sat = _cfg.Saturation;
             var lut = new byte[256];
             void RebuildTuning()
@@ -743,7 +675,7 @@ namespace GoveeDreamView
                         if (on == true) break;
                         if (on == null)
                         {
-                            Notify("Strip answers are blocked. Tray -> Settings -> Allow in Windows Firewall.", ToolTipIcon.Warning);
+                            Notify("The bars' answers are blocked. Allow the lights in Windows Firewall below.", true);
                             break;
                         }
                         Log.Write("Strip not on -> power on again");
@@ -876,24 +808,23 @@ namespace GoveeDreamView
 
         private void Calibrate()
         {
-            if (string.IsNullOrWhiteSpace(_cfg.DeviceIp))
-            {
-                Notify("Set DeviceIp in config.ini before calibrating.", ToolTipIcon.Error);
-                return;
-            }
+            if (string.IsNullOrWhiteSpace(_cfg.DeviceIp)) { Note("No light bars known yet. Find them first."); return; }
             bool was = _running;
             Stop();
+            _cancel = false; _busy = "Calibrating";
             try
             {
-                _cfg.Ccm = Program.RunWebCalibration(_cfg, Zones.Length, m => { Log.Write(m); SetStatus(m); });
-                _cfg.Save();
-                Notify("Calibration done - colour matrix saved.", ToolTipIcon.Info);
+                _cfg.Ccm = Program.RunWebCalibration(_cfg, Zones.Length, Note, url => _url = url, () => _cancel);
+                SaveCfg();
+                Note("Calibration done. The report is on the phone.");
             }
+            catch (OperationCanceledException ex) { Note(ex.Message); }
             catch (Exception ex)
             {
                 Log.Write("Calibrate: " + ex);
-                Notify("Calibration failed: " + ex.Message, ToolTipIcon.Error);
+                Note("Calibration failed: " + ex.Message);
             }
+            _url = ""; _busy = null;
             if (was) Start();
         }
 
@@ -905,138 +836,53 @@ namespace GoveeDreamView
             _steel.SetEnabled(_cfg.SteelSeriesProtection);
             PlayOled();
             if (was) Start();
-            Notify("Config reloaded", ToolTipIcon.Info);
+            Note("Read again");
         }
 
         private void OpenConfig()
         {
-            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Config.FilePath) { UseShellExecute = true }); }
-            catch (Exception ex) { Notify("Cannot open config: " + ex.Message, ToolTipIcon.Error); }
+            try { Process.Start(new ProcessStartInfo(Config.FilePath) { UseShellExecute = true }); }
+            catch (Exception ex) { Notify("Cannot open config.ini: " + ex.Message, true); }
         }
 
         private void Rediscover()
         {
             Stop();
             _cfg.DeviceIp = "";
-            _cfg.Save();
+            SaveCfg();
             Start();
+            if (_running) Note("Found. The bars follow the screen now.");
         }
 
-        private void SetStatus(string text)
-        {
-            void Apply()
-            {
-                _statusItem.Text = text;
-                _toggleItem.Text = _running ? "Stop ambient lights" : "Start ambient lights";
-                _tray.Text = ("Light Control - " + text).Substring(0, Math.Min(63, ("Light Control - " + text).Length));
-            }
-            if (_tray.ContextMenuStrip.InvokeRequired) _tray.ContextMenuStrip.BeginInvoke((Action)Apply);
-            else Apply();
-        }
+        private void SetStatus(string text) => _state = text;
 
-        // The strip answers status and scan on UDP 4002 as new packets, so Windows Firewall drops
-        // them unless the exe has an inbound rule. A cancelled first-run firewall prompt leaves Block
-        // rules, which win over Allow, so delete every rule for this exe first. The Allow covers all
-        // inbound: the phone calibration page needs its HTTPS port too. One UAC prompt.
-        private void AllowFirewall()
-        {
-            const string netsh = "netsh advfirewall firewall ";
-            var prog = " program=\"" + Application.ExecutablePath + "\"";
-            var args = "/c " + netsh + "delete rule name=all" + prog + " & " + netsh +
-                "add rule name=GoveeDreamView dir=in action=allow profile=any" + prog;
-            try
-            {
-                var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", args)
-                    { Verb = "runas", UseShellExecute = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden });
-                p.WaitForExit();
-                Notify(p.ExitCode == 0 ? "Firewall rule added." : "Firewall rule failed, exit " + p.ExitCode,
-                       p.ExitCode == 0 ? ToolTipIcon.Warning : ToolTipIcon.Error);
-            }
-            catch (System.ComponentModel.Win32Exception) { Log.Write("Firewall: admin prompt cancelled"); }
-        }
-
-        private void Notify(string msg, ToolTipIcon icon)
+        // tell: worth showing in Luma's panel, not only in the log.
+        private void Notify(string msg, bool tell)
         {
             Log.Write(msg);
-            if (icon == ToolTipIcon.Info || icon == ToolTipIcon.None) return;   // only surface warnings/errors as balloons
-            _tray.BalloonTipTitle = "Light Control";
-            _tray.BalloonTipText = msg;
-            _tray.BalloonTipIcon = icon;
-            _tray.ShowBalloonTip(2500);
-        }
-
-        private void ShowControlWindow()
-        {
-            if (_controlWindow == null)
-            {
-                _controlWindow = new Form
-                {
-                    Text = "Light Control",
-                    Icon = _trayLogo,
-                    StartPosition = FormStartPosition.CenterScreen,
-                    ClientSize = new Size(365, 190),
-                    FormBorderStyle = FormBorderStyle.FixedDialog,
-                    MaximizeBox = false
-                };
-                var layout = new FlowLayoutPanel
-                {
-                    Dock = DockStyle.Fill,
-                    Padding = new Padding(12),
-                    FlowDirection = FlowDirection.TopDown,
-                    WrapContents = false
-                };
-                var ambient = new Button { Width = 330, Height = 34 };
-                var oled = new Button { Text = "Choose a GIF for the keyboard's screen", Width = 330, Height = 34 };
-                var hide = new Button { Text = "Hide to tray", Width = 330, Height = 34 };
-                var quit = new Button { Text = "Exit Light Control", Width = 330, Height = 34 };
-                var refresh = new System.Windows.Forms.Timer { Interval = 500 };
-                Action update = () => ambient.Text = _running ? "Stop ambient lights" : "Start ambient lights";
-                ambient.Click += (s, e) => { Toggle(); update(); };
-                oled.Click += (s, e) => ChooseOled();
-#if LUMA_AGENT
-                _controlWindow.Text = "Luma Lighting";
-                hide.Text = "Advanced settings and calibration";
-                hide.Click += (s, e) => _tray.ContextMenuStrip.Show(hide, 0, hide.Height);
-                quit.Text = "Close settings";
-                quit.Click += (s, e) => _controlWindow.Close();
-#else
-                hide.Click += (s, e) => _controlWindow.Close();
-                quit.Click += (s, e) => ExitApp();
-#endif
-                refresh.Tick += (s, e) => update();
-                _controlWindow.FormClosed += (s, e) => { refresh.Dispose(); _controlWindow = null; };
-                layout.Controls.AddRange(new Control[] { ambient, oled, hide, quit });
-                _controlWindow.Controls.Add(layout);
-                update();
-                refresh.Start();
-            }
-            _controlWindow.Show();
-            _controlWindow.WindowState = FormWindowState.Normal;
-            _controlWindow.Activate();
+            if (tell) Note(msg);
         }
 
         private void PlayOled()
         {
-            try { _oled.Play(_cfg.OledGif ? OledScreen.Load(_cfg.OledFill) : null); }
+            try { _oled.Play(_cfg.OledGif && OledScreen.Offered ? OledScreen.Load(_cfg.OledFill) : null); }
             catch (Exception ex) { Log.Write("Keyboard screen: " + ex.Message); }
         }
 
         // Keeps a copy, so the GIF still plays when the file is moved or deleted.
-        private void ChooseOled()
+        private void ChooseOled(string file)
         {
-            using (var pick = new OpenFileDialog { Title = "GIF for the keyboard's screen (128 x 40 fits exactly)", Filter = "GIF|*.gif" })
+            try
             {
-                if (pick.ShowDialog() != DialogResult.OK) return;
-                try
-                {
-                    var bytes = System.IO.File.ReadAllBytes(pick.FileName);
-                    var gif = new OledGif(new System.IO.MemoryStream(bytes), _cfg.OledFill); // stops here if it is not a picture
-                    System.IO.File.WriteAllBytes(OledScreen.OwnGif, bytes);
-                    _cfg.OledGif = true; SaveCfg();
-                    _oled.Play(gif);
-                }
-                catch (Exception ex) { MessageBox.Show("This GIF cannot be used: " + ex.Message, "Keyboard OLED"); }
+                if (new FileInfo(file).Length > 64 << 20) throw new InvalidDataException("it is larger than 64 MB");
+                var bytes = File.ReadAllBytes(file);
+                var gif = new OledGif(new MemoryStream(bytes), _cfg.OledFill); // stops here if it is not a picture
+                File.WriteAllBytes(OledScreen.OwnGif, bytes);
+                _cfg.OledGif = true; SaveCfg();
+                _oled.Play(gif);
+                Note(_oled.Status == "keyboard not found" ? "Saved. The keyboard is not connected." : "It plays on the keyboard now.");
             }
+            catch (Exception ex) { Notify("This GIF cannot be used: " + ex.Message, true); }
         }
 
         private void ExitApp()
@@ -1044,7 +890,6 @@ namespace GoveeDreamView
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             _startupTimer?.Dispose();
-            _launcherTimer.Dispose();
             _pipe.Dispose();
             _rearm.Dispose();
             _games.Dispose();
@@ -1061,10 +906,10 @@ namespace GoveeDreamView
 
             CancelRetry();
             Stop();
-            _controlWindow?.Close();
+#if !LUMA_AGENT
             _tray.Visible = false;
             _tray.Dispose();
-            _trayLogo?.Dispose();
+#endif
             ExitThread();
         }
     }

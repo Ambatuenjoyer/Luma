@@ -96,7 +96,7 @@ namespace GoveeDreamView
         private void Run()
         {
             IScreen screen = null;
-            Config used = null;
+            Config used = null; int monitor = 0;
             long retry = 0;
             bool said = false;
             try
@@ -112,14 +112,14 @@ namespace GoveeDreamView
                         follow = _targets.Values.Any(t => t.Look.On && t.Look.Ambient);
                         moving = follow || _targets.Values.Any(t => t.Usb == null || t.Look.On && !string.IsNullOrEmpty(t.Look.Effect));
                     }
-                    if (screen != null && (!follow || used != cfg)) { screen.Dispose(); screen = null; }
+                    if (screen != null && (!follow || used != cfg || monitor != cfg.MonitorIndex)) { screen.Dispose(); screen = null; }
                     double inset = 0;
                     if (follow && start >= retry)
                     {
                         // Outside the lock: a still desktop makes this wait a frame.
                         try
                         {
-                            if (screen == null) { screen = _open(cfg); used = cfg; }
+                            if (screen == null) { monitor = cfg.MonitorIndex; screen = _open(cfg); used = cfg; }
                             screen.Capture();
                             inset = screen.HorizontalInset(cfg.AspectMode);
                             said = false;

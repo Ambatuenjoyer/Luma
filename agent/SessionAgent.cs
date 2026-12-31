@@ -13,8 +13,6 @@ namespace GoveeDreamView
     internal sealed class SessionAgent : IDisposable
     {
         private readonly LightHub hub;
-        private readonly SynchronizationContext ui;
-        private readonly Action settings;
         private readonly LumaPipe pipe;
         private readonly DisplayPanel displays;
         private readonly DevicePanel devices;
@@ -27,9 +25,9 @@ namespace GoveeDreamView
         private int confirming, generation;
         private void DisplaysChanged(object sender, EventArgs e) => Interlocked.Increment(ref generation);
 
-        public SessionAgent(LightHub lights, SynchronizationContext ui, Action settings)
+        public SessionAgent(LightHub lights, SynchronizationContext ui)
         {
-            this.ui = ui; this.settings = settings; hub = lights;
+            hub = lights;
             displays = new DisplayPanel(ui);
             devices = new DevicePanel(ui);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
@@ -103,7 +101,10 @@ namespace GoveeDreamView
                         var result = hub.Handle(new Dictionary<string, object> { ["op"] = "scene.apply", ["id"] = id });
                         return new { scene = result["scene"], dirty = result["dirty"] };
                     case "lighting.settings":
-                        ui.Post(_ => settings(), null);
+                        // The settings are pages of Luma's own lighting panel, so the shell has to run.
+                        var shell = FindWindow("LumaHub", null);
+                        if (shell == IntPtr.Zero) return new { error = "shell_unavailable" };
+                        PostMessage(shell, 0x8000 + 21, (IntPtr)10, IntPtr.Zero); // WM_OPEN in shell/main.cpp
                         return new { requested = true };
                     case "app.launch":
                         lock (launched)
@@ -173,6 +174,8 @@ namespace GoveeDreamView
         }
 
         [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
         public void Dispose()
         {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;

@@ -33,6 +33,12 @@ def wait_for(what, seconds):
 n = 0
 def check(what, ok, got=''):
     global n; print(('ok   ' if ok else 'FAIL ') + what, '' if ok else got); n += not ok
+def settings():
+    click(100, 56 + 120 + 88 + 29, .8); check('settings page', height() == 56 + 7 * 50 + 10, height())
+    click(100, 177, .8); check('a page of settings opens', height() == 56 + 5 * 50 + 10, height())
+    click(316, 175, .8); rows = [s['key'] for s in ask(op='setup', id='color')['settings']]
+    check('a switch there reaches the engine and changes the page', 'gamma' in rows and height() == 56 + 44 + 7 * 50 + 10, (rows, height()))
+    click(26, 28); click(26, 28); check('back to the lights', height() == 322, height())
 os.makedirs(os.path.join(tmp, 'effects')); open(os.path.join(tmp, 'effects', 'flat.html'), 'w').write('''<title>Flat</title><meta property="tone" label="Tone" type="color" default="#ff0000"/>
 <meta property="dim" label="Dim" type="number" min="0" max="100" default="100"/><canvas id="exCanvas" width="320" height="200"></canvas><script>var c=document.getElementById('exCanvas').getContext('2d');
 (function f(){requestAnimationFrame(f);c.globalAlpha=1;c.fillStyle='#000';c.fillRect(0,0,320,200);c.globalAlpha=dim/100;c.fillStyle=tone;c.fillRect(0,0,320,200);})();</script>''')
@@ -42,8 +48,8 @@ try:
     # A busy machine takes longer to start Luma, to answer with the lights and to finish the opening animation.
     wait_for(lambda: own('LumaHub'), 20); time.sleep(2.5)
     u.PostMessageW(own('LumaHub'), 0x8000 + 21, 1, 0)
-    wait_for(lambda: own('LumaFlyout') and height() == 56 + 120 + 102, 10)
-    check('panel opens on the lights page', panel() and height() == 56 + 120 + 102, height() if panel() else 'no window')
+    wait_for(lambda: own('LumaFlyout') and height() == 56 + 120 + 146, 10)
+    check('panel opens on the lights page', panel() and height() == 56 + 120 + 146, height() if panel() else 'no window')
     if '--removal' in sys.argv:
         original = ask(op='list')['devices'][0]['id']
         click(60, 130)
@@ -53,13 +59,15 @@ try:
         click(140, 512, .8)
         r = ask(op='list')
         check('only the selected device is removed', len(r['devices']) == 1 and r['removed'][0]['id'] == original)
-        click(155, 296)
+        click(155, 340)
         click(275, 70, .8)
         r = ask(op='list')
         check('restore from removed lights', len(r['devices']) == 2 and not r['removed'])
+        time.sleep(1); settings()
         u.PostMessageW(own('LumaHub'), 0x10, 0, 0)
         check('clean exit', shell.wait(5) == 0)
         sys.exit(n > 0)
+    settings()
     click(145, 80); check('card power button', a.on == 1 and b.on == 0)
     click(320, 28); check('all lights off', a.on == b.on == 0)
     click(320, 28); check('all lights on', a.on == b.on == 1)
@@ -77,7 +85,7 @@ try:
     click(100, 422); type_('\b' * 20 + 'Desk'); click(319, 422)
     check('renamed', ask(op='list')['devices'][0]['name'] == 'Desk', ask(op='list')['devices'][0]['name'])
     click(147, 468); check('icon', ask(op='list')['devices'][0]['icon'] == 'desk')
-    click(26, 28); check('back to the lights', height() == 278, height())
+    click(26, 28); check('back to the lights', height() == 322, height())
     click(100, 56 + 120 + 28); check('scenes page', height() == 174, height())
     click(150, 56 + 56 + 30, .8); r = ask(op='list'); check('new scene opens for naming', len(r['scenes']) == 1 and height() == 368, (r['scenes'], height()))
     type_('\b' * 20 + 'Movie night'); click(319, 96); check('scene named', ask(op='list')['scenes'][0]['name'] == 'Movie night')
@@ -98,7 +106,7 @@ try:
     click(320, 104, .8); check('its settings', height() == 56 + 100 + 108, height())
     drag(87, 24, 100, 235); drag(137, 324, 200, 174); time.sleep(.6); check('sliders change the running effect', a.rgb[2] > 90 and a.rgb[0] < 30 and a.rgb[2] < 180, a.rgb)
     click(316, 182, .5); g = ask(op='list')['game']; check('shown while a game runs', g['on'] and g['effect'] == 'flat.html', g); click(170, 231, 1); check('back to its own settings', a.rgb == (255, 0, 0), a.rgb)
-    click(26, 28); click(26, 28); check('back to the lights again', height() == 278, height())
+    click(26, 28); click(26, 28); check('back to the lights again', height() == 322, height())
     click(60, 130); check('light shows the effect', height() == 548); click(90, 262, .8); check('its settings from the light', height() == 56 + 100 + 82, height())
     drag(111, 24, 100, 235); time.sleep(2.5); check('changes only this light', a.rgb[2] > 200 and a.rgb[0] < 80 and b.rgb == (255, 0, 0), (a.rgb, b.rgb))
     click(170, 205, 1.5); check('shared settings again', a.rgb == (255, 0, 0), a.rgb); click(26, 28, .7)
