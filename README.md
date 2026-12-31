@@ -18,6 +18,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
 | **Lighting** | Search for **Luma Lighting** for advanced controls. Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs. Plays a GIF of your choice on the screen of an Apex Pro TKL keyboard |
+| **Tablet** | Optional: an Android app that makes a tablet a stream deck for this PC, with what is playing, the running game, your games to start and a button that wakes the PC. See [Tablet](docs/TABLET.md) |
 | **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
 
 ### Calendar, notifications, downloads and tray

@@ -1,0 +1,46 @@
+package luma.tablet
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+
+/** Upright pictures of Steam games, straight from Steam and then kept on the tablet. */
+class Covers(context: Context) {
+    private val folder = File(context.cacheDir, "covers")
+    private val http by lazy { OkHttpClient() }
+    private val few = Semaphore(4)
+    private val near = object : LruCache<String, ImageBitmap>(48 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4 / 1024
+    }
+
+    fun ready(game: String): ImageBitmap? = near[game]
+
+    /** Null when Steam has none, which is so for some newer games, or cannot be reached. */
+    suspend fun get(game: String): ImageBitmap? = near[game] ?: withContext(Dispatchers.IO) {
+        val number = game.removePrefix("steam-").toLongOrNull() ?: return@withContext null
+        val file = File(folder, "$number.jpg")
+        if (!file.exists()) few.withPermit {
+            runCatching {
+                val request = Request.Builder().url("https://cdn.cloudflare.steamstatic.com/steam/apps/$number/library_600x900.jpg").build()
+                http.newCall(request).execute().use { reply ->
+                    // An empty file remembers that there is none.
+                    val data = if (reply.isSuccessful) reply.body!!.bytes() else if (reply.code == 404) ByteArray(0) else return@use
+                    folder.mkdirs()
+                    val part = File(folder, "$number.part")
+                    part.writeBytes(data)
+                    part.renameTo(file)
+                }
+            }
+        }
+        if (file.length() == 0L) return@withContext null
+        BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()?.also { near.put(game, it) }
+    }
+}
