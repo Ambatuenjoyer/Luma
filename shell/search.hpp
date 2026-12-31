@@ -43,7 +43,7 @@ class Finder {
     {L"Privacy", L"camera location permissions", L"ms-settings:privacy"}, {L"Accessibility", L"contrast magnifier narrator", L"ms-settings:easeofaccess"},
     {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"},
     {L"Luma Displays", L"monarch monitor profiles tv gaming audio output", DisplayProfiles},
-    {L"Luma Devices", L"tablet phone pair pairing code remote network stream deck approved apps", PairedDevices},
+    {L"Tablet and phone", L"luma devices pair pairing code remote network stream deck approved apps", PairedDevices},
     {L"Activity", L"luma usage statistics screen time fps frame rate games performance cpu gpu memory analytics", ShowActivity},
     {L"Update Luma", L"luma updates version", UpdateLuma}};
 

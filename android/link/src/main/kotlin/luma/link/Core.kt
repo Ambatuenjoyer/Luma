@@ -1,7 +1,6 @@
 package luma.link
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,7 +16,7 @@ import javax.net.ssl.X509TrustManager
 const val PORT = 17644
 
 /** Why something did not work. [code] is Core's own word for it, or one of ours. */
-class LinkError(val code: String, val status: Int = 0) : IOException(code)
+class LinkError(val code: String, val status: Int = 0, val retry: Long? = null) : IOException(code)
 
 /**
  * Accepts exactly one certificate. Without a pin, which only happens while pairing,
@@ -64,7 +63,7 @@ private fun OkHttpClient.ask(request: Request, seconds: Long): JsonElement {
         throw LinkError(if (generateSequence<Throwable>(e) { it.cause }.any { it.message == OTHER }) OTHER else "unreachable")
     }
     val body = runCatching { Json.parseToJsonElement(text) }.getOrNull()
-    if (status !in 200..299) throw LinkError(body["error"].text ?: "http_$status", status)
+    if (status !in 200..299) throw LinkError(body["error"].text ?: "http_$status", status, body["retry_in"].long)
     return body ?: JsonNull
 }
 
@@ -96,6 +95,60 @@ suspend fun pair(address: String, code: String, name: String): Pairing = runInte
     } finally { http.connectionPool.evictAll() }
 }
 
+/** What the PC and this device both show while the owner decides. */
+class Asked internal constructor(val number: String, val seconds: Long, internal val request: String, internal val http: OkHttpClient, internal val pin: String)
+
+/**
+ * Asks the PC at [address] to let this device in, without a code. [show] gets the six digits that both screens have to show:
+ * they are made from the certificate, so equal digits mean that nobody sits in between. Returns once the owner pressed Allow.
+ */
+suspend fun ask(address: String, name: String, show: (Asked) -> Unit): Pairing {
+    val nonce = nonce()
+    val asked = runInterruptible(Dispatchers.IO) {
+        val first = Pin(null)
+        val open = client(first)
+        val opened = try {
+            open.ask(post(address, "pair/request") { put("name", name); put("commitment", sha256(nonce.toByteArray())) }, 10)
+        } catch (e: IllegalArgumentException) {
+            throw LinkError("bad_address")
+        } finally { open.connectionPool.evictAll() }
+        val seen = first.seen ?: throw LinkError("unreachable")
+        val request = opened["request"].text ?: throw LinkError("not_core")
+        val theirs = opened["nonce"].text ?: throw LinkError("not_core")
+        val http = client(Pin(seen))
+        val time = http.ask(post(address, "pair/confirm") { put("request", request); put("nonce", nonce) }, 10)["expires_in"].long ?: 90
+        Asked(number(seen, name, nonce, theirs), time, request, http, seen)
+    }
+    fun step(path: String) = post(address, path) { put("request", asked.request) }
+    var open = true
+    try {
+        show(asked)
+        val end = System.nanoTime() + (asked.seconds + 5) * 1_000_000_000
+        while (System.nanoTime() < end) {
+            delay(1000)
+            val reply = try { runInterruptible(Dispatchers.IO) { asked.http.ask(step("pair/result"), 10) } } catch (e: LinkError) {
+                if (e.code == "unreachable") continue // The question stays open for a while.
+                open = false
+                throw e
+            }
+            if (reply["status"].text != "ok") continue
+            open = false
+            return Pairing(address.trim(), reply["id"].text ?: "", reply["token"].text ?: throw LinkError("not_core"), asked.pin, reply["scopes"].items.mapNotNull { it.text }.toSet())
+        }
+        throw LinkError("request_expired")
+    } finally {
+        // Whoever leaves takes the question off the PC's screen.
+        // Closing writes to the network as well, which Android does not allow on the main thread.
+        withContext(NonCancellable + Dispatchers.IO) {
+            if (open) runCatching { asked.http.ask(step("pair/cancel"), 5) }
+            asked.http.connectionPool.evictAll()
+        }
+    }
+}
+
+private fun post(address: String, path: String, build: JsonObjectBuilder.() -> Unit) =
+    Request.Builder().url(url(address, path)).post(body(buildJsonObject(build))).build()
+
 /** Requests to a paired PC. */
 class Core(pairing: Pairing) {
     /** What the PC tells about itself is added while connected. Address, token and pin stay. */
@@ -116,13 +169,16 @@ class Core(pairing: Pairing) {
         reply["result"]
     }
 
+    /** Tells the PC that this device is not paired any more. */
+    suspend fun leave() { runInterruptible(Dispatchers.IO) { http.ask(request("self").delete().build(), 5) } }
+
     internal fun events(listener: WebSocketListener): WebSocket =
         http.newWebSocket(request("events").build(), listener)
 
     fun close() {
         http.dispatcher.cancelAll()
-        http.connectionPool.evictAll()
-        http.dispatcher.executorService.shutdown()
+        // Closing writes to the network as well, which Android does not allow on the main thread.
+        http.dispatcher.executorService.run { execute { http.connectionPool.evictAll() }; shutdown() }
     }
 }
 
@@ -130,6 +186,7 @@ data class Command(val op: String, val id: String? = null, val value: Int? = nul
     val slow get() = op == "script.run"
     fun json() = buildJsonObject {
         put("op", op)
+        if (op == "system.sleep") put("confirm", true) // The screens ask for a long press.
         id?.let { put("id", it) }
         value?.let { put("value", it) }
     }

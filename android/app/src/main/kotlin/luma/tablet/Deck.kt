@@ -94,11 +94,11 @@ fun programs(state: JsonElement?) = state["allowed"].items.mapNotNull { it.text 
 val simple = listOf(
     Key("Play", "player-play", "media.toggle"), Key("Next", "player-skip-forward", "media.next"), Key("Previous", "player-skip-back", "media.previous"),
     Key("Mute", "volume-3", "volume.mute"), Key("Louder", "volume", "volume.up"), Key("Quieter", "volume-2", "volume.down"),
-    Key("Light settings", "settings", "lighting.settings"), Key("Wake PC", "power", "wake"),
+    Key("Light settings", "settings", "lighting.settings"), Key("Wake PC", "power", "wake"), Key("Sleep PC", "moon", "system.sleep"),
 )
 
 private val scopeOf = mapOf("display" to "display", "audio" to "audio", "volume" to "audio", "app" to "apps", "game" to "apps",
-    "lighting" to "lighting", "media" to "media", "script" to "scripts")
+    "lighting" to "lighting", "media" to "media", "script" to "scripts", "system" to "sleep")
 
 fun allowed(key: Key, scopes: Set<String>) = key.op == "wake" || scopeOf[key.op.substringBefore('.')] in scopes
 
@@ -106,7 +106,7 @@ fun allowed(key: Key, scopes: Set<String>) = key.op == "wake" || scopeOf[key.op.
 private fun module(key: Key) = when (key.op.substringBefore('.')) {
     "display" -> null // Core answers with the reason itself.
     "audio", "volume" -> null
-    "app", "lighting", "media" -> "agent"
+    "app", "lighting", "media", "system" -> "agent"
     else -> null
 }
 
@@ -143,6 +143,9 @@ fun words(error: String) = when (error) {
     "no_network" -> "The tablet is not connected to your network."
     "no_address" -> "The PC has not told its network address yet. Connect once while it is on."
     "another_certificate" -> "Something else answers at the PC's address."
+    "declined" -> "The PC said no."
+    "request_expired" -> "Nobody answered on the PC."
+    "ask_later" -> "The PC does not take a question right now. Try again in a moment."
     "wrong_or_expired_code" -> "That code is wrong or no longer valid. Make a new one on the PC."
     "not_core" -> "That was not Luma. Check the address."
     "bad_address" -> "That is not an address."

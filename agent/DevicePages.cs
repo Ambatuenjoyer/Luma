@@ -249,8 +249,9 @@ namespace GoveeDreamView
                 }
                 else if (address != "")
                 {
-                    rows.Add(Item("button", "pair", "Pair a device"));
-                    rows.Add(Item("boolean", "scripts", "New devices may run my scripts", scripts));
+                    if (!isPublic) Warning = "Press Connect on your device. This PC then asks you.";
+                    rows.Add(Item("button", "pair", "Pair with a code instead"));
+                    rows.Add(Item("boolean", "scripts", "A code also allows my scripts", scripts));
                 }
             }
             rows.Add(Item("page", "devices.paired", "Paired devices", null, Count(devices.Length, "device", "devices")));
@@ -288,7 +289,7 @@ namespace GoveeDreamView
         {
             if (id == "devices" && key == "pair")
             {
-                var scopes = new List<string> { "read", "apps", "media", "lighting", "display", "audio" };
+                var scopes = new List<string> { "read", "apps", "media", "lighting", "display", "audio", "sleep" };
                 if (scripts) scopes.Add("scripts");
                 paired = Rows(Ask("GET", "remote"), "devices").Count();
                 var reply = Ask("POST", "remote/pairing", new { scopes });

@@ -42,7 +42,14 @@ android {
     androidResources { ignoreAssetsPattern = "!Luma.ico:!simple-icons.ttf:!SIMPLE-ICONS-LICENSE.txt:!.*" }
     buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Robolectric loads Android itself from Maven Central, which turns busy build machines away. This is Google's copy of it.
+        unitTests.all {
+            it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+            it.systemProperty("robolectric.dependency.repo.id", "mirror")
+        }
+    }
     lint { warningsAsErrors = false; abortOnError = true }
 }
 

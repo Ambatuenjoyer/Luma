@@ -1,30 +1,37 @@
 # Luma on a tablet
 
-An Android app for a tablet beside the PC. It can be the tablet's home screen. It shows the PC's load, the running game with its frame rate, what is playing, and activity. Its buttons run commands of [Luma Core](CORE.md), and it can wake the PC.
+An Android app for a tablet beside the PC. It can be the tablet's home screen. It shows the PC's load, the running game with its frame rate, what is playing, and activity. Its buttons run commands of [Luma Core](CORE.md), and it can wake the PC and put it to sleep.
 
 It needs Android 10 or later. It was made for a Galaxy Tab S4 in landscape. Phones are not laid out yet.
 
 ## Install and connect
 
 1. On the tablet, open [Luma-Tablet.apk](https://github.com/Ambatuenjoyer/Luma/releases/download/nightly/Luma-Tablet.apk) and allow the browser to install it.
-2. On the PC, search for **Luma Devices**, turn on network access and press *Pair a device*.
-3. Type the code on the tablet. It finds the PC by itself if both are in the same network. Otherwise type the address that Luma Devices shows.
+2. On the PC, open Luma's settings with the gear in the top bar, choose **Tablet and phone** and turn on network access.
+3. Open the app. It finds the PC if both are in the same network, and the PC asks whether to allow it. Compare the number on both screens and press *Allow*.
+
+That is needed once. Afterwards the tablet connects by itself, also after a restart of either. Without the question every device in your network could control the PC. *Use a code* is the other way, for a network where the tablet does not find the PC, or for a tablet that may run scripts.
 
 To use it as the home screen, open Settings in the app, then *Choose the home screen*. **Apps** in the sidebar has the tablet's own apps, and Settings leads to Android's settings, where another home screen can be chosen again.
 
 A newer version installs over the old one: Settings, *Get the newest version*. It does not update by itself. This needs the signing key described under [Security](#security).
 
-## Waking the PC
+## Waking the PC and putting it to sleep
+
+The button is always at the bottom of the sidebar: *Sleep PC* while it is on, *Wake PC* while it is not. Sleep asks once more on the tablet and nothing on the PC. A tablet that was paired before this existed asks the PC for that right first.
 
 The tablet sends a Wake-on-LAN packet into the home network. Nothing on the PC takes part, so it works while the PC sleeps or is off, if the PC allows it: switch on Wake-on-LAN in the BIOS and for the network card in Windows. After a full shutdown many PCs also need *fast startup* off. Wake-on-LAN over Wi-Fi often does not work. The PC tells its hardware address while connected, so the tablet has to have been connected once.
 
-Sleep, restart and shutdown are missing on purpose: Core asks for approval at the PC.
+Some network cards wake the PC for any connection attempt. So the tablet does not knock while the PC sleeps. It waits until the PC says by itself that it is awake.
+
+Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 
 ## What the screens mean
 
 - A button is lit when the PC reports that state, never because it was pressed. A tick means Core confirmed the command. A command is never sent twice, also not after a lost connection.
 - While the PC is away its last readings are not shown.
-- After the chosen time without a touch the screen dims, and a button still works with one touch. After twice that time only a clock is left, and the first touch just brings the screen back. Everything moves by a few points each minute against burn-in.
+- After five minutes without a touch the tablet shows what runs on the PC: the wide picture of a Steam game fills the screen, or else the program's icon in its own colours, with the PC's readings on it. The first touch just brings the screen back. A running game keeps its picture. Without one only a clock is left after an hour, and straight away when the PC is off. In Settings the time can be changed, or the screen only dims instead.
+- Against burn-in the picture moves from side to side, and the readings change between bottom and top every six minutes.
 - The app is connected only while it is on the screen.
 
 ## Security
@@ -43,7 +50,7 @@ cd android
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 ```
 
-The tests of the app draw every screen with sample data into `app/build/screens`. `tests/tablet.py` tries the finished APK on an emulator against a stand-in for Core. GitHub does that with Android 10 and 16. With `LUMA_HOST` and `LUMA_CODE` the tests of `link` also run against a real Core.
+The tests of the app draw every screen with sample data into `app/build/screens`. `tests/tablet.py` tries the finished APK on an emulator against a stand-in for Core. GitHub does that with Android 10 and 16. With `LUMA_HOST` and `LUMA_CODE` the tests of `link` also run against a real Core, and with `LUMA_PRESS`, a program that presses a button of the question on the PC, also pairing with a click.
 
 ## Not there yet
 

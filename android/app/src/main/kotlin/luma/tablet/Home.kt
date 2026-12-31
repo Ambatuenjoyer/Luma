@@ -33,12 +33,12 @@ private val date = DateTimeFormatter.ofPattern("EEEE, d MMMM", java.util.Locale.
 /** What the PC is, in one line, also when it is not there. */
 fun condition(hub: Hub, now: Long): String = when (hub.seen.status) {
     Status.Online -> hub.seen.state["uptime"].long?.let { "On for ${time(it)}" } ?: "Connected"
-    Status.Refused -> "This tablet was removed on the PC. Pair it again in Settings."
+    Status.Refused -> "This tablet was removed on the PC"
     Status.OtherPc -> "Another device answers at the PC's address"
     else -> if (hub.waking != 0L) "Waking up, ${(now - hub.waking).coerceAtLeast(0) / 1000} s" else if (hub.seen.status == Status.Connecting) "Connecting" else "Off, asleep or not in this network"
 }
 
-fun gameName(state: JsonElement?) = state["play"]["name"].text ?: state["game"].text?.removeSuffix(".exe")?.removeSuffix(".EXE")
+fun gameName(state: JsonElement?) = state["playing"]["title"].text ?: state["play"]["name"].text ?: state["game"].text?.removeSuffix(".exe")?.removeSuffix(".EXE")
 
 @Composable
 fun Home(hub: Hub, open: (Tab) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -81,6 +81,10 @@ private fun Top(hub: Hub) {
             if (hub.seen.status == Status.Offline || hub.seen.status == Status.Connecting && hub.seen.state == null) {
                 Spacer(Modifier.height(10.dp))
                 Push(if (hub.waking != 0L) "Waking up" else "Wake PC", icon = "power", strong = hub.waking == 0L, on = hub.waking == 0L) { hub.wakePc() }
+            }
+            if (hub.seen.status == Status.Refused) {
+                Spacer(Modifier.height(10.dp))
+                Push("Connect again", icon = "plug-connected", strong = true, on = !hub.asking) { hub.pairing?.let { hub.askPc(it.address) } }
             }
         }
     }

@@ -13,6 +13,8 @@ class LinkTest {
 
     @Test fun `a code can be typed carelessly`() = assertEquals("7K3MQ2ZD81VX", cleanCode(" 7k3m-q2zd 8lvx"))
 
+    @Test fun `the digits are the ones Core counts`() = assertEquals("609829", number("aa", "Tablet", "bb", "cc"))
+
     @Test fun `magic packet`() {
         val packet = magicPacket("01:23:45:67:89:ab")
         assertEquals(102, packet.size)
@@ -52,6 +54,40 @@ class RealCoreTest {
         assertEquals("unknown_game", unknown.code)
         val report = link.core.get("activity/report?days=7")
         assertEquals(7, report["daily"].items.size)
+        job.cancelAndJoin()
+    }
+
+    /** LUMA_PRESS is a program that presses the named button on the PC's question. */
+    @Test fun `is let in by a click, and stays quiet while the PC sleeps`() = runBlocking {
+        val host = System.getenv("LUMA_HOST").orEmpty()
+        val press = System.getenv("LUMA_PRESS").orEmpty()
+        assumeTrue(host.isNotEmpty() && press.isNotEmpty())
+        val mine = ask(host, "Kotlin asks") { asked ->
+            val there = ProcessBuilder(press, "Allow").start().inputStream.bufferedReader().readText().trim()
+            assertEquals(there, asked.number)
+        }
+        assertTrue("sleep" in mine.scopes)
+        // Only what was stored: this is what happens after a restart.
+        val link = Link(mine) { }
+        val job = launch(Dispatchers.Default) { link.run() }
+        withTimeout(10_000) { link.seen.first { it.status == Status.Online } }
+        // Right after one of the PC's calls, so that there is time until the next one.
+        withContext(Dispatchers.IO) {
+            java.net.DatagramSocket(null).use {
+                it.reuseAddress = true; it.bind(java.net.InetSocketAddress(PORT)); it.soTimeout = 15_000
+                it.receive(java.net.DatagramPacket(ByteArray(200), 200))
+            }
+        }
+        delay(300)
+        link.core.run(Command("system.sleep"))
+        link.slept()
+        link.core.leave() // Core ends the connection, as sleeping would.
+        withTimeout(5_000) { link.seen.first { it.status != Status.Online } }
+        // The next call says that the PC is awake. Then, and only then, this asks again, and hears that it was removed.
+        withTimeout(2_000) { link.seen.first { it.status == Status.Offline } }
+        delay(5_000)
+        assertEquals(Status.Offline, link.seen.value.status)
+        withTimeout(12_000) { link.seen.first { it.status == Status.Refused } }
         job.cancelAndJoin()
     }
 }

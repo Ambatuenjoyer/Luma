@@ -15,6 +15,7 @@ namespace GoveeDreamView
         private readonly LightHub hub;
         private readonly LumaPipe pipe;
         private readonly DisplayPanel displays;
+        private readonly PairingPrompt pairing;
         internal readonly Activity Activity = new Activity();
         private readonly int session = Process.GetCurrentProcess().SessionId;
         private readonly Dictionary<string, Process> launched = new Dictionary<string, Process>();
@@ -29,6 +30,7 @@ namespace GoveeDreamView
             hub = lights;
             displays = new DisplayPanel(ui);
             hub.Devices = new DevicePages().Handle;
+            pairing = new PairingPrompt(ui);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
         }
@@ -96,6 +98,14 @@ namespace GoveeDreamView
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
                             lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"] }
                         };
+                    case "pairing.ask":
+                        pairing.Ask(id, q["name"] as string, q["number"] as string, Convert.ToInt32(q["seconds"]));
+                        return new { accepted = true };
+                    case "pairing.answer": return new { answer = pairing.Answer(id) };
+                    case "pairing.drop": pairing.Drop(id); return new { accepted = true };
+                    case "app.icon":
+                        var png = ProgramIcon.Read(Convert.ToInt32(q["pid"]));
+                        return png == null ? new { error = "no_icon" } : (object)new { png };
                     case "lighting.apply":
                         var result = hub.Handle(new Dictionary<string, object> { ["op"] = "scene.apply", ["id"] = id });
                         return new { scene = result["scene"], dirty = result["dirty"] };
@@ -138,7 +148,9 @@ namespace GoveeDreamView
                         if (Interlocked.Exchange(ref confirming, 1) != 0) return new { error = "busy" };
                         try
                         {
-                            if (!Confirm(op)) return new { error = "declined" };
+                            // Core sets this for a device that was given the right to sleep, and for nothing else.
+                            bool given = op == "system.sleep" && q.TryGetValue("approved", out var may) && may is bool right && right;
+                            if (!given && !Confirm(op)) return new { error = "declined" };
                             if (op == "system.sleep")
                             {
                                 ThreadPool.QueueUserWorkItem(_ => Application.SetSuspendState(PowerState.Suspend, false, false));
@@ -178,7 +190,7 @@ namespace GoveeDreamView
         public void Dispose()
         {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
-            pipe.Dispose(); Activity.Dispose(); displays.Dispose();
+            pipe.Dispose(); Activity.Dispose(); displays.Dispose(); pairing.Dispose();
             lock (launched) foreach (var p in launched.Values) p.Dispose();
         }
     }

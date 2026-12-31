@@ -1,11 +1,11 @@
 """Tries the tablet app on an Android emulator or device, against a stand-in for Core.
 
-  tablet.py Luma-Tablet.apk    installs the app, pairs, presses buttons, and turns "the PC" off
+  tablet.py Luma-Tablet.apk    installs the app, pairs, presses buttons, and puts "the PC" to sleep
   tablet.py --serve CODE       only the stand-in, for example for the tests of android/link
 
 The stand-in speaks the protocol in docs/CORE.md with sample data. It needs Python, openssl and adb.
 Do not run it against a tablet in use: it clears the app's data."""
-import base64, hashlib, hmac, json, os, re, secrets, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import base64, hashlib, hmac, json, os, re, secrets, socket, ssl, struct, subprocess, sys, tempfile, threading, time, zlib
 import xml.etree.ElementTree as XML
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15,6 +15,7 @@ now = lambda: int(time.time() * 1000)
 
 class Pc:
     def __init__(self, code):
+        self.question, self.answer = None, 'waiting' # What the PC would show, and what its owner pressed.
         self.code, self.tokens, self.commands, self.lock, self.streams = code, set(), [], threading.Condition(), []
         self.revision, start = 1, now()
         self.state = {
@@ -49,7 +50,15 @@ class Pc:
                 return {'status': 'failed', 'error': 'unknown_game'}
             recent = [{'at': now(), 'fps': 120 + i % 7, 'low': 80 + i % 5} for i in range(30)]
             self.change('game.started', game='sample.exe', play={'name': 'Sample game', 'since': now(), 'fps': 121, 'average': 118, 'low': 84, 'recent': recent})
+        elif op == 'system.sleep' and not c.get('confirm'):
+            return {'status': 'failed', 'error': 'invalid_parameters_or_confirmation'}
         return {'status': 'ok', 'result': {}, 'execution': len(self.commands)}
+
+    def icon(self):
+        """A plain orange square."""
+        part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+        rows = (b'\0' + b'\xf0\x65\x2a' * 64) * 64
+        return b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', 64, 64, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows)) + part(b'IEND', b'')
 
     def report(self):
         return {'now': {'apps': [{'title': 'Sample app', 'cpu': 3, 'gpu': 1, 'memory': 2100000000}]}, 'unusual': [], 'apps': [], 'games': [], 'game': None,
@@ -91,6 +100,27 @@ def serve(pc):
                 token = secrets.token_hex(32)
                 pc.tokens.add(token)
                 self.reply(200, {'id': 'tablet-1', 'token': token, 'proof': prove('luma-pair-core-v1', pin, body['nonce'], token), 'scopes': ['read', 'apps', 'media', 'lighting', 'display', 'audio']})
+            elif self.path == '/v1/pair/request':
+                pc.answer, pc.question = 'waiting', dict(body, request=secrets.token_hex(32), theirs=secrets.token_hex(32), number=None)
+                self.reply(200, {'request': pc.question['request'], 'nonce': pc.question['theirs']})
+            elif self.path.startswith('/v1/pair/'):
+                q = pc.question
+                if not q or q['request'] != body['request']:
+                    return self.reply(410, {'status': 'failed', 'error': 'request_expired'})
+                if self.path == '/v1/pair/confirm':
+                    assert hashlib.sha256(body['nonce'].encode()).hexdigest() == q['commitment']
+                    mac = hmac.new(body['nonce'].encode(), '\n'.join(['luma-pair-number-v1', pin, q['theirs'], q['name']]).encode(), hashlib.sha256)
+                    q['number'] = '%06d' % (int(mac.hexdigest()[:8], 16) % 1000000)
+                    self.reply(200, {'expires_in': 90})
+                elif self.path == '/v1/pair/cancel' or pc.answer == 'declined':
+                    pc.question = None
+                    self.reply(403, {'status': 'failed', 'error': 'declined'})
+                elif pc.answer == 'allowed':
+                    pc.question, token = None, secrets.token_hex(32)
+                    pc.tokens.add(token)
+                    self.reply(200, {'status': 'ok', 'id': 'tablet-2', 'token': token, 'scopes': ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep']})
+                else:
+                    self.reply(200, {'status': 'waiting'})
             elif self.known():
                 self.reply(200, pc.run(body))
 
@@ -100,6 +130,8 @@ def serve(pc):
             path = self.path.split('?')[0]
             if path == '/v1/events':
                 return self.events()
+            if path == '/v1/icon/sample.exe':
+                return self.reply(200, {'name': 'sample.exe', 'png': base64.b64encode(pc.icon()).decode()})
             answer = {'/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
                       '/v1/games': lambda: [{'id': 'steam-440', 'name': 'Sample game', 'source': 'steam'}, {'id': 'steam-1', 'name': 'Gone game', 'source': 'steam'}]}.get(path)
             self.reply(200, answer()) if answer else self.reply(404, {'error': 'unknown'})
@@ -186,7 +218,8 @@ def find(text, seconds=30):
         if time.time() > end:
             shot('failed')
             print(sorted({t for n in seen for t in n[0]}))
-            print(adb('logcat', '-d', '-t', '80', '*:E', check=False).decode(errors='replace'))
+            log = adb('logcat', '-d', '*:E', check=False).decode(errors='replace').splitlines()
+            print('\n'.join(l for l in log if 'AndroidRuntime' in l or 'luma' in l.lower()) or '\n'.join(log[-40:]))
             raise SystemExit(f'FAILED "{text}" does not appear')
         time.sleep(.5)
 
@@ -235,15 +268,32 @@ def main(apk):
     adb('logcat', '-c', check=False)
     adb('shell', 'settings put secure immersive_mode_confirmations confirmed') # Android's own hint about full screen covers everything.
     adb('shell', 'am', 'start', '-W', '-n', f'{APP}/luma.tablet.MainActivity')
-    find('Found', 60); find('10.0.2.2') # An emulator's own name server answers at .3 as well.
-    ok('finds the PC by itself')
+    def question():
+        """One PC is asked by itself. An emulator's own name server answers at .3 as well, then somebody has to choose."""
+        wait(lambda: pc.question or any('0.2.2' in t for n in screen() for t in n[0]), 'looks for the PC', 60)
+        time.sleep(3)
+        if not pc.question:
+            many = any('Connect to 10' in t for n in screen() for t in n[0])
+            tap('Connect to 10.0.2.2' if many else 'Connect')
+        wait(lambda: pc.question and pc.question['number'], 'finds the PC and asks it')
+        find(pc.question['number'][:3] + ' ' + pc.question['number'][3:])
+        ok('shows the same number as the PC')
+        shot('asking')
+    question()
+    pc.answer = 'declined'
+    find('The PC said no')
+    ok("Don't allow is respected")
+    tap('Use a code')
     write('Code, such as', '0000-0000-0000')
     find('That code is wrong')
     ok('a wrong code is refused')
-    write('Code, such as', '7k3m-q2zd-8lvx')
+    adb('shell', 'input keyevent BACK') # The keyboard.
+    tap('Without a code')
+    question()
+    pc.answer = 'allowed'
     find('Sample PC')
     find('34%')
-    ok('paired, and shows what the PC measures')
+    ok('let in with one click, and shows what the PC measures')
     find('Sample song'); find('66%')
     ok('shows what is playing')
     shot('home')
@@ -274,12 +324,33 @@ def main(apk):
     tap('Apps')
     find('Apps on this tablet'); find('Settings')
     ok("opens the way to the tablet's own apps")
+    tap('Settings')
+    tap('1 min')
+    print('--    waiting for the idle screen', flush=True)
+    time.sleep(66)
+    seen = {t for n in screen() for t in n[0]}
+    shot('idle')
+    if 'Settings' in seen or not {'Sample game', '121', '34%'} <= seen:
+        raise SystemExit(f'FAILED the game and the readings should be there: {seen}')
+    ok('shows the game and the readings when nobody touches it')
+    adb('shell', 'input tap 100 100') # Where the sidebar's Home is.
+    find('Stay on while charging', 10)
+    ok('the first touch only ends that')
+    tap('Sleep PC')
+    find('Put the PC to sleep')
+    if any(c['op'] == 'system.sleep' for c in pc.commands):
+        raise SystemExit('FAILED it slept without a yes')
+    tap('Cancel')
     count = len(pc.commands)
     adb('shell', 'am', 'force-stop', APP)
     adb('shell', 'cmd', 'package', 'set-home-activity', f'{APP}/luma.tablet.MainActivity')
     adb('shell', 'input keyevent HOME')
     find('34%')
     ok('works as the home screen and still knows the PC')
+    tap('Sleep PC')
+    tap('Sleep')
+    wait(lambda: pc.commands[-1] == {'op': 'system.sleep', 'confirm': True}, 'puts the PC to sleep after a yes')
+    count += 1
     server.shutdown(); server.server_close()
     for s in pc.streams:
         try: s.shutdown(socket.SHUT_RDWR)
@@ -298,9 +369,8 @@ def main(apk):
     find('Another device answers', 60)
     ok('refuses a PC with another certificate')
     tap('Settings')
-    tap('1 min')
-    print('--    waiting until it dims and rests', flush=True)
-    time.sleep(125)
+    print('--    waiting until it rests', flush=True)
+    time.sleep(66)
     seen = {t for n in screen() for t in n[0]}
     shot('rest')
     if 'Settings' in seen or not any(re.fullmatch(r'\d\d:\d\d', t) for t in seen):
