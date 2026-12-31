@@ -11,6 +11,10 @@ foreach($n in 'shell','menu','wallpaper','keys'){
  New-Item -ItemType Directory -Force "$in\local\$n"|Out-Null
  Copy-Item "$repo\local\$n\luma-$n.exe" "$in\local\$n"
 }
+foreach($n in 'core','agent'){
+ New-Item -ItemType Directory -Force "$in\local\$n"|Out-Null
+ Copy-Item "$repo\local\$n\*" "$in\local\$n" -Recurse -Force -Exclude '*.pdb'
+}
 foreach($n in 'assets','plugins','themes'){Copy-Item "$repo\$n" "$in\$n" -Recurse}
 New-Item -ItemType Directory "$in\install"|Out-Null
 Copy-Item "$repo\install\install.ps1","$repo\install\update.ps1","$repo\install\keys.ps1" "$in\install"

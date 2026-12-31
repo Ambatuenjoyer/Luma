@@ -139,3 +139,26 @@ fn protected_credentials_roundtrip() {
     assert_ne!(enc,token.as_bytes());
     assert_eq!(dpapi(enc,false).unwrap(),token.as_bytes());
 }
+
+#[test]
+fn session_batches_survive_reconnect_and_restart() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("luma-{}.sqlite", secret()?));
+    let store = Store(path.clone());
+    store.init()?;
+    {
+        let mut db = Connection::open(&path)?;
+        let first = json!({"epoch":"one","first":0,"sequence":1,"foreground":"game",
+            "foreground_pid":81,"records":[{"at":100,"kind":"foreground","name":"game","pid":81}]});
+        let cursor = record(&mut db, first, json!({}), 110)?;
+        let next = json!({"epoch":"one","first":0,"sequence":2,"foreground":null,
+            "records":[{"at":125,"kind":"foreground","name":null,"pid":0}]});
+        let cursor = record(&mut db, next, cursor, 150)?;
+        let restarted = json!({"epoch":"two","first":0,"sequence":1,"foreground":"editor",
+            "foreground_pid":12,"records":[{"at":500,"kind":"foreground","name":"editor","pid":12}]});
+        record(&mut db, restarted, cursor, 520)?;
+        let seconds: i64 = db.query_row("SELECT SUM(end-start) FROM sessions", [], |r| r.get(0))?;
+        assert_eq!(seconds, 45);
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}

@@ -243,7 +243,7 @@ namespace GoveeDreamView
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream, usb: _usb, scripts: _scripts);
             _pipe = new LumaPipe(_hub);
 #if LUMA_AGENT
-            _agent = new SessionAgent(_hub, _ui, ExitApp, ShowControlWindow);
+            _agent = new SessionAgent(_hub, _ui, ShowControlWindow);
             _games = new GameWatch(name => {
                 _agent.Activity.GameChanged(name, _games.GamePid);
                 _hub.Game(name);
@@ -989,7 +989,12 @@ namespace GoveeDreamView
                 ambient.Click += (s, e) => { Toggle(); update(); };
                 oled.Click += (s, e) => StartOled(true);
                 hide.Click += (s, e) => _controlWindow.Close();
+#if LUMA_AGENT
+                quit.Text = "Close settings";
+                quit.Click += (s, e) => _controlWindow.Close();
+#else
                 quit.Click += (s, e) => ExitApp();
+#endif
                 refresh.Tick += (s, e) => update();
                 _controlWindow.FormClosed += (s, e) => { refresh.Dispose(); _controlWindow = null; };
                 layout.Controls.AddRange(new Control[] { ambient, oled, hide, quit });

@@ -17,6 +17,8 @@ Expand-Archive "$t\1\Luma.zip" "$t\first"
 & $ps[0] $ps[1..4] "$t\first\install\install.ps1"|Out-Host
 Check 'build 1 is installed' ((Build) -eq 1)
 Check 'Luma runs' (Runs)
+& "$repo\tests\core.ps1"
+$ownerHash=(Get-FileHash "$env:LOCALAPPDATA\Luma\core\owner.dpapi").Hash
 Check 'the files of the plugins are there' (Test-Path "$to\shell\plugins\librewolf\chrome\icons\back.svg")
 Check 'the taskbar is hidden' (Hidden)
 Check 'the update task is there' (Get-ScheduledTask 'Luma update')
@@ -32,6 +34,7 @@ Check 'a damaged download is refused' ((Build) -eq 1 -and (Runs))
 $v.sha256=$right;$v|ConvertTo-Json|Set-Content "$t\2\version.json"
 $before=@(Get-Process luma-shell).Id
 Update 2
+Check 'Core settings survive updates' ((Get-FileHash "$env:LOCALAPPDATA\Luma\core\owner.dpapi").Hash -eq $ownerHash)
 Check 'build 2 is installed' ((Build) -eq 2)
 Check 'Luma was restarted' ((Runs) -and !@(Get-Process luma-shell|Where-Object{$_.Id -in $before}).Count)
 Check 'the taskbar stayed hidden' (Hidden)
@@ -80,12 +83,14 @@ Check 'build 5 is installed over it' ((Build) -eq 5 -and (At) -and (Shown) -eq '
 Update 6
 Check 'a version that does not run is taken back there too' ((Build) -eq 5 -and (At) -and (Shown) -eq '5')
 Check 'nothing is left of the updates' (!(Test-Path "$to.new") -and !(Test-Path "$to.old"))
+Check 'Core and Agent survived rollback' ((Get-Process luma-core) -and (Get-Process luma-agent))
 Check 'the key helper is still there' (Test-Path "$to\luma-keys.exe")
 
 Check 'the uninstaller ends well' ((Setup "$to\uninstall\unins000.exe" remove.txt) -eq 0)
 for($i=0;$i -lt 20 -and (Test-Path $to);$i++){Start-Sleep 1} # The uninstaller deletes itself last.
 Get-ChildItem $to -Recurse -ErrorAction SilentlyContinue|Out-Host
 Check 'Luma is removed' (!(Runs) -and !(Test-Path $to) -and !(Hidden) -and !(Test-Path $entry))
+Check 'background processes have stopped' (!(Get-Process luma-agent,luma-core -ErrorAction SilentlyContinue))
 Check 'and so are its tasks' (!(Get-ScheduledTask 'Luma*' -ErrorAction SilentlyContinue))
 
 # Without the setup, for one person, and away again.

@@ -847,8 +847,8 @@ class Painter {
     header(L"Lighting");
     if (!m.lightsOnline || m.lights.empty()) {
       c.glyph(icon::Bulb, {Pad, 70, FlyoutWidth - Pad, 100}, c.theme.text, .4f, 24);
-      c.text(m.lightsOnline ? L"No lights found yet" : L"Light Control is not connected", {Pad, 108, FlyoutWidth - Pad, 130}, Align::Center, 1, true);
-      c.text(m.lightsOnline ? L"Turn on LAN Control for each light in Govee Home." : L"Start the updated Light Control app.",
+      c.text(m.lightsOnline ? L"No lights found yet" : L"Luma Agent is not connected", {Pad, 108, FlyoutWidth - Pad, 130}, Align::Center, 1, true);
+      c.text(m.lightsOnline ? L"Turn on LAN Control for each light in Govee Home." : L"Start Luma Agent to connect your lights.",
              {Pad, 132, FlyoutWidth - Pad, 152}, Align::Center, .6f, false, -1);
       return;
     }
@@ -1083,7 +1083,7 @@ class Painter {
     }
     if (l.tuned) {
       c.text(L"These bars use the screen areas and color", {Pad, 206, FlyoutWidth - Pad, 226}, Align::Center, .7f, false, -1);
-      c.text(L"tuning you set in Light Control.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);
+      c.text(L"tuning you set in Luma.", {Pad, 226, FlyoutWidth - Pad, 246}, Align::Center, .7f, false, -1);
       return;
     }
     label(L"Part of the screen", L"", 180);

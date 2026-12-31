@@ -14,7 +14,7 @@ namespace GoveeDreamView
     {
         private readonly LightHub hub;
         private readonly SynchronizationContext ui;
-        private readonly Action exit, settings;
+        private readonly Action settings;
         private readonly LumaPipe pipe;
         internal readonly Activity Activity = new Activity();
         private readonly int session = Process.GetCurrentProcess().SessionId;
@@ -24,9 +24,9 @@ namespace GoveeDreamView
         private object[] running;
         private int confirming;
 
-        public SessionAgent(LightHub lights, SynchronizationContext ui, Action exit, Action settings)
+        public SessionAgent(LightHub lights, SynchronizationContext ui, Action settings)
         {
-            this.ui = ui; this.exit = exit; this.settings = settings; hub = lights;
+            this.ui = ui; this.settings = settings; hub = lights;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
         }
 
@@ -138,9 +138,6 @@ namespace GoveeDreamView
                             return new { requested = true };
                         }
                         finally { Volatile.Write(ref confirming, 0); }
-                    case "exit":
-                        ui.Post(_ => exit(), null);
-                        return new { requested = true };
                     default: return new { error = "unknown_command" };
                 }
             }
