@@ -1274,12 +1274,12 @@ class Painter {
     chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, m.fx.light.empty() ? L"Back to the effect's own settings" : L"Use the shared settings again", false, Act::EffectDefaults, 0);
   }
   // Everything about Luma that can be set, in one place. Shell::luma_setting opens the rows.
-  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"}, {L"\xE968", L"Analytics server"},
+  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"}, {L"\xE7FC", L"Games and rules"}, {L"\xE968", L"Analytics server"},
     {L"\1\xEA76", L"Weather"}, {L"\xE895", L"Look for updates"}, {icon::Gear, L"Windows settings"}};
   void luma_settings(Model const& m) {
     title(L"Luma settings");
     bool gif = std::any_of(m.lights.begin(), m.lights.end(), [](auto& l) { return l.screen; });
-    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma", L"Keeps the activity for good",
+    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma", L"What happens by itself", L"Keeps the activity for good",
       m.weather.place.empty() ? L"Choose your town" : m.weather.place, m.version, L"Everything that is not Luma's"};
     static_assert(std::size(hints) == std::size(LumaRows));
     float y = 52;

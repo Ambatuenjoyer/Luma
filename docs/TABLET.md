@@ -56,4 +56,4 @@ The tests of the app draw every screen with sample data into `app/build/screens`
 
 ## Not there yet
 
-Phone layouts, folders and profiles per app on the deck, single light colours, Unraid, automation and album pictures.
+Phone layouts, folders and profiles per app on the deck, single light colours, editing rules and album pictures.

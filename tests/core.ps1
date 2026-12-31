@@ -204,6 +204,17 @@ $page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$true}}
 Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'and on again'
 Assert-True ((Ask-Pages @{op='setup.do';id='devices';key='nothing'}).error) 'unknown buttons are refused'
 Assert-True ([bool](Row (Ask-Pages @{op='setup';id='server'}) 'connect')) 'the page of the analytics server offers to connect'
+# Games and rules: made with the page, carried out by Core.
+[void](Ask-Pages @{op='setup.do';id='rules';key='game'})
+[void](Ask-Pages @{op='setup.do';id='rules.pick:game:trigger';key='pick:time'})
+$at=(Get-Date).AddMinutes(2)
+[void](Ask-Pages @{op='setup.set';id='rules.one:game';values=@{hour=$at.Hour}})
+$page=Ask-Pages @{op='setup.set';id='rules.one:game';values=@{minute=$at.Minute}}
+Assert-True ($page.title -eq "At $($at.ToString('HH:mm'))") "a rule gets its time: $($page.title)"
+for($i=0;$i -lt 160;$i++){ $ran=@(Invoke-RestMethod "$base/routines/history" -Headers $owner)|Where-Object id -eq 'game';if($ran){break};Start-Sleep 1 }
+Assert-True ($ran.status -eq 'completed') 'and runs at that time'
+[void](Ask-Pages @{op='setup.do';id='rules.one:game';key='delete'})
+Assert-True (!(@(Invoke-RestMethod "$base/routines" -Headers $owner)|Where-Object id -eq 'game')) 'a rule can be deleted'
 # A picture of the menu these pages belong to, for the pictures of the run.
 Add-Type -AssemblyName System.Drawing,System.Windows.Forms
 $shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'

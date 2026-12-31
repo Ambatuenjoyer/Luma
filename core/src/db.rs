@@ -23,6 +23,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions(kind TEXT, name TEXT, pid INTEGER, start INTEGER, end INTEGER);
             CREATE TABLE IF NOT EXISTS routines(id TEXT PRIMARY KEY, spec TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS put_back(routine TEXT PRIMARY KEY, game TEXT NOT NULL, pairs TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS executions(at INTEGER, routine TEXT, status TEXT);
             DELETE FROM sessions WHERE end < (unixepoch()-7776000)*1000;
             CREATE INDEX IF NOT EXISTS sessions_by_end ON sessions(end);

@@ -169,7 +169,22 @@ POST a routine such as
 {"id":"game-lights","trigger":"game.started","game":"ExampleGame","steps":[{"op":"lighting.apply","id":"f8a94b32"}]}
 ```
 
-Triggers are manual, game.started, game.ended and system.resume. Optional game and scene filters match current observations. Each run has 1–16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
+Luma's settings make these as well, under **Games and rules**. The trigger and what narrows it:
+
+| Field | Meaning |
+| --- | --- |
+| `trigger` | `manual`, `game.started`, `game.ended`, `system.resume`, `unusual` (a new entry under [What counts as unusual](#what-counts-as-unusual)) or `time` |
+| `time` | With the trigger `time`: `"18:30"` by the clock of the PC. A time that passes while the PC sleeps is left out |
+| `game` | An `id` from `GET /games` or the name of the program. Without a game trigger it means the game that runs now |
+| `days` | `[6,7]` for the weekend, 1 is Monday. Without it every day |
+| `from`, `to` | Only between these times, `"22:00"` to `"07:00"` also works |
+| `scene`, `profile` | Only while this is the scene of the lights or the display profile |
+| `off`, `name` | Keep it but leave it out, and what to call it |
+| `back` | With `game.started`: once that game is over, the display profile, the sound output, the scene and the volume go back to what they were before |
+
+With `back` Core notes what was there before each step, also across a restart. It puts back only what is still as the rule left it, so whatever you changed during the game stays. A display arrangement that is not saved as a profile cannot be brought back, so save the usual one too. When one game follows another, the first one's settings are put back before the second one's are made.
+
+Each run has up to 16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
 
 ## Activity
 

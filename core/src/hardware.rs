@@ -303,6 +303,12 @@ pub fn set_volume(core: &Core, cmd: &commands::Command) -> Value {
     level.unwrap_or_else(|| json!({"error":"no_audio_output"}))
 }
 
+/// The volume of the output in use now. The state may still have that of the one before.
+pub async fn listen_again(core: &Core) {
+    let core = core.clone();
+    let _ = tokio::task::spawn_blocking(move || publish_volume(&core, volume())).await;
+}
+
 fn publish_volume(core: &Core, level: Option<Value>) {
     let level = json!(level);
     if core.snapshot()["state"]["volume"] != level {

@@ -21,7 +21,7 @@ namespace GoveeDreamView
     // "Tablet and phone" in Luma's settings: network access, pairing codes, paired devices and the programs they may open.
     // Pages in the same form as those of LightSettings, drawn by the shell. Everything goes through Core's documented
     // local API. Only apps.json is a file of the Agent's own.
-    internal sealed class DevicePages
+    internal sealed partial class DevicePages
     {
         private const string Api = "http://127.0.0.1:17643/v1/";
         private static readonly string Folder = Path.Combine(
@@ -58,7 +58,11 @@ namespace GoveeDreamView
                 using var reply = await Http.SendAsync(request).ConfigureAwait(false);
                 var text = await reply.Content.ReadAsStringAsync().ConfigureAwait(false);
                 Row result = null;
-                try { result = json.DeserializeObject(text) as Row; } catch (ArgumentException) { }
+                try
+                {
+                    var read = json.DeserializeObject(text);
+                    result = read as Row ?? (read is object[] all ? new Row { ["items"] = all } : null);
+                } catch (ArgumentException) { }
                 result = result ?? new Row();
                 if (!reply.IsSuccessStatusCode && !result.ContainsKey("error")) result["error"] = "refused";
                 return result;
@@ -200,6 +204,7 @@ namespace GoveeDreamView
                 else rows.Add(Item("text", "", "Not in the list"));
                 return rows;
             }
+            if (id.StartsWith("rules")) { title = RulePage(id, rows); return rows; }
             if (id == "server.copies") { title = "Copies of your setup"; CopiesPage(rows); return rows; }
             if (id.StartsWith("server.copy:")) { title = CopyPage(rows, id.Substring(12)); return rows; }
             if (id == "server") { title = "Analytics server"; ServerPage(rows); return rows; }
@@ -326,7 +331,7 @@ namespace GoveeDreamView
             if (Refused(now, rows)) return name;
             Warning = "Luma closes for a few seconds. What is there now is saved as a copy first.";
             foreach (var part in new[] { ("pinned_apps", "Pinned apps"), ("lights", "Lights"), ("scenes", "Light scenes"), ("effects", "Imported effects"),
-                ("display_profiles", "Display profiles"), ("routines", "Routines"), ("calendar_entries", "Calendar entries") })
+                ("display_profiles", "Display profiles"), ("routines", "Rules"), ("calendar_entries", "Calendar entries") })
                 if (TextOf(now, part.Item1) is var n && n != "" && n != "0") rows.Add(Item("text", "", part.Item2, n));
             rows.Add(Item("button", "restore", "Put this back"));
             var programs = Rows(now, "programs").ToArray();
@@ -365,6 +370,7 @@ namespace GoveeDreamView
 
         private void Set(string id, Row values)
         {
+            if (id.StartsWith("rules")) { SetRule(id, values); return; }
             if (id != "devices" || values == null || values.Count != 1) throw new ArgumentException("One value is needed.");
             var one = values.First();
             if (one.Key == "scripts" && one.Value is bool allow) { scripts = allow; return; }
@@ -398,6 +404,7 @@ namespace GoveeDreamView
                 until = DateTime.UtcNow.AddSeconds(Convert.ToInt32(reply["expires_in"]));
                 note = "";
             }
+            else if (id.StartsWith("rules")) DoRule(id, key);
             else if (id == "server" && key == "connect") Connect();
             else if (id == "server" && key == "send") Did(Ask("POST", "server/send"), "Sending.");
             else if (id == "server.copies" && key == "copy") Did(Ask("POST", "setup"), "Saved.");

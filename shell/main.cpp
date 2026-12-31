@@ -1009,10 +1009,11 @@ class Shell {
       case 0: open_setup(L"main"); break;
       case 1: open_setup(L"displays"); break;
       case 2: open_setup(L"devices"); break;
-      case 3: open_setup(L"server"); break;
-      case 4: go(Page::Weather, true); if (model.weather.place.empty()) { type(); redraw(); } break;
-      case 5: close_flyout(); update(); break;
-      case 6: close_flyout(); luma::start(L"ms-settings:"); break;
+      case 3: open_setup(L"rules"); break;
+      case 4: open_setup(L"server"); break;
+      case 5: go(Page::Weather, true); if (model.weather.place.empty()) { type(); redraw(); } break;
+      case 6: close_flyout(); update(); break;
+      case 7: close_flyout(); luma::start(L"ms-settings:"); break;
     }
   }
   // For a file that belongs to a settings page or an effect. The panel closes meanwhile, so the answer comes as a notice.
@@ -1714,7 +1715,7 @@ class Shell {
         d.removed = std::move(r->removed);
         if (d.page == Page::Removed && d.removed.empty()) d.page = Page::Lights;
         if (d.page == Page::Setup && !r->online) {
-          bool other = d.fx.id.starts_with(L"devices") || d.fx.id.starts_with(L"displays") || d.fx.id.starts_with(L"server");
+          bool other = d.fx.id.starts_with(L"devices") || d.fx.id.starts_with(L"displays") || d.fx.id.starts_with(L"server") || d.fx.id.starts_with(L"rules");
           d.page = other ? Page::Settings : Page::Lights; // The page of the lights says what is missing.
           if (other) s.notice(L"Settings unavailable", L"Start Luma Agent and try again");
         }
@@ -2060,9 +2061,9 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
-  if (f.target == LumaSettings || f.target == PairedDevices || f.target == DisplayProfiles || f.target == ServerSettings) {
+  if (f.target == LumaSettings || f.target == PairedDevices || f.target == DisplayProfiles || f.target == ServerSettings || f.target == RuleSettings) {
     shell.act({{}, Act::LumaSettings});
-    if (f.target != LumaSettings && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(f.target == PairedDevices ? L"devices" : f.target == ServerSettings ? L"server" : L"displays");
+    if (f.target != LumaSettings && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(f.target == PairedDevices ? L"devices" : f.target == ServerSettings ? L"server" : f.target == RuleSettings ? L"rules" : L"displays");
     return;
   }
   if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
@@ -2573,6 +2574,8 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     m.fx = {L"devices", L"Tablet and phone"}; m.fx.note = L"Windows treats this network as public and blocks your devices. At home, set it to private there:"; add(L"boolean", L"Allow access from your network", L"", 1); add(L"text", L"Address", L"192.168.100.100:17644"); add(L"button", L"Open the network in Windows settings"); add(L"headline", L"7K3M-Q2ZD-81VX", L"Type this on your device within five minutes"); add(L"button", L"Withdraw the code"); add(L"page", L"Paired devices", L"1 device"); add(L"page", L"Programs they may open", L"2 programs"); panel(L"flyout-setup-devices");
     m.fx = {L"server", L"Analytics server"}; m.fx.note = L"Copy the line that begins with luma-server from the log of the server, then:"; add(L"button", L"Connect with the copied line"); panel(L"flyout-setup-server-new");
     m.fx = {L"server", L"Analytics server"}; add(L"text", L"Address", L"192.168.100.100:17645"); add(L"text", L"Server", L"connected"); add(L"text", L"Last sent", L"18:42"); add(L"text", L"Still to send", L"nothing"); add(L"button", L"Send now"); add(L"page", L"Copies of your setup", L"Dock, lights, display profiles and more"); add(L"button", L"Disconnect"); panel(L"flyout-setup-server");
+    m.fx = {L"rules", L"Games and rules"}; add(L"boolean", L"Rules are on", L"", 1); add(L"page", L"Sample game", L"TV Gaming, Headset, volume 40"); add(L"page", L"At 22:30", L"Night"); add(L"page", L"Something unusual happens", L"Off. Warning"); add(L"button", L"Add settings for a game"); add(L"button", L"Add another rule"); panel(L"flyout-setup-rules");
+    m.fx = {L"rules.one:game", L"Sample game"}; add(L"boolean", L"On", L"", 1); add(L"page", L"When", L"A game starts"); add(L"page", L"Game", L"Sample game"); add(L"combobox", L"Days", L"Every day"); add(L"combobox", L"Time", L"At any time"); add(L"page", L"Display profile", L"TV Gaming"); add(L"page", L"Sound output", L"Headset"); add(L"page", L"Light scene", L"Leave it"); panel(L"flyout-setup-rule");
     m.fx = {L"server.copies", L"Copies of your setup"}; m.fx.note = L"A new one is made by itself when something changed."; add(L"button", L"Make one now"); add(L"page", L"Today, 18:42", L"This PC"); add(L"page", L"30 December, 23:10", L"OLD-PC, before"); panel(L"flyout-setup-copies");
     m.fx = {L"server.copy:1", L"30 December, 23:10"}; m.fx.note = L"Luma closes for a few seconds. What is there now is saved as a copy first."; add(L"text", L"Pinned apps", L"9"); add(L"text", L"Lights", L"6"); add(L"text", L"Light scenes", L"4"); add(L"text", L"Display profiles", L"3"); add(L"button", L"Put this back"); add(L"button", L"Put it back with these programs"); add(L"text", L"render", L"C:\\Tools\\render.exe --all"); add(L"text", L"tools.json", L"Plugin"); panel(L"flyout-setup-copy");
     m.fx = {L"displays", L"Displays"}; add(L"page", L"Profiles", L"Desk in use"); add(L"page", L"Save current layout", L"As a new profile"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Shortcuts", L"For 2 profiles"); add(L"page", L"Previous layout", L"Undo the last change"); panel(L"flyout-setup-displays");
