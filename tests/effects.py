@@ -60,6 +60,17 @@ def soon(f, wait=4):
         if f(): return True
         time.sleep(.1)
     return False
+def hold(path): # as a program that shares the file with nobody
+    import ctypes; from ctypes import wintypes; k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE; k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]; k.CloseHandle.argtypes = [wintypes.HANDLE]
+    for _ in range(50):
+        h = k.CreateFileW(path, 0x80000000, 0, None, 3, 0, None)
+        if h != wintypes.HANDLE(-1).value: return lambda: k.CloseHandle(h)
+        time.sleep(.05)
+    raise SystemExit('could not hold ' + path)
+def show(): # what the engine knew, for a failure that only happens on the build machine
+    print('lights.json:', open(store).read()[:3000]); log = os.path.expandvars(r'%LOCALAPPDATA%\GoveeDreamView\govee.log')
+    if os.path.exists(log): print(*open(log, errors='replace').read().splitlines()[-25:], sep='\n')
 p = start()
 try:
     ask(op='list'); time.sleep(1); devices = ask(op='list')['devices']
@@ -111,6 +122,13 @@ try:
     time.sleep(3); check('the others go on after it was closed', near(at(frame('plain.html'), .2), (0, 255, 0)))
     ask(op='set', id=B, color='#102030'); time.sleep(3); p.kill(); p.wait(); a.seg = [(0, 0, 0)]; p = start()
     check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0)), 15) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['effect'])) # the browser starts anew, as slowly as at first
+    if n: show()
+    # A virus scanner has the files for a moment, while they are read at the start and while they are written.
+    p.kill(); p.wait(); a.seg = [(0, 0, 0)]; free = [hold(store), hold(os.path.join(home, 'plain.html'))]; p = start(); time.sleep(2); free[0](); time.sleep(.5); free[1]()
+    check('files that are taken at the start cost nothing', soon(lambda: near(a.seg[0], (0, 255, 0)), 15) and look(B)['look']['color'] == '#102030', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['color']))
+    free = hold(store); ask(op='set', id=A, color='#405060'); ask(op='set', id=A, name='Kept'); time.sleep(3); free(); time.sleep(4); p.kill(); p.wait(); p = start()
+    check('nor when something is saved', look(A)['name'] == 'Kept' and json.load(open(store))['Devices'][0]['Look']['Color'] == '#405060', look(A))
+    if n: show()
     ask(op='set', id=A, color='#FFFFFF'); ask(op='set', id=B, color='#FFFFFF'); ask(op='release', id='usb:test')
     check('USB light goes back to its own lighting', not look('usb:test')['own']); time.sleep(6)
     check('nothing runs when no light shows it', not ask(op='effect.info', id='plain.html')['running'])
