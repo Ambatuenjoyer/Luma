@@ -14,7 +14,7 @@
 namespace luma {
 constexpr UINT WM_FOUND = WM_APP + 30;
 constexpr wchar_t DisplayProfiles[] = L"luma:displays";
-constexpr wchar_t PairedDevices[] = L"luma:devices";
+constexpr wchar_t PairedDevices[] = L"luma:devices", ServerSettings[] = L"luma:server";
 constexpr wchar_t LumaSettings[] = L"luma:settings";
 constexpr wchar_t ShowActivity[] = L"luma:activity";
 constexpr wchar_t UpdateLuma[] = L"luma:update"; // Not an address: Search::open knows it.
@@ -44,6 +44,7 @@ class Finder {
     {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"},
     {L"Luma Displays", L"monarch monitor profiles tv gaming audio output", DisplayProfiles},
     {L"Tablet and phone", L"luma devices pair pairing code remote network stream deck approved apps", PairedDevices},
+    {L"Analytics server", L"luma docker unraid backup history connect", ServerSettings},
     {L"Activity", L"luma usage statistics screen time fps frame rate games performance cpu gpu memory analytics", ShowActivity},
     {L"Update Luma", L"luma updates version", UpdateLuma}};
 
@@ -180,7 +181,7 @@ class Finder {
     std::vector<Found> out;
     for (auto& [s, f] : hits) { dress(f); out.push_back(f); }
     int pages = 0;
-    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma || p.uri == ShowActivity || p.uri == LumaSettings || p.uri == DisplayProfiles || p.uri == PairedDevices; out.push_back({p.name, p.uri == UpdateLuma ? version() : own ? L"Luma" : L"Settings", p.uri, p.uri == UpdateLuma ? icon::Down : icon::Gear}); pages++; }
+    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma || p.uri == ShowActivity || p.uri == LumaSettings || p.uri == DisplayProfiles || p.uri == PairedDevices || p.uri == ServerSettings; out.push_back({p.name, p.uri == UpdateLuma ? version() : own ? L"Luma" : L"Settings", p.uri, p.uri == UpdateLuma ? icon::Down : icon::Gear}); pages++; }
     return out;
   }
   // Replies with WM_FOUND: wParam is the request number, lParam an owned vector.

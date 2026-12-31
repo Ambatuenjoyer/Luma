@@ -5,6 +5,7 @@
 #include <winhttp.h>
 #include <sddl.h>
 #include <winrt/Windows.Data.Json.h>
+#include <array>
 namespace luma {
 constexpr UINT WM_ACTIVITY = WM_APP + 12;
 constexpr unsigned SeriesOne = 0x338CED, SeriesTwo = 0xE76624, Warning = 0xFFB000;
@@ -26,7 +27,7 @@ inline std::wstring figure(double v, wchar_t const* unit = L"") { return v < 0 ?
 // Asks Core over its local address, off the drawing thread. The key is the one only this Windows user can open.
 class ActivityFeed {
  public:
-  struct Reply { bool brief = false, online = false; Activity data; };
+  struct Reply { bool brief = false, online = false; int span = 0; Activity data; }; // span: only data.past, over so many days
   // brief: only what is unusual, which costs Core next to nothing.
   static void ask(HWND w, bool brief, int days = 7, std::wstring game = L"") {
     if (busy.exchange(true)) return;
@@ -40,6 +41,50 @@ class ActivityFeed {
       busy = false;
       if (PostMessageW(w, WM_ACTIVITY, 0, LPARAM(r.get()))) r.release();
     }).detach();
+  }
+  // The months that Luma Server keeps, if one is connected. Core passes the question on, so it can take seconds.
+  static void ask_past(HWND w, int span) {
+    static std::atomic<int> asked = 0;
+    if (asked.exchange(span) == span) return;
+    std::thread([=] {
+      auto r = std::make_unique<Reply>();
+      r->span = span;
+      auto& p = r->data.past;
+      try {
+        DWORD code = 0;
+        auto text = get(L"/v1/activity/history?days=" + std::to_wstring(span), &code);
+        p.state = code == 200 ? Past::Ready : code == 404 ? Past::NoServer : Past::Away;
+        if (code == 200) read_past(p, text);
+      } catch (...) { p = {}; p.state = Past::Away; }
+      int mine = span;
+      asked.compare_exchange_strong(mine, 0);
+      if (PostMessageW(w, WM_ACTIVITY, 0, LPARAM(r.get()))) r.release();
+    }).detach();
+  }
+  static void read_past(Past& p, std::string const& text) {
+    using namespace winrt::Windows::Data::Json;
+    auto number = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::Number ? v.GetNumber() : -1.; };
+    auto word = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::String ? std::wstring(v.GetString()) : std::wstring(); };
+    auto all = JsonObject::Parse(winrt::to_hstring(text));
+    auto now = all.GetNamedObject(L"now");
+    p.seconds = number(now, L"seconds"); p.games = number(now, L"games"); p.known = int((std::max)(0., number(all, L"known")));
+    if (auto b = all.TryLookup(L"before"); b && b.ValueType() == JsonValueType::Object) p.before = number(b.GetObject(), L"seconds");
+    auto unit = word(all, L"unit");
+    for (auto v : all.GetNamedArray(L"bars")) {
+      auto o = v.GetObject();
+      bool known = o.GetNamedBoolean(L"known", false);
+      p.bars.push_back({day(word(o, L"day"), unit == L"month" ? L"MMM" : L"d MMM"), known ? number(o, L"seconds") : -1, known ? number(o, L"games") : -1});
+    }
+    for (auto v : all.GetNamedArray(L"apps")) {
+      auto o = v.GetObject();
+      auto title = word(o, L"title");
+      auto g = Apps::symbol(L"\\" + word(o, L"app") + L".exe", title);
+      p.apps.push_back({title, g ? g : Apps::any(), (std::max)(0., number(o, L"seconds")), number(o, L"before")});
+    }
+    for (auto v : all.GetNamedArray(L"findings")) {
+      auto o = v.GetObject();
+      p.findings.push_back({word(o, L"title"), word(o, L"text"), day(word(o, L"since"), L"d MMM yyyy"), o.GetNamedBoolean(L"open", false)});
+    }
   }
   static void read(Reply& r, std::string const& text) {
     using namespace winrt::Windows::Data::Json;
@@ -133,11 +178,11 @@ class ActivityFeed {
  private:
   static inline std::atomic<bool> busy = false;
   // "2026-12-31" as the person's Windows writes a short day.
-  static std::wstring day(std::wstring const& s) {
+  static std::wstring day(std::wstring const& s, wchar_t const* form = L"ddd d") {
     SYSTEMTIME t{};
     if (swscanf_s(s.c_str(), L"%hu-%hu-%hu", &t.wYear, &t.wMonth, &t.wDay) != 3) return s;
     wchar_t out[32]{};
-    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, L"ddd d", out, 32, nullptr);
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, form, out, 32, nullptr);
     return out;
   }
   // A moment in this PC's own time: the day, the hour, and whether the day starts within this step.
@@ -169,7 +214,7 @@ class ActivityFeed {
     LocalFree(out.pbData);
     return s;
   }
-  static std::string get(std::wstring const& path) {
+  static std::string get(std::wstring const& path, DWORD* status = nullptr) {
     struct Handle { HINTERNET h; ~Handle() { if (h) WinHttpCloseHandle(h); } };
     auto key = token();
     if (key.empty()) return "";
@@ -181,7 +226,9 @@ class ActivityFeed {
     auto header = L"Authorization: Bearer " + key;
     DWORD code = 0, n = sizeof code;
     if (!request.h || !WinHttpSendRequest(request.h, header.c_str(), DWORD(-1), nullptr, 0, 0, 0) || !WinHttpReceiveResponse(request.h, nullptr) ||
-        !WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &n, nullptr) || code != 200) return "";
+        !WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &n, nullptr)) return "";
+    if (status) *status = code;
+    if (code != 200) return "";
     std::string out;
     char part[8192];
     while (WinHttpReadData(request.h, part, sizeof part, &n) && n && out.size() < (4u << 20)) out.append(part, n);
@@ -217,8 +264,8 @@ inline bool allow_frame_rates() {
 
 // ---- Drawing
 
-inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : a.tab == 2 ? 9 : 1; }
-inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.tab == 2 ? a.games.size() : 0); }
+inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : a.tab == 2 ? 9 : a.tab == 4 ? 8 : 1; }
+inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.tab == 2 ? a.games.size() : a.tab == 4 ? a.past.apps.size() : 0); }
 
 // Lines over time on one scale. Returns the place that is pointed at, or -1. Below zero: nothing measured, a gap.
 inline int Painter::plot(std::vector<Curve> const& all, Rect r, float top, float step, float label, wchar_t const* unit) {
@@ -270,7 +317,7 @@ inline void Painter::activity(Model const& m) {
   c.text(L"Activity", {18, 0, 100, 48}, Align::Left, 1, true, 1);
   struct Tab { int id; wchar_t const* name; float width; };
   float left = 104;
-  for (auto [id, name, width] : {Tab{0, L"Now", 70}, {3, L"Performance", 108}, {1, L"Apps", 70}, {2, L"Games", 70}}) {
+  for (auto [id, name, width] : {Tab{0, L"Now", 70}, {3, L"Performance", 108}, {1, L"Apps", 64}, {2, L"Games", 68}, {4, L"History", 74}}) {
     Rect r{left, 8, left + width, 40};
     control(r, Act::ActivityTab, id, id == a.tab ? .14f : 0);
     c.text(name, r, Align::Center, id == a.tab ? 1 : .6f, id == a.tab, -1);
@@ -278,10 +325,11 @@ inline void Painter::activity(Model const& m) {
   }
   if (a.tab) {
     float x = W - 8;
-    for (auto [days, name] : {std::pair{30, L"30 days"}, {7, L"7 days"}, {1, L"Today"}}) {
+    int now = a.tab == 4 ? a.span : a.days;
+    for (auto [days, name] : a.tab == 4 ? std::array{std::pair{365, L"Year"}, {90, L"90 days"}, {30, L"30 days"}} : std::array{std::pair{30, L"30 days"}, {7, L"7 days"}, {1, L"Today"}}) {
       Rect r{x - 68, 8, x, 40};
-      control(r, Act::ActivitySpan, days, days == a.days ? .14f : 0);
-      c.text(name, r, Align::Center, days == a.days ? 1 : .6f, days == a.days, -1);
+      control(r, Act::ActivitySpan, days, days == now ? .14f : 0);
+      c.text(name, r, Align::Center, days == now ? 1 : .6f, days == now, -1);
       x -= 72;
     }
   }
@@ -291,7 +339,7 @@ inline void Painter::activity(Model const& m) {
     if (a.asked) c.text(L"It measures and keeps the activity, and starts with Windows.", {0, 296, W, 316}, Align::Center, .6f, false, -1);
     return;
   }
-  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else if (a.tab == 2) activity_games(a); else activity_performance(a);
+  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else if (a.tab == 2) activity_games(a); else if (a.tab == 4) activity_history(a); else activity_performance(a);
 }
 inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time) {
   float x = r.right - 18, step = 32, y = r.top + 34;
@@ -434,11 +482,95 @@ inline void Painter::activity_performance(Activity const& a) {
   row(L"Memory", size(a.gaming.memory), size(a.other.memory), size(a.peak.memory), false);
   row(L"Graphics mem.", size(a.gaming.vram), size(a.other.vram), size(a.peak.vram), false);
 }
+// Bars of time, with games as their lower part. Every so many get their name. Below zero: not recorded.
+inline void Painter::workdays(std::vector<Workday> const& all, Rect r, int every) {
+  size_t n = all.size();
+  double most = 0;
+  for (auto& d : all) most = (std::max)(most, d.seconds);
+  double hours = most / 3600, step = hours <= 1 ? .5 : hours <= 2 ? 1 : hours <= 4 ? 2 : hours <= 9 ? 3 : hours <= 24 ? 6 : hours <= 60 ? 15 : hours <= 120 ? 30 : std::ceil(hours / 200) * 50, top = (std::max)(step, std::ceil(hours / step) * step);
+  for (double g = 0; g <= top + .01; g += step) {
+    float y = r.bottom - (r.bottom - r.top) * float(g / top);
+    c.layer({r.left, y - .5f, r.right, y + .5f}, 0, g ? .08f : .2f);
+    c.text(g < 1 && g > 0 ? L"30 min" : std::to_wstring(int(g)) + L" h", {r.left - 60, y - 9, r.left - 8, y + 9}, Align::Right, .5f, false, -3);
+  }
+  float cell = (r.right - r.left) / n, wide = (std::min)(24.f, cell - 4);
+  for (size_t i = 0; i < n; i++) {
+    auto& d = all[i];
+    float x = r.left + (i + .5f) * cell, high = (r.bottom - r.top) * float((std::max)(0., d.seconds) / 3600 / top), play = (r.bottom - r.top) * float((std::max)(0., d.games) / 3600 / top);
+    v.hits.push_back({{x - cell / 2, r.top, x + cell / 2, r.bottom + 22}, Act::ActivityMark, int(i)});
+    bool here = hot();
+    if (here) {
+      c.layer({x - cell / 2 + 1, r.top - 2, x + cell / 2 - 1, r.bottom}, 4, .06f);
+      c.text(d.name + L" \u00B7 " + (d.seconds < 0 ? L"not recorded" : spell(d.seconds) + L", games " + spell(d.games)), {r.left, r.top - 22, r.right, r.top - 2}, Align::Right, .9f, false, -2);
+    }
+    float gap = play > 2 && high - play > 3 ? 2.f : 0;
+    if (high - play > 1) c.bar({x - wide / 2, r.bottom - high, x + wide / 2, r.bottom - play - gap}, 4, c.theme.text, here ? .55f : .4f, true);
+    if (play > 1) c.bar({x - wide / 2, r.bottom - play, x + wide / 2, r.bottom}, high - play > 1 ? 0.f : 4.f, SeriesOne, 1, true);
+    if (int(n - 1 - i) % every == 0) c.text(d.name, {x - 36, r.bottom + 3, x + 36, r.bottom + 21}, Align::Center, i + 1 == n ? .9f : .5f, i + 1 == n, -3);
+  }
+}
+// What Luma Server keeps: longer spans than this PC does, against the span before, and what has changed for good.
+inline void Painter::activity_history(Activity const& a) {
+  constexpr float W = ActivityWidth, H = ActivityHeight, L = 366, R = 374;
+  auto& p = a.past;
+  if (p.state != Past::Ready) {
+    plate({0, 56, W, H});
+    if (p.state == Past::Loading) return c.text(L"Loading", {0, 280, W, 304}, Align::Center, .9f, true);
+    bool none = p.state == Past::NoServer;
+    c.text(none ? L"No server connected" : L"The server does not answer", {0, 260, W, 284}, Align::Center, .9f, true);
+    c.text(none ? L"Luma Server keeps the activity for good and finds slow changes in it." : L"This PC keeps on recording, and sends it when the server is back.", {0, 286, W, 306}, Align::Center, .6f, false, -1);
+    if (none) c.text(L"Connect one in Luma settings, Analytics server.", {0, 304, W, 324}, Align::Center, .6f, false, -1);
+    return;
+  }
+  plate({0, 56, W, 250});
+  c.text(L"Time at the PC", {18, 62, 180, 88}, Align::Left, .6f, false, -1);
+  c.text(spell(p.seconds), {18, 84, 200, 114}, Align::Left, 1, true, 7);
+  std::wstring span = a.span == 365 ? L"the year before" : L"the " + std::to_wstring(a.span) + L" days before";
+  if (p.before > 0) { long d = std::lround((p.seconds / p.before - 1) * 100); c.text((d > 0 ? L"+" : d < 0 ? L"\u2212" : L"") + std::to_wstring(std::labs(d)) + L"% on " + span, {18, 112, 216, 132}, Align::Left, .6f, false, -2); }
+  else c.text(L"Recorded for " + std::to_wstring(p.known) + (p.known == 1 ? L" day" : L" days"), {18, 112, 216, 132}, Align::Left, .6f, false, -2);
+  c.dot(24, 172, 4, SeriesOne); c.text(L"Games " + spell(p.games), {36, 162, 200, 182}, Align::Left, .8f, false, -1);
+  c.dot(24, 194, 4, c.theme.text, .4f); c.text(L"Other apps " + spell(p.seconds - p.games), {36, 184, 206, 204}, Align::Left, .8f, false, -1);
+  if (!p.bars.empty()) workdays(p.bars, {270, 80, W - 18, 222}, p.bars.size() > 20 ? 5 : p.bars.size() > 12 ? 2 : 1);
+
+  plate({0, 258, L, H});
+  c.text(L"Changed for good", {18, 264, L - 18, 292}, Align::Left, 1, true, -1);
+  if (p.findings.empty()) {
+    c.glyph(icon::Check, {0, 356, L, 386}, c.theme.text, .4f, 20);
+    c.text(L"Nothing so far", {0, 390, L, 412}, Align::Center, .9f, true, -1);
+    c.text(p.known < 42 ? L"The last two weeks are compared with the months" : L"The last two weeks are like the months before.", {0, 412, L, 430}, Align::Center, .5f, false, -2);
+    if (p.known < 42) c.text(L"before them. That takes about six weeks of data.", {0, 428, L, 446}, Align::Center, .5f, false, -2);
+  }
+  float y = 298;
+  for (size_t i = 0; i < p.findings.size() && i < 5; i++, y += 50) {
+    auto& f = p.findings[i];
+    c.dot(22, y + 11, 4, f.open ? Warning : c.theme.text, f.open ? 1 : .35f);
+    c.text(f.title, {34, y, L - 148, y + 22}, Align::Left, f.open ? 1 : .8f, true, -1);
+    c.text(f.open ? L"Since " + f.since : L"Over", {L - 150, y, L - 14, y + 22}, Align::Right, .5f, false, -2);
+    c.text(f.text, {34, y + 20, L - 10, y + 40}, Align::Left, f.open ? .8f : .55f, false, -2);
+  }
+
+  plate({R, 258, W, H});
+  bool compared = p.before >= 0;
+  c.text(compared ? L"Changed most" : L"Used most", {R + 18, 264, W - 180, 292}, Align::Left, 1, true, -1);
+  if (compared) c.text(L"against before", {W - 118, 264, W - 18, 292}, Align::Right, .5f, false, -2);
+  if (p.apps.empty()) c.text(L"Nothing recorded in this time", {R, 390, W, 412}, Align::Center, .5f, false, -1);
+  int rows = activity_rows(a);
+  y = 296;
+  for (int i = scrolled; i < (std::min)(int(p.apps.size()), scrolled + rows); i++, y += 32) {
+    auto& s = p.apps[i];
+    float end = compared ? W - 104 : W - 18;
+    mark(nullptr, s.glyph, s.title, {R + 12, y, R + 40, y + 30}, 15);
+    c.text(s.title, {R + 48, y, end - 86, y + 30}, Align::Left, 1, false, -1);
+    c.text(spell(s.seconds), {end - 90, y, end, y + 30}, Align::Right, .6f, false, -1);
+    if (compared) { double d = s.seconds - (std::max)(0., s.before); c.text(std::abs(d) < 60 ? L"same" : (d > 0 ? L"+" : L"\u2212") + spell(std::abs(d)), {end, y, W - 18, y + 30}, Align::Right, .95f, false, -1); }
+  }
+  track(W - 6, 296, H - 8, rows, int(p.apps.size()), scrolled);
+}
 inline void Painter::activity_apps(Activity const& a) {
   constexpr float W = ActivityWidth, H = ActivityHeight;
   plate({0, 56, W, 250});
-  double total = 0, games = 0, most = 0;
-  for (auto& d : a.daily) { total += d.seconds; games += d.games; most = (std::max)(most, d.seconds); }
+  double total = 0, games = 0;
+  for (auto& d : a.daily) { total += d.seconds; games += d.games; }
   size_t n = a.daily.size();
   c.text(L"Time at the PC", {18, 62, 180, 88}, Align::Left, .6f, false, -1);
   c.text(spell(total), {18, 84, 200, 114}, Align::Left, 1, true, 7);
@@ -449,27 +581,7 @@ inline void Painter::activity_apps(Activity const& a) {
     float x = 220, w = W - 238, split = total > 0 ? w * float(games / total) : 0;
     if (split > 3) c.fill({x, 136, x + split - 1, 164}, 4, SeriesOne);
     if (split < w - 3) c.layer({x + split + (split > 3 ? 1 : 0), 136, x + w, 164}, 4, total > 0 ? .4f : .12f);
-  } else if (n) {
-    Rect r{256, 80, W - 18, 222};
-    double hours = most / 3600, step = hours <= 1 ? .5 : hours <= 2 ? 1 : hours <= 4 ? 2 : hours <= 9 ? 3 : 6, top = (std::max)(step, std::ceil(hours / step) * step);
-    for (double g = 0; g <= top + .01; g += step) {
-      float y = r.bottom - (r.bottom - r.top) * float(g / top);
-      c.layer({r.left, y - .5f, r.right, y + .5f}, 0, g ? .08f : .2f);
-      c.text(g < 1 && g > 0 ? L"30 min" : std::to_wstring(int(g)) + L" h", {r.left - 60, y - 9, r.left - 8, y + 9}, Align::Right, .5f, false, -3);
-    }
-    float cell = (r.right - r.left) / n, wide = (std::min)(24.f, cell - 4);
-    for (size_t i = 0; i < n; i++) {
-      auto& d = a.daily[i];
-      float x = r.left + (i + .5f) * cell, high = (r.bottom - r.top) * float(d.seconds / 3600 / top), play = (r.bottom - r.top) * float(d.games / 3600 / top);
-      v.hits.push_back({{x - cell / 2, r.top, x + cell / 2, r.bottom + 22}, Act::ActivityMark, int(i)});
-      bool here = hot();
-      if (here) { c.layer({x - cell / 2 + 1, r.top - 2, x + cell / 2 - 1, r.bottom}, 4, .06f); c.text(d.name + L" \u00B7 " + spell(d.seconds) + L", games " + spell(d.games), {r.left, 58, r.right, 78}, Align::Right, .9f, false, -2); }
-      float gap = play > 2 && high - play > 3 ? 2.f : 0;
-      if (high - play > 1) c.bar({x - wide / 2, r.bottom - high, x + wide / 2, r.bottom - play - gap}, 4, c.theme.text, here ? .55f : .4f, true);
-      if (play > 1) c.bar({x - wide / 2, r.bottom - play, x + wide / 2, r.bottom}, high - play > 1 ? 0.f : 4.f, SeriesOne, 1, true);
-      if (n <= 7 || i % 5 == n % 5) c.text(d.name, {x - 36, r.bottom + 3, x + 36, r.bottom + 21}, Align::Center, i + 1 == n ? .9f : .5f, i + 1 == n, -3);
-    }
-  }
+  } else if (n) workdays(a.daily, {256, 80, W - 18, 222}, n <= 7 ? 1 : 5);
   plate({0, 258, W, H});
   used_rows(a.apps, scrolled, activity_rows(a), {0, 258, W, H}, true);
 }
