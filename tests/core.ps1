@@ -148,8 +148,12 @@ $root=[Windows.Automation.AutomationElement]::FromHandle((Get-Process luma-agent
 function Find-Control($name) {
     $root.FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$name)))
 }
-(Find-Control 'Pair a device').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-Start-Sleep 2
+Add-Type -Namespace Native -Name Click -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr w,uint m,System.IntPtr a,System.IntPtr b);'
+# BM_CLICK: these buttons draw themselves and have no Invoke pattern in PowerShell.
+$button=Find-Control 'Pair a device'
+Assert-True ($button -and $button.Current.IsEnabled) 'a device can be paired once access is on'
+[void][Native.Click]::PostMessage([IntPtr]$button.Current.NativeWindowHandle,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+Start-Sleep 3
 $shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
 New-Item -ItemType Directory -Force $shots | Out-Null
 $area=[Windows.Forms.SystemInformation]::VirtualScreen
