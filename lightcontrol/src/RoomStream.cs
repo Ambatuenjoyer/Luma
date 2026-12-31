@@ -248,6 +248,8 @@ namespace GoveeDreamView
             {
                 double a = (double)(t.Flip ? n - 1 - i : i) / n, b = a + 1.0 / n;
                 double x0 = a, x1 = b, y0 = 0, y1 = 1;
+                // An effect fills the whole picture: a colour per segment comes from its middle, or the height would mix them into one.
+                if (!tune && n > 1 && t.Area == "all") { y0 = .4; y1 = .6; }
                 if (t.Area == "left" || t.Area == "right") { y0 = a; y1 = b; x0 = t.Area == "left" ? 0 : 1 - depth; x1 = x0 + depth; }
                 else if (t.Area == "top") y1 = depth;
                 else if (t.Area == "bottom") y0 = 1 - depth;
@@ -305,10 +307,13 @@ namespace GoveeDreamView
     // Stands in for the screen in --hub tests: left half red, right half blue.
     internal sealed class TestScreen : IScreen
     {
+        private readonly string _grey; // while this file exists the screen has no colours
+        public TestScreen(string grey = null) { _grey = grey; }
         public void Capture() { }
         public double HorizontalInset(int mode) => 0;
         public void AverageRegion(double x0, double y0, double x1, double y1, byte[] rgb, int off, double dominance = 0, bool adaptive = false)
-        { bool left = (x0 + x1) / 2 < .5; rgb[off] = (byte)(left ? 255 : 0); rgb[off + 1] = 0; rgb[off + 2] = (byte)(left ? 0 : 255); }
+        { if (_grey != null && System.IO.File.Exists(_grey)) { rgb[off] = 92; rgb[off + 1] = 90; rgb[off + 2] = 95; return; }
+          bool left = (x0 + x1) / 2 < .5; rgb[off] = (byte)(left ? 255 : 0); rgb[off + 1] = 0; rgb[off + 2] = (byte)(left ? 0 : 255); }
         public void Dispose() { }
     }
 }
