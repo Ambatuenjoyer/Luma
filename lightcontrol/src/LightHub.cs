@@ -99,7 +99,7 @@ namespace GoveeDreamView
         // The calibrated stream may be restarted independently by Windows
         // display/power events. Never take the hub lock from its UI thread.
         public volatile bool BlocksAmbient;
-        public Func<Dictionary<string, object>, Dictionary<string, object>> Devices; // the pages about paired devices, which Luma Agent adds
+        public Func<Dictionary<string, object>, Dictionary<string, object>> Pages; // the pages about displays and paired devices, which Luma Agent adds
         public LightSettings Settings; // the pages behind "Settings" in Luma's lighting panel
         private void UpdateAmbientBlock()
         {
@@ -174,8 +174,8 @@ namespace GoveeDreamView
         public Dictionary<string, object> Handle(Dictionary<string, object> q)
         {
             var op = Str(q, "op");
-            if (op.StartsWith("setup") && q.TryGetValue("id", out var about) && about is string page && page.StartsWith("devices"))
-                return (Devices ?? throw new InvalidOperationException("Devices are not available."))(q);
+            if (op.StartsWith("setup") && q.TryGetValue("id", out var about) && about is string page && (page.StartsWith("devices") || page.StartsWith("displays")))
+                return (Pages ?? throw new InvalidOperationException("These settings are not available."))(q);
             if (op.StartsWith("setup")) return (Settings ?? throw new InvalidOperationException("Settings are not available.")).Handle(q); // not under the lock: it may wait for a file
             if (op.StartsWith("effect") && op != "effect.all" || op == "event") return Effects(op, q);
             lock (_gate)

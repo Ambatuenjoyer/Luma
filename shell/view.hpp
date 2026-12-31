@@ -1254,7 +1254,7 @@ class Painter {
   void luma_settings(Model const& m) {
     title(L"Luma settings");
     bool gif = std::any_of(m.lights.begin(), m.lights.end(), [](auto& l) { return l.screen; });
-    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors, calibration" : L"Screen colors, light bars, calibration", L"Monitor profiles for desk and TV", L"Pair a device with Luma",
+    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors, calibration" : L"Screen colors, light bars, calibration", L"Profiles for desk and TV, sound output", L"Pair a device with Luma",
       m.weather.place.empty() ? L"Choose your town" : m.weather.place, m.version, L"Everything that is not Luma's"};
     static_assert(std::size(hints) == std::size(LumaRows));
     float y = 52;
@@ -1266,7 +1266,7 @@ class Painter {
       c.glyph(icon::Next, {FlyoutWidth - Pad - 14, y + 2, FlyoutWidth - Pad, y + 48}, c.theme.text, .5f, 9);
     }
   }
-  // The settings of the lights and of paired devices. Luma Agent sends them page by page, in the same form as those of an effect.
+  // The settings of the lights, displays and paired devices. Luma Agent sends them page by page, in the same form as those of an effect.
   void setup(Model const& m) {
     header(m.fx.title.empty() ? L"Settings" : m.fx.title);
     float y = 52;
@@ -1312,6 +1312,9 @@ class Painter {
         c.glyph(icon::Next, {FlyoutWidth - Pad - 14, y + 2, FlyoutWidth - Pad, y + 48}, c.theme.text, .5f, 9);
       } else if (s.type == L"button" || s.type == L"file" || s.type == L"firewall") {
         chip({Pad, y + 7, FlyoutWidth - Pad, y + 41}, s.label, false, Act::SetupDo, i);
+      } else if (s.type == L"entry") {
+        entry(m, L"", y + 6);
+        if (!m.typing) c.text(s.label, {Pad + 12, y + 6, FlyoutWidth - 50, y + 42}, Align::Left, .6f, false, -1);
       } else if (s.type == L"headline") {
         c.text(s.hint, {Pad, y, FlyoutWidth - Pad, y + 19}, Align::Left, .6f, false, -1);
         c.text(s.label, {Pad, y + 18, FlyoutWidth - Pad, y + 44}, Align::Left, 1, true, 1);
