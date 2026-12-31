@@ -43,13 +43,14 @@ class Audio {
     HRESULT __stdcall OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) noexcept override { return S_OK; }
   };
   com_ptr<Events> events;
-  bool looking = false, again = false;
+  bool looking = false, again = false, muted = false;
+  float volume = 0;
  public:
-  struct State { com_ptr<IAudioEndpointVolume> endpoint; std::vector<Output> outputs; };
+  struct State { com_ptr<IAudioEndpointVolume> endpoint; std::vector<Output> outputs; float volume = 0; bool muted = false; };
   explicit Audio(HWND w) : owner(w), events(winrt::make_self<Events>(w)) {
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))))
       devices->RegisterEndpointNotificationCallback(events.get());
-    take(look(devices)); // Only at the start; later changes go through open().
+    take(look(devices, events)); // Only at the start; later changes go through open().
   }
   ~Audio() {
     if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
@@ -60,23 +61,26 @@ class Audio {
   void open() {
     if (looking) { again = true; return; }
     looking = true;
-    std::thread([w = owner, devices = devices] {
-      auto s = new State(look(devices));
+    std::thread([w = owner, devices = devices, events = events] {
+      auto s = new State(look(devices, events));
       if (!PostMessageW(w, WM_AUDIO, 2, LPARAM(s))) delete s;
     }).detach();
   }
   void take(State s) {
     if (auto old = std::exchange(endpoint, std::move(s.endpoint))) std::thread([old, events = events] { old->UnregisterControlChangeNotify(events.get()); }).detach();
-    if (endpoint) endpoint->RegisterControlChangeNotify(events.get());
-    outputs = std::move(s.outputs);
+    outputs = std::move(s.outputs); volume = s.volume; muted = s.muted;
     looking = false;
     if (std::exchange(again, false)) open(); // Something changed meanwhile.
   }
-  static State look(com_ptr<IMMDeviceEnumerator> const& devices) {
+  static State look(com_ptr<IMMDeviceEnumerator> const& devices, com_ptr<Events> const& events) {
     State s;
     com_ptr<IMMDevice> current;
     if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, current.put())) &&
         FAILED(current->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, s.endpoint.put_void()))) s.endpoint = nullptr;
+    BOOL mute = FALSE;
+    if (s.endpoint) s.endpoint->RegisterControlChangeNotify(events.get()); // First, so no change is missed.
+    if (s.endpoint && (FAILED(s.endpoint->GetMasterVolumeLevelScalar(&s.volume)) || FAILED(s.endpoint->GetMute(&mute)))) { s.endpoint->UnregisterControlChangeNotify(events.get()); s.endpoint = nullptr; }
+    s.muted = mute;
     auto id = [](IMMDevice* d) { LPWSTR s = nullptr; std::wstring out; if (d && SUCCEEDED(d->GetId(&s))) { out = s; CoTaskMemFree(s); } return out; };
     com_ptr<IMMDeviceCollection> all;
     UINT n = 0;
@@ -102,10 +106,9 @@ class Audio {
     for (auto role : {eConsole, eMultimedia, eCommunications}) ok &= SUCCEEDED(p->SetDefaultEndpoint(id.c_str(), role));
     return ok;
   }
-  void read(Model& m) {
-    BOOL mute = FALSE;
-    m.audio = endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&m.volume)) && SUCCEEDED(endpoint->GetMute(&mute));
-    m.muted = mute;
+  void level() { BOOL mute = FALSE; if (endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&volume)) && SUCCEEDED(endpoint->GetMute(&mute))) muted = mute; }
+  void read(Model& m) const {
+    m.audio = endpoint != nullptr; m.volume = volume; m.muted = muted;
     m.outputs = outputs;
   }
   void set(float v) {
@@ -153,7 +156,7 @@ class Network {
 
 // Graphics card and network, from Windows' performance counters. On a thread of its own, as reading them can take a while.
 class Counters {
-  struct Data { std::mutex lock; std::condition_variable wake; bool ask = false, quit = false; std::atomic<float> gpu = -1, down = 0, up = 0; };
+  struct Data { std::mutex lock; std::condition_variable wake; bool ask = false, quit = false; std::atomic<float> gpu = -1, down = 0, up = 0, disk = 0; };
   std::shared_ptr<Data> d = std::make_shared<Data>();
   static float add(PDH_HCOUNTER c, bool sum) { // All instances together, or the busiest one. -1: no such counter.
     DWORD bytes = 0, n = 0;
@@ -174,6 +177,8 @@ class Counters {
     if (PdhAddEnglishCounterW(q, L"\\Network Interface(*)\\Bytes Sent/sec", 0, &up)) up = nullptr;
     for (;;) {
       { std::unique_lock l(d->lock); d->wake.wait(l, [&] { return d->ask || d->quit; }); if (d->quit) break; d->ask = false; }
+      ULARGE_INTEGER free{}, size{};
+      if (GetDiskFreeSpaceExW(nullptr, nullptr, &size, &free) && size.QuadPart) d->disk = 1 - float(double(free.QuadPart) / double(size.QuadPart));
       if (PdhCollectQueryData(q)) continue;
       float g = add(gpu, true); // One entry for each program.
       d->gpu = g < 0 ? -1 : (std::min)(g / 100, 1.f);
@@ -185,7 +190,7 @@ class Counters {
   Counters() { std::thread([d = d] { work(d); }).detach(); }
   ~Counters() { { std::scoped_lock l(d->lock); d->quit = true; } d->wake.notify_all(); }
   // Takes the last values and asks for the next, so nothing runs while nobody looks.
-  void read(Model& m) { m.gpu = d->gpu; m.down = d->down; m.up = d->up; { std::scoped_lock l(d->lock); d->ask = true; } d->wake.notify_all(); }
+  void read(Model& m) { m.gpu = d->gpu; m.down = d->down; m.up = d->up; m.disk = d->disk; { std::scoped_lock l(d->lock); d->ask = true; } d->wake.notify_all(); }
 };
 
 class Load {
@@ -202,8 +207,6 @@ class Load {
     }
     MEMORYSTATUSEX s{sizeof s};
     if (GlobalMemoryStatusEx(&s)) m.memory = s.dwMemoryLoad / 100.f;
-    ULARGE_INTEGER room{}, size{};
-    if (GetDiskFreeSpaceExW(nullptr, nullptr, &size, &room) && size.QuadPart) m.disk = 1 - float(double(room.QuadPart) / double(size.QuadPart));
     SYSTEM_POWER_STATUS p{};
     m.battery = GetSystemPowerStatus(&p) && !(p.BatteryFlag & 128) && p.BatteryLifePercent <= 100 ? p.BatteryLifePercent : -1;
     counters.read(m);

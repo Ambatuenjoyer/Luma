@@ -14,7 +14,7 @@
 #include <sstream>
 #include <thread>
 namespace luma {
-constexpr UINT WM_NOTES = WM_APP + 6, WM_DOWNLOADS = WM_APP + 7, WM_GAMES = WM_APP + 9;
+constexpr UINT WM_NOTES = WM_APP + 6, WM_DOWNLOADS = WM_APP + 7, WM_GAMES = WM_APP + 9, WM_NEXUS = WM_APP + 12;
 
 inline std::wstring known(REFKNOWNFOLDERID id) {
   PWSTR p = nullptr;
@@ -89,24 +89,44 @@ class Notes {
   static void clear() { try { Listener::Current().ClearNotifications(); } catch (...) {} }
 };
 
-// The newest files in Downloads. Event driven: Windows says when the folder changes.
+// The newest files in Downloads. Event driven: Windows says when the folder changes, which a running download does all the
+// time. The folder is read on a thread of its own, however many files are in it, and never twice at once.
 class DownloadFolder {
-  HANDLE change = INVALID_HANDLE_VALUE, wait = nullptr;
-  HWND owner;
- public:
-  std::wstring path = known(FOLDERID_Downloads);
-  explicit DownloadFolder(HWND w) : owner(w) {
-    change = FindFirstChangeNotificationW(path.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
-    if (change != INVALID_HANDLE_VALUE) RegisterWaitForSingleObject(&wait, change, [](void* p, BOOLEAN) {
-      auto s = static_cast<DownloadFolder*>(p);
-      PostMessageW(s->owner, WM_DOWNLOADS, 0, 0);
-      Sleep(300); // A running download changes the folder all the time.
-      FindNextChangeNotification(s->change);
-    }, this, INFINITE, WT_EXECUTELONGFUNCTION);
+  struct Data {
+    HWND owner = nullptr;
+    std::wstring path;
+    HANDLE asked = CreateEventW(nullptr, FALSE, TRUE, nullptr); // Set once at the start.
+    std::atomic<bool> quit = false;
+    ~Data() { CloseHandle(asked); }
+  };
+  std::shared_ptr<Data> d = std::make_shared<Data>();
+  static void work(std::shared_ptr<Data> d) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    HANDLE on[] = {d->asked, FindFirstChangeNotificationW(d->path.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE)};
+    bool watch = on[1] != INVALID_HANDLE_VALUE;
+    while (WaitForMultipleObjects(watch ? 2 : 1, on, FALSE, INFINITE) != WAIT_FAILED && !d->quit) {
+      if (watch && WaitForSingleObject(on[1], 0) == WAIT_OBJECT_0) FindNextChangeNotification(on[1]); // Before reading, so nothing is missed.
+      try {
+        auto s = std::make_unique<State>(look(d->path));
+        if (PostMessageW(d->owner, WM_DOWNLOADS, 0, LPARAM(s.get()))) s.release();
+      } catch (...) {} // The folder changed under the reader: the next change brings another try.
+      if (WaitForSingleObject(d->asked, 500) == WAIT_OBJECT_0) SetEvent(d->asked); // Twice a second is enough, unless the panel asks.
+    }
+    if (watch) FindCloseChangeNotification(on[1]);
   }
-  ~DownloadFolder() {
-    if (wait) UnregisterWaitEx(wait, INVALID_HANDLE_VALUE);
-    if (change != INVALID_HANDLE_VALUE) FindCloseChangeNotification(change);
+ public:
+  struct State { std::vector<Download> all; bool busy = false; };
+  std::wstring path = known(FOLDERID_Downloads);
+  explicit DownloadFolder(HWND w) { d->owner = w; d->path = path; std::thread([d = d] { work(d); }).detach(); }
+  ~DownloadFolder() { d->quit = true; SetEvent(d->asked); }
+  // Replies with WM_DOWNLOADS and an owned State, for take().
+  void ask() { SetEvent(d->asked); }
+  // True when something on screen changes.
+  static bool take(Model& m, State s) {
+    bool same = m.downloading == s.busy && std::equal(s.all.begin(), s.all.end(), m.downloads.begin(), m.downloads.end(), [](auto& a, auto& b) { return a.path == b.path && a.note == b.note && a.busy == b.busy; });
+    if (m.downloading && !s.busy) m.downloaded = true;
+    m.downloading = s.busy; m.downloads = std::move(s.all);
+    return !same;
   }
   static wchar_t const* glyph(std::wstring const& ext) {
     auto is = [&](std::initializer_list<wchar_t const*> l) { return std::any_of(l.begin(), l.end(), [&](auto e) { return ext == e; }); };
@@ -117,7 +137,8 @@ class DownloadFolder {
     if (is({L".mp3", L".flac", L".wav", L".ogg", L".m4a"})) return icon::Music;
     return icon::File;
   }
-  void read(Model& m) const {
+  static State look(std::wstring const& path) {
+    State out;
     namespace fs = std::filesystem;
     struct Item { fs::directory_entry e; fs::file_time_type at; };
     std::vector<Item> all;
@@ -130,9 +151,6 @@ class DownloadFolder {
     size_t n = (std::min)(all.size(), size_t(30));
     std::partial_sort(all.begin(), all.begin() + n, all.end(), [](auto& a, auto& b) { return a.at > b.at; });
     all.resize(n);
-    m.downloads.clear();
-    bool before = m.downloading;
-    m.downloading = false;
     auto now = fs::file_time_type::clock::now();
     for (auto& i : all) {
       Download d;
@@ -146,10 +164,10 @@ class DownloadFolder {
       wchar_t size[32] = L"Folder";
       if (!folder) StrFormatByteSizeW(LONGLONG(i.e.file_size(ec)), size, 32);
       d.note = d.busy ? std::wstring(L"Downloading, ") + size + L" so far" : std::wstring(size) + L" \u00B7 " + ago(age);
-      m.downloading |= d.busy;
-      m.downloads.push_back(std::move(d));
+      out.busy |= d.busy;
+      out.all.push_back(std::move(d));
     }
-    if (before && !m.downloading) m.downloaded = true;
+    return out;
   }
 };
 
@@ -204,6 +222,8 @@ class Games {
     std::error_code ec;
     return s[0] && s[1] == L':' && std::filesystem::exists(s, ec) ? s : L"";
   }
+  // Replies with WM_NEXUS and an owned path: a busy disk can take its time to say whether the file is there.
+  static void find(HWND w) { std::thread([w] { auto s = new std::wstring(program()); if (!PostMessageW(w, WM_NEXUS, 0, LPARAM(s))) delete s; }).detach(); }
   static wchar_t const* sign() { return simple_icons().fonts ? L"\1\xF1D2" : icon::Game; } // device-gamepad-2
   static void send(HWND w, std::wstring op, std::wstring key = L"") {
     std::thread([w, op, key] { auto r = call(op, key); r.key = key; answer(w, std::move(r)); }).detach();
