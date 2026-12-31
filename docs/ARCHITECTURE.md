@@ -45,6 +45,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Calendar | Own window and entries | Entries live in `%LOCALAPPDATA%\Luma\calendar.json`. No link to Outlook or Google. |
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
 | Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. The LibreWolf one can copy a `userChrome.css` theme into the LibreWolf profile; `luma.css` there repeats the colours of `themes/graphite.json`. |
+| Activity (`activity.hpp`) | Own panel, data from Core | Asks Core's local API every 2 s while it is open and once a minute otherwise. See [Activity](CORE.md#activity). |
 | Games menu (`Games` in `panels.hpp`) | Own panel, games from Nexus | Nexus is a separate program. See "Games" below. |
 | `lightcontrol/` | Light Control 1.2 (MIT) plus `LightHub.cs`, `LumaPipe.cs` | Compiled into Luma Agent. The old standalone installer is for legacy use only. |
 
@@ -55,6 +56,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 - `system.hpp`: data sources. Audio, network and workspaces are event driven. CPU and memory are sampled every 2 s, and not at all when every bar is behind a fullscreen app.
 - Nothing that can wait belongs on the thread of the windows. `Surface::draw` draws only when the screen has taken the last picture, and otherwise asks for another `WM_PAINT`. Sound devices, the network and Bluetooth are asked on threads and answer with a message; programs are opened with `luma::start`. What still takes over 400 ms is written to `%LOCALAPPDATA%\Luma\slow.txt`. `tests/stalls.ps1` stops Windows' window manager for five seconds and looks whether Luma answers.
 - `panels.hpp`: notifications, downloads, calendar entries and plugins.
+- `activity.hpp`: the Activity panel, its request to Core and its charts.
 - `winkey.hpp`: the Windows key, shared with `keys/`.
 - `main.cpp`: windows, input, AppBar, animation and lifecycle.
 

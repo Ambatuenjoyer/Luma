@@ -14,6 +14,7 @@ enum class Act {
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
   Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, MediaBack, MediaSkip,
+  Activity, ActivityTab, ActivitySpan, ActivityGame, ActivityMark, ActivityAllow, // Mark: a place in a chart, only for pointing at
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
 struct Hit { Rect rect; Act act; int arg = 0; };
@@ -57,8 +58,28 @@ struct Weather {
   Hour now;
   std::vector<Hour> hours;
 };
+// Filled in activity.hpp. Numbers below zero are not known.
+struct Used { std::wstring title; wchar_t const* glyph = nullptr; double seconds = 0, cpu = -1, gpu = -1, memory = -1; bool front = false, game = false; };
+struct Rate { double fps = -1, low = -1; std::wstring when; };
+struct Played { std::wstring app, title, when; double seconds = 0, fps = -1; int sessions = 0; };
+struct Play { std::wstring when; double seconds = 0, fps = -1, low = -1, gpu = -1, heat = -1; };
+struct Unusual { long long id = 0; std::wstring title, text, when; bool open = false; };
+struct Workday { std::wstring name; double seconds = 0, games = 0; };
+struct Activity {
+  bool online = false, asked = false, granted = false; // granted: the right to read frame rates was just given
+  int tab = 0, days = 7;
+  std::wstring fps, game; // fps: ready, denied, missing or failed; game: the one shown
+  double cpu = -1, gpu = -1, heat = -1, memory = -1, memory_all = -1, vram = -1, vram_all = -1;
+  std::vector<Used> now, apps;
+  std::vector<Workday> daily;
+  std::vector<Played> games;
+  std::vector<Play> plays;
+  std::vector<Rate> frames;
+  std::vector<Unusual> unusual;
+  struct { std::wstring title; double seconds = 0, fps = -1, average = -1, low = -1; std::vector<Rate> frames; } live;
+};
 enum class Net { None, Wired, Wifi };
-enum class Page { Overview, Lights, Device, Removed, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match, Outputs, Weather };
+enum class Page { Overview, Lights, Device, Removed, Scenes, SceneEdit, Notes, Calendar, Downloads, Plugin, Tray, Effects, Effect, Match, Outputs, Weather, Activity };
 struct Model {
   std::wstring title, time, date, network = L"Offline";
   Net net = Net::None;
@@ -108,6 +129,8 @@ struct Model {
   std::vector<Event> events;
   std::vector<Plugin> plugins;
   int plugin = 0;
+  Activity activity;
+  bool alarm = false; // something unusual that has not been looked at
   std::vector<TrayIcon> tray;
   // What lies on the bar beside Start, by key, and the order of the rest in the tray panel. See Painter::key.
   std::vector<std::wstring> shelf, tray_order;
@@ -333,13 +356,13 @@ class Painter {
     if (x - 236 < limit) return; // No room beside the workspaces.
     if (wide_bar) {
       if (float all = stats_width(m); x - all - 340 > limit) { stats(m, x - all, x); x -= all; }
-      else { pill(x - 236, x); x -= 236; meter(L"MEM", m.memory, x += 224); meter(L"CPU", m.cpu, x); x -= 12; }
+      else { load_pill(m, x - 236, x); x -= 236; meter(L"MEM", m.memory, x += 224); meter(L"CPU", m.cpu, x); x -= 12; }
       float left = middle + w + 16;
       left = weather_pill(m, left, x - 12);
       next_event(m, left, x - 12);
       return;
     }
-    pill(x - 236, x);
+    load_pill(m, x - 236, x);
     x -= 12;
     meter(L"MEM", m.memory, x);
     meter(L"CPU", m.cpu, x);
@@ -375,6 +398,12 @@ class Painter {
   }
   // Small live graphs. Each bar is one reading, two seconds apart; the network's height goes by its own busiest moment.
   static constexpr float Cell = 142, NetCell = 172;
+  // What the PC is doing. It opens the Activity panel, and has a dot while something there is unusual.
+  void load_pill(Model const& m, float x, float right) {
+    pill(x, right);
+    control({x, Top, right, Bottom}, Act::Activity, 0, 0, 14);
+    if (m.alarm) c.dot(x + 8, Top + 7, 3, 0xFFB000);
+  }
   static float stats_width(Model const& m) { return Cell * (m.gpu < 0 ? 2 : 3) + NetCell + 12; }
   static std::wstring speed(float bytes) {
     wchar_t s[32];
@@ -383,7 +412,7 @@ class Painter {
     return s;
   }
   void stats(Model const& m, float x, float right) {
-    pill(x, right);
+    load_pill(m, x, right);
     x += 12;
     float busiest = 128 * 1024;
     for (float v : m.past[3]) busiest = (std::max)(busiest, v);
@@ -684,7 +713,8 @@ class Painter {
   static int light_rows(Model const& m) { return (std::min)(LightRows, int(m.lights.size() + 1) / 2); }
   static int scene_rows(Model const& m) { return (std::min)(SceneRows, int(m.scenes.size())); }
   static int max_scroll(Model const& m) {
-    return m.page == Page::Lights ? (std::max)(0, int(m.lights.size() + 1) / 2 - LightRows)
+    return m.page == Page::Activity ? (std::max)(0, activity_length(m.activity) - activity_rows(m.activity))
+      : m.page == Page::Lights ? (std::max)(0, int(m.lights.size() + 1) / 2 - LightRows)
       : m.page == Page::Effects ? (std::max)(0, int(m.effects.size()) - FxRows)
       : m.page == Page::Effect ? (std::max)(0, int(m.fx.settings.size()) - SettingRows)
       : m.page == Page::Removed ? (std::max)(0, int(m.removed.size()) - SceneRows)
@@ -717,6 +747,7 @@ class Painter {
       case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
       case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + (m.fx.light.empty() ? 108 : 82); // light: its own settings, a line of text more and a row less
       case Page::Device: return m.in_scene ? 390.f : 548.f;
+      case Page::Activity: return ActivityHeight;
       case Page::Match: return 408.f;
       case Page::Scenes: return 56 + (m.scenes.empty() ? 56 : scene_rows(m) * 44.f) + 8 + 44 + 10;
       case Page::SceneEdit: return 126 + (std::min)(EditRows, int(m.open.size())) * 46.f + 3 * 46 + 12;
@@ -743,10 +774,15 @@ class Painter {
     if (int(out.size()) > EventRows) out.resize(EventRows);
     return out;
   }
-  void flyout(Model const& m) { on_glass(FlyoutWidth, flyout_height(m), [&] { page(m); }); }
+  static constexpr float ActivityWidth = 744, ActivityHeight = 560;
+  static float flyout_width(Model const& m) { return m.page == Page::Activity ? ActivityWidth : FlyoutWidth; }
+  static int activity_rows(Activity const& a);
+  static int activity_length(Activity const& a);
+  void flyout(Model const& m) { on_glass(flyout_width(m), flyout_height(m), [&] { page(m); }); }
   void page(Model const& m) {
     if (m.page == Page::Overview) return overview(m);
     if (m.page == Page::Calendar) return calendar(m);
+    if (m.page == Page::Activity) { scrolled = m.scroll; return activity(m); }
     if (m.page == Page::Plugin && is_games(m)) return games(m);
     plate({0, 0, FlyoutWidth, flyout_height(m)});
     switch (m.page) {
@@ -772,6 +808,16 @@ class Painter {
   struct Button { wchar_t const *g, *name; Act a; };
   static constexpr Button Session[] = {{icon::Power, L"shut down", Act::Shutdown}, {icon::Restart, L"restart", Act::Restart}, {icon::Lock, L"", Act::Lock},
     {icon::Sleep, L"", Act::Sleep}, {icon::SignOut, L"sign out", Act::SignOut}};
+  // The Activity panel, in activity.hpp.
+  int scrolled = 0;
+  void activity(Model const& m);
+  void activity_now(Activity const& a);
+  void activity_apps(Activity const& a);
+  void activity_games(Activity const& a);
+  void used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time);
+  std::wstring rates(std::vector<Rate> const& all, Rect r, float label);
+  void key_line(float x, float y, unsigned rgb, std::wstring const& name);
+  void frame_note(Activity const& a, Rect r);
   void title(std::wstring const& text, std::wstring const& note = L"") {
     c.text(text, {Pad + 4, 12, 220, 44}, Align::Left, 1, true, 1);
     if (!note.empty()) c.text(note, {150, 12, FlyoutWidth - Pad - 4, 44}, Align::Right, .6f, false, -1);
@@ -1023,6 +1069,7 @@ class Painter {
     c.glyph(icon::Next, {FlyoutWidth - Pad - 18, 186, FlyoutWidth - Pad, 242}, c.theme.text, .5f, 10);
 
     plate({0, 250, FlyoutWidth, 376});
+    control({4, 254, FlyoutWidth - 4, 372}, Act::Activity);
     ring(L"CPU", m.cpu, 0x2FB4C6, FlyoutWidth / 6 + 6);
     ring(L"Memory", m.memory, c.theme.inactive, FlyoutWidth / 2);
     ring(L"Disk", m.disk, 0xB9A3EB, FlyoutWidth * 5 / 6 - 6);

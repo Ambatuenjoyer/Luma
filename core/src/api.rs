@@ -262,15 +262,13 @@ pub fn router(core: Core) -> Router {
         .route("/v1/devices",post(pair))
         .route("/v1/devices/{id}",delete(revoke))
         .route("/v1/events",get(stream))
-        .route("/v1/activity",get(|State(c):State<Core>|async move{
-            c.store.history().await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
-        }))
         .route("/v1/games",get(||async{
             tokio::task::spawn_blocking(games::list).await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
         }))
         .route("/v1/scripts",get(|State(c):State<Core>|async move{
             scripts::list(&c).map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
         }))
+        .merge(activity::routes())
         .merge(settings::routes())
         .merge(remote::routes())
         .merge(automation::routes())

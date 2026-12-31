@@ -57,11 +57,13 @@ async fn agent(request: Value) -> Result<Value> {
     Ok(serde_json::from_slice(&buf)?)
 }
 
+mod activity;
 mod api;
 mod automation;
 mod commands;
 mod db;
 mod desktop;
+mod frames;
 mod games;
 mod hardware;
 mod modules;
@@ -107,6 +109,7 @@ struct Core {
     output_refresh: Arc<Notify>,
     settings_write: Arc<Mutex<()>>,
     remote: Arc<remote::Remote>,
+    activity: Arc<activity::Activity>,
 }
 
 impl Core {
@@ -205,6 +208,7 @@ impl Core {
             }
             s["display_generation"]=reply["display_generation"].clone();
             s["foreground"] = foreground;
+            s["foreground_pid"] = activity["foreground_pid"].clone();
             s["game"] = game;
             s["game_pid"] = activity["game_pid"].clone();
         });
@@ -314,6 +318,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
         output_refresh: Arc::new(Notify::new()),
         settings_write: Default::default(),
         remote,
+        activity: Default::default(),
         owner,
         store,
         events: broadcast::channel(128).0,
@@ -328,13 +333,14 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
             "settings":settings,"display":{"quality":"unavailable"},"audio":null,
             "host":{"name":std::env::var("COMPUTERNAME").ok(),"api":1,"core":env!("CARGO_PKG_VERSION"),"wake":null},
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
-            "hardware":null,"volume":null,"media":null,
+            "hardware":null,"volume":null,"media":null,"play":null,"activity":{"unusual":[]},
             "requested":null,"observed_at":null,"apps":[],"game":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
-                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","unraid":"unavailable"}
+                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","unraid":"unavailable"}
         }}))),
     };
+    activity::restore(&core).await?;
     let _providers = modules::Providers::start(&core);
     core.change("core.started", json!({"version":env!("CARGO_PKG_VERSION")}), |_| {});
     if let Err(e) = desktop::connect(core.clone()) {
