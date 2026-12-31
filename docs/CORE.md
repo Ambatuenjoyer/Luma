@@ -130,6 +130,7 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | apps | `{"op":"app.launch","id":"editor"}` | Start an approved executable |
 | apps | `{"op":"app.close","id":"editor","confirm":true}` | Ask a still-owned main window to close. No forced kill |
 | apps | `{"op":"game.launch","id":"steam-440"}` | Start an installed Steam game through Steam |
+| apps | `{"op":"hotkey.press","id":"Ctrl-Shift-M"}` | Press a saved key combination in the program in front. See below |
 | scripts | `{"op":"script.run","id":"backup"}` | Run an entry of scripts.json and wait for it |
 | audio | `{"op":"volume.set","value":40}` | Also volume.up, volume.down and volume.mute. Returns the volume Windows reports |
 | lighting | `{"op":"lighting.apply","id":"f8a94b32"}` | Use a real ID from state.lighting.scenes |
@@ -137,6 +138,8 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | media | `{"op":"media.toggle"}` | System media key. Also media.previous and media.next |
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
 | sleep | `{"op":"system.sleep","confirm":true}` | Only this command, and without the question at the PC. The device should ask instead |
+
+hotkeys.json lies beside apps.json too and is edited in Luma's settings under **Tablet and phone, Hotkeys**: `{"Ctrl-Shift-M":{"name":"Mute Discord","keys":"Ctrl+Shift+M"}}`. A request names an entry and can never send keys of its own. `state.hotkeys` lists them as `{id,name,keys}`. "ok" means that Windows took the keys, not that a program did something with them. `front_is_administrator` comes when the program in front has more rights than Luma, because Windows drops the keys then. `input_blocked` comes for example while the PC is locked. Ctrl+Alt+Del and Win+L cannot be pressed by any program, and some games ignore simulated keys.
 
 scripts.json lies beside apps.json. The owner writes the program and every argument, a request only names the entry:
 
@@ -262,7 +265,7 @@ While a server is connected, Core sends it a copy of the setup whenever somethin
 
 `POST /setup/{id}/restore` checks the whole copy first and refuses it with 422 `unusable_copy` if anything in it is damaged or does not belong there. It answers 202, saves what is there now as a copy of its own, closes the Desktop and Luma Agent, writes, and starts both again. `GET /setup` has the `copies` and in `restored` how the last one went. Files that a copy does not have stay as they are.
 
-Programs that a tablet or a click could start (`apps.json`, `scripts.json`, plugins) are put back only with `"programs":true`. The page in the settings lists them first, because they come from outside this PC.
+Programs that a tablet or a click could start (`apps.json`, `scripts.json`, `hotkeys.json`, plugins) are put back only with `"programs":true`. The page in the settings lists them first, because they come from outside this PC.
 
 A new Windows is a new PC to the server, so every connected PC sees the copies of all of them. If the mainboard is the same one, by a hash of its serial number, and the old Windows was not heard from since, the server continues its history for the new one.
 

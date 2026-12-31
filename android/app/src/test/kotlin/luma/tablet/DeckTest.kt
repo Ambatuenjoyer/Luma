@@ -33,6 +33,13 @@ class DeckTest {
         assertFalse(works(k("display.apply", "Desk"), seen, setOf("read"))); assertTrue(works(k("display.apply", "Desk"), seen, setOf("display")))
         assertFalse(works(k("volume.mute"), seen.copy(status = Status.Offline), setOf("audio"))); assertTrue(works(k("wake"), seen.copy(status = Status.Offline), emptySet()))
     }
+    @Test fun `hotkeys come from the list on the PC`() {
+        val state = Json.parseToJsonElement("""{"hotkeys":[{"id":"Ctrl-Shift-M","name":"Mute Discord","keys":"Ctrl+Shift+M"}],"modules":{"agent":"ready"}}""")
+        val key = hotkeys(state).single()
+        assertEquals(Key("Mute Discord", "keyboard", "hotkey.press", "Ctrl-Shift-M"), key)
+        assertTrue(works(key, Seen(Status.Online, state), setOf("apps"))); assertFalse(works(key, Seen(Status.Online, state), setOf("read")))
+        assertTrue(hotkeys(Json.parseToJsonElement("{}")).isEmpty()) // Luma on the PC before it knew hotkeys.
+    }
     @Test fun `scales are round`() = assertEquals(listOf(20, 60, 160, 800, 1200), listOf(0.0, 41.0, 131.0, 799.0, 900.0).map(::step))
     @Test fun `burn-in steps stay small and move`() {
         val steps = (0L until 14).map(::shift)

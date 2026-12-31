@@ -205,6 +205,7 @@ namespace GoveeDreamView
                 return rows;
             }
             if (id.StartsWith("rules")) { title = RulePage(id, rows); return rows; }
+            if (id.StartsWith("devices.hotkey")) { title = HotkeyPage(id, rows); return rows; }
             if (id == "server.copies") { title = "Copies of your setup"; CopiesPage(rows); return rows; }
             if (id.StartsWith("server.copy:")) { title = CopyPage(rows, id.Substring(12)); return rows; }
             if (id == "server") { title = "Analytics server"; ServerPage(rows); return rows; }
@@ -268,6 +269,7 @@ namespace GoveeDreamView
             }
             rows.Add(Item("page", "devices.paired", "Paired devices", null, Count(devices.Length, "device", "devices")));
             rows.Add(Item("page", "devices.apps", "Programs they may open", null, Count(ReadApps().Count, "program", "programs")));
+            rows.Add(Item("page", "devices.hotkeys", "Hotkeys", null, Count(Hotkeys.Read().Count, "hotkey", "hotkeys")));
             return rows;
         }
 
@@ -405,6 +407,7 @@ namespace GoveeDreamView
                 note = "";
             }
             else if (id.StartsWith("rules")) DoRule(id, key);
+            else if (id.StartsWith("devices.hotkey")) DoHotkey(id, key, path);
             else if (id == "server" && key == "connect") Connect();
             else if (id == "server" && key == "send") Did(Ask("POST", "server/send"), "Sending.");
             else if (id == "server.copies" && key == "copy") Did(Ask("POST", "setup"), "Saved.");

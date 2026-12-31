@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.zIndex
+import luma.link.*
 
 private val square = RoundedCornerShape(16.dp)
 
@@ -126,7 +127,7 @@ private fun KeyEditor(hub: Hub, old: Key?, back: () -> Unit, save: (Key?) -> Uni
     val state = hub.seen.state
     val groups = listOf(
         "Media and PC" to simple, "Displays" to profiles(state), "Lights" to scenes(state), "Sound outputs" to outputs(state),
-        "Programs" to programs(state), "Scripts" to hub.scripts, "Games" to hub.games.orEmpty(),
+        "Hotkeys" to hotkeys(state), "Programs" to programs(state), "Scripts" to hub.scripts, "Games" to hub.games.orEmpty(),
     ).map { (name, keys) -> name to keys.filter { allowed(it, hub.scopes) && it.label.contains(search.trim(), true) } }.filter { it.second.isNotEmpty() }
 
     Column(Modifier.fillMaxSize().imePadding(), Arrangement.spacedBy(16.dp)) {
@@ -150,6 +151,7 @@ private fun KeyEditor(hub: Hub, old: Key?, back: () -> Unit, save: (Key?) -> Uni
                                 Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Icon(k.icon, 22.dp); Words(k.label, 16.sp) }
                         }
                     }
+                    if (state["hotkeys"].items.isEmpty() && search.isEmpty()) Words("For hotkeys such as Ctrl+Shift+M: save them on the PC, in Luma's settings under Tablet and phone, Hotkeys.", 14.sp, Soft, Modifier.padding(12.dp), lines = 3)
                     if (hub.games == null) Words("Games and programs appear while the PC is connected.", 14.sp, Soft, Modifier.padding(12.dp), lines = 2)
                 }
             }

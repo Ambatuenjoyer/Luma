@@ -41,7 +41,7 @@ class ScreensTest {
         "media":{"title":"Sample song","artist":"Sample artist","album":"Sample album","playing":true,"position_ms":61000,"duration_ms":215000,"position_at":${now - 20000},"can_next":true,"can_previous":true},
         "display":{"active":"Desk Gaming","profiles":[{"name":"Desk Gaming"},{"name":"TV Gaming"}]},
         "audio":{"defaults":{"multimedia":"a"},"devices":[{"available":true,"output":{"id":"a","name":"Headphones"}}]},
-        "lighting":{"scene":"s1","dirty":false,"scenes":[{"id":"s1","name":"Movie night"},{"id":"s2","name":"Focus"}]},"allowed":["editor"],
+        "lighting":{"scene":"s1","dirty":false,"scenes":[{"id":"s1","name":"Movie night"},{"id":"s2","name":"Focus"}]},"allowed":["editor"],"hotkeys":[{"id":"Ctrl-Shift-M","name":"Mute Discord","keys":"Ctrl+Shift+M"}],
         "play":{"name":"Sample game","since":${now - 5000000},"fps":121,"average":118,"low":84,"recent":[${(0..40).joinToString { """{"fps":${115 + it * 7 % 13},"low":${80 + it * 5 % 9}}""" }}]}
     }""")
     private val report = Json.parseToJsonElement("""{

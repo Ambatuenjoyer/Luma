@@ -10,14 +10,15 @@ use sha2::Digest;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const FILES: [&str; 15] = [
+const FILES: [&str; 16] = [
     "luma/dock.txt", "luma/tray.txt", "luma/shelf.txt", "luma/start.txt", "luma/games.txt", "luma/weather.txt", "luma/calendar.json",
     "lights/config.ini", "lights/lights.json", "lights/effects.json", "lights/oled.gif",
     "core/displays/profiles.json", "core/displays/monitor_geometry.json", "core/apps.json", "core/scripts.json",
+    "core/hotkeys.json",
 ];
 const FOLDERS: [(&str, &[&str]); 2] = [("luma/plugins", &["json"]), ("lights/effects", &["html", "htm"])];
 /// These name programs that others can start: a tablet, a click in the shelf. So the owner has to ask for them.
-const PROGRAMS: [&str; 3] = ["core/apps.json", "core/scripts.json", "luma/plugins/"];
+const PROGRAMS: [&str; 4] = ["core/apps.json", "core/scripts.json", "core/hotkeys.json", "luma/plugins/"];
 const PROFILES: &str = "core/displays/profiles.json";
 const FILE: u64 = 1 << 20;
 const ALL: usize = 2_500_000;
@@ -161,12 +162,13 @@ fn inside(copy: &Value) -> Value {
     let names = |start: &str| files.as_object().map_or(vec![], |f| f.keys().filter_map(|k| k.strip_prefix(start)).map(str::to_owned).collect::<Vec<_>>());
     let lights = json("lights/lights.json");
     let keys = |v: Value| v.as_object().map_or(vec![], |o| o.iter().map(|(k, v)| {
-        let path = v.as_str().or(v["path"].as_str()).unwrap_or_default();
+        let path = v.as_str().or(v["path"].as_str()).or(v["keys"].as_str()).unwrap_or_default();
         let args = v["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
-        json!({"name":k,"does":format!("{path} {args}").trim_end()})
+        json!({"name":v["name"].as_str().unwrap_or(k),"does":format!("{path} {args}").trim_end()})
     }).collect());
     let mut programs: Vec<Value> = keys(json("core/scripts.json"));
     programs.extend(keys(json("core/apps.json")));
+    programs.extend(keys(json("core/hotkeys.json")));
     programs.extend(names("luma/plugins/").into_iter().map(|n| json!({"name":n,"does":"Plugin"})));
     json!({
         "pinned_apps": lines("luma/dock.txt"), "calendar_entries": many(&json("luma/calendar.json")),

@@ -20,7 +20,7 @@ class Pc:
         self.revision, start = 1, now()
         self.state = {
             'host': {'name': 'Sample PC', 'api': 1, 'wake': {'mac': '0123456789ab', 'broadcast': '10.0.2.255'}}, 'uptime': 15000, 'outputs_at': start,
-            'modules': {'agent': 'ready', 'frames': 'ready'}, 'game': None, 'play': None, 'allowed': ['editor'],
+            'modules': {'agent': 'ready', 'frames': 'ready'}, 'game': None, 'play': None, 'allowed': ['editor'], 'hotkeys': [{'id': 'Ctrl-Shift-M', 'name': 'Mute Discord', 'keys': 'Ctrl+Shift+M'}],
             'hardware': {'at': start, 'cpu': {'percent': 34, 'temperature': None}, 'memory': {'used': 15400000000, 'total': 34000000000},
                          'gpu': {'percent': 91, 'temperature': 68, 'memory_used': 7900000000, 'memory_total': 12800000000}},
             'volume': {'level': 66, 'muted': False}, 'display': {'active': 'Desk Gaming', 'profiles': [{'name': 'Desk Gaming'}, {'name': 'TV Gaming'}]},
@@ -377,6 +377,14 @@ def main(apk):
     find('could not switch')
     ok("a refused switch is shown with the PC's reason")
     shot('deck')
+    tap('Edit')
+    tap('Empty place')
+    write('Search', 'Mute D')
+    tap('Mute Discord')
+    tap('Save')
+    tap('Done')
+    tap('Mute Discord')
+    wait(lambda: any(c['op'] == 'hotkey.press' and c['id'] == 'Ctrl-Shift-M' for c in pc.commands), 'a saved hotkey becomes a button and is pressed')
     tap('Games')
     find('Gone game')
     time.sleep(6) # The message above covers part of the screen for five seconds.

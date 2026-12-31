@@ -26,6 +26,12 @@ Some network cards wake the PC for any connection attempt. So the tablet does no
 
 Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 
+## Hotkeys
+
+A button of the deck can press a key combination on the PC, for example the one that mutes Discord. Save it on the PC first, in Luma's settings under **Tablet and phone, Hotkeys**: type `Ctrl+Shift+M` and press Enter, then open it to give it a name. On the tablet it is in the list of the deck's editor. The tablet only names a saved hotkey, it cannot type.
+
+The keys go to the program in front, as if pressed on the keyboard. Combinations that a program catches everywhere, such as Discord's, work from anywhere. Keys up to F24 are allowed, and F13 to F24 are on no usual keyboard, so nothing else uses them. Windows drops the keys while a program in front runs as administrator, and the tablet then says so. Some games ignore simulated keys, and Luma cannot see that. Ctrl+Alt+Del and Win+L are not possible.
+
 ## What the screens mean
 
 - A button is lit when the PC reports that state, never because it was pressed. A tick means Core confirmed the command. A command is never sent twice, also not after a lost connection.
