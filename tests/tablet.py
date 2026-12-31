@@ -368,11 +368,13 @@ def managed(pc):
     find('Developer options')
     time.sleep(3)
     shot('android-page')
-    end = time.time() + 120
-    while not any('Wireless debugging' in n[0] for n in screen()):
+    end, last, ways = time.time() + 120, None, [(1300, 600), (600, 1300)]
+    while not any('Wireless debugging' in n[0] for n in (seen := screen())):
         if time.time() > end: find('Wireless debugging', 1)
-        # Slowly, or the list flies past it.
-        adb('shell', 'input swipe 1200 1300 1200 600 1500')
+        # Slowly, or the list flies past it. It still does on a busy machine, so at an end of the list it goes back.
+        if seen == last: ways.reverse()
+        last = seen
+        adb('shell', 'input swipe 1200 %d 1200 %d 1500' % ways[0])
     # The switch asks about the network first. Setting it asks the same question.
     adb('shell', 'settings put global adb_wifi_enabled 1')
     tap('Always allow on this network')
