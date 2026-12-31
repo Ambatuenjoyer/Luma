@@ -40,10 +40,10 @@ def settings():
     check('a switch there reaches the engine, and the page tells it', steel is False and height() == 56 + 44 + 6 * 50 + 10, (steel, height()))
     click(26, 28); click(26, 28); check('back to the lights', height() == 322, height())
 def menu(): # Luma's own settings, from the button in the top bar.
-    u.PostMessageW(own('LumaHub'), 0x8000 + 21, 11, 0); time.sleep(1.5); check('Luma settings open', height() == 56 + 6 * 50 + 10, height())
+    u.PostMessageW(own('LumaHub'), 0x8000 + 21, 11, 0); time.sleep(1.5); check('Luma settings open', height() == 56 + 7 * 50 + 10, height())
     click(100, 77, .8); check('its Lighting row opens the light settings', height() == 56 + 44 + 3 * 50 + 10, height()) # 44: the note about the switch changed before
-    click(26, 28, .6); check('and leads back', height() == 56 + 6 * 50 + 10, height())
-    click(100, 227, .8); check('weather opens there', height() != 56 + 6 * 50 + 10, height()); click(26, 28, .6); check('and leads back too', height() == 56 + 6 * 50 + 10, height())
+    click(26, 28, .6); check('and leads back', height() == 56 + 7 * 50 + 10, height())
+    click(100, 277, .8); check('weather opens there', height() != 56 + 7 * 50 + 10, height()); click(26, 28, .6); check('and leads back too', height() == 56 + 7 * 50 + 10, height())
 os.makedirs(os.path.join(tmp, 'effects')); open(os.path.join(tmp, 'effects', 'flat.html'), 'w').write('''<title>Flat</title><meta property="tone" label="Tone" type="color" default="#ff0000"/>
 <meta property="dim" label="Dim" type="number" min="0" max="100" default="100"/><canvas id="exCanvas" width="320" height="200"></canvas><script>var c=document.getElementById('exCanvas').getContext('2d');
 (function f(){requestAnimationFrame(f);c.globalAlpha=1;c.fillStyle='#000';c.fillRect(0,0,320,200);c.globalAlpha=dim/100;c.fillStyle=tone;c.fillRect(0,0,320,200);})();</script>''')

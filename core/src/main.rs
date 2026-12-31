@@ -71,6 +71,7 @@ mod playback;
 mod remote;
 mod displays;
 mod scripts;
+mod server;
 mod settings;
 mod monarch_windows;
 
@@ -113,6 +114,7 @@ struct Core {
     settings_write: Arc<Mutex<()>>,
     remote: Arc<remote::Remote>,
     activity: Arc<activity::Activity>,
+    server: Arc<server::Server>,
 }
 
 impl Core {
@@ -332,6 +334,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
         settings_write: Default::default(),
         remote,
         activity: Default::default(),
+        server: Arc::new(server::Server::load(root.join("server.dpapi"))),
         owner,
         store,
         events: broadcast::channel(128).0,
@@ -350,7 +353,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
             "requested":null,"observed_at":null,"apps":[],"game":null,"playing":null,"front":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
-                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","unraid":"unavailable"}
+                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","server":"disabled","unraid":"unavailable"}
         }}))),
     };
     activity::restore(&core).await?;

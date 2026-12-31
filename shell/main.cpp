@@ -912,12 +912,21 @@ class Shell {
   std::wstring game; // The one picked in the Activity panel; empty: the latest.
   std::vector<long long> known_unusual;
   bool heard = false; // What was unusual before Luma started is not announced again.
-  void ask_activity() { if (!smoke) ActivityFeed::ask(hub, false, model.activity.days, game); }
+  void ask_activity() {
+    if (smoke) return;
+    if (model.activity.tab == 4) ActivityFeed::ask_past(hub, model.activity.span); else ActivityFeed::ask(hub, false, model.activity.days, game);
+  }
   void take_activity(ActivityFeed::Reply& r) {
     auto& a = model.activity;
     bool open = flyout && model.page == Page::Activity;
+    if (r.span) {
+      if (r.span != a.span) return; // Another span was chosen meanwhile.
+      a.past = std::move(r.data.past);
+      if (open && a.tab == 4) { model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); InvalidateRect(flyout, nullptr, FALSE); }
+      return;
+    }
     if (!r.brief) {
-      r.data.tab = a.tab; r.data.days = a.days; r.data.granted = a.granted; r.data.across = a.across; r.data.online = r.online; r.data.asked = true;
+      r.data.tab = a.tab; r.data.days = a.days; r.data.span = a.span; r.data.past = std::move(a.past); r.data.granted = a.granted; r.data.across = a.across; r.data.online = r.online; r.data.asked = true;
       a = std::move(r.data);
       if (open) { model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); InvalidateRect(flyout, nullptr, FALSE); }
     }
@@ -994,9 +1003,10 @@ class Shell {
       case 0: open_setup(L"main"); break;
       case 1: open_setup(L"displays"); break;
       case 2: open_setup(L"devices"); break;
-      case 3: go(Page::Weather, true); if (model.weather.place.empty()) { type(); redraw(); } break;
-      case 4: close_flyout(); update(); break;
-      case 5: close_flyout(); luma::start(L"ms-settings:"); break;
+      case 3: open_setup(L"server"); break;
+      case 4: go(Page::Weather, true); if (model.weather.place.empty()) { type(); redraw(); } break;
+      case 5: close_flyout(); update(); break;
+      case 6: close_flyout(); luma::start(L"ms-settings:"); break;
     }
   }
   // For a file that belongs to a settings page or an effect. The panel closes meanwhile, so the answer comes as a notice.
@@ -1255,8 +1265,8 @@ class Shell {
       case Act::EventDrop: if (ok(model.events)) { model.events.erase(model.events.begin() + h.arg); if (agenda) agenda->save(model); size_flyout(); redraw(); } break;
       case Act::Quick: if (bar) toggle_flyout(*bar); break;
       case Act::Activity: drop(Page::Activity); break;
-      case Act::ActivityTab: model.activity.tab = h.arg; model.scroll = 0; view.hover = view.last = -1; redraw(); break;
-      case Act::ActivitySpan: model.activity.days = h.arg; model.scroll = 0; ask_activity(); redraw(); break;
+      case Act::ActivityTab: model.activity.tab = h.arg; model.scroll = 0; view.hover = view.last = -1; ask_activity(); redraw(); break;
+      case Act::ActivitySpan: if (model.activity.tab == 4) { model.activity.span = h.arg; model.activity.past = {}; } else model.activity.days = h.arg; model.scroll = 0; ask_activity(); redraw(); break;
       case Act::ActivityGame: if (ok(model.activity.games)) { game = model.activity.games[h.arg].app; ask_activity(); } break;
       case Act::ActivityCourse: model.activity.across = h.arg; redraw(); break;
       case Act::ActivityMark: break;
@@ -2043,9 +2053,9 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
-  if (f.target == LumaSettings || f.target == PairedDevices || f.target == DisplayProfiles) {
+  if (f.target == LumaSettings || f.target == PairedDevices || f.target == DisplayProfiles || f.target == ServerSettings) {
     shell.act({{}, Act::LumaSettings});
-    if (f.target != LumaSettings && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(f.target == PairedDevices ? L"devices" : L"displays");
+    if (f.target != LumaSettings && shell.flyout && shell.model.page == Page::Settings) shell.open_setup(f.target == PairedDevices ? L"devices" : f.target == ServerSettings ? L"server" : L"displays");
     return;
   }
   if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
@@ -2554,6 +2564,8 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     m.fx = {L"keyboard", L"Keyboard screen"}; add(L"boolean", L"Play a GIF", L"", 1); add(L"file", L"Choose a GIF"); add(L"boolean", L"Fill the screen, cut off the edges"); add(L"text", L"Now", L"playing"); panel(L"flyout-setup-keyboard");
     m.fx = {L"color", L"Fine tuning"}; add(L"number", L"How far into the picture (%)", L"", 33); add(L"number", L"Black below", L"", 8); m.fx.settings.back().max = 64; panel(L"flyout-setup-color");
     m.fx = {L"devices", L"Tablet and phone"}; m.fx.note = L"Windows treats this network as public and blocks your devices. At home, set it to private there:"; add(L"boolean", L"Allow access from your network", L"", 1); add(L"text", L"Address", L"192.168.100.100:17644"); add(L"button", L"Open the network in Windows settings"); add(L"headline", L"7K3M-Q2ZD-81VX", L"Type this on your device within five minutes"); add(L"button", L"Withdraw the code"); add(L"page", L"Paired devices", L"1 device"); add(L"page", L"Programs they may open", L"2 programs"); panel(L"flyout-setup-devices");
+    m.fx = {L"server", L"Analytics server"}; m.fx.note = L"Copy the line that begins with luma-server from the log of the server, then:"; add(L"button", L"Connect with the copied line"); panel(L"flyout-setup-server-new");
+    m.fx = {L"server", L"Analytics server"}; add(L"text", L"Address", L"192.168.100.100:17645"); add(L"text", L"Server", L"connected"); add(L"text", L"Last sent", L"18:42"); add(L"text", L"Still to send", L"nothing"); add(L"button", L"Send now"); add(L"button", L"Disconnect"); panel(L"flyout-setup-server");
     m.fx = {L"displays", L"Displays"}; add(L"page", L"Profiles", L"Desk in use"); add(L"page", L"Save current layout", L"As a new profile"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Shortcuts", L"For 2 profiles"); add(L"page", L"Previous layout", L"Undo the last change"); panel(L"flyout-setup-displays");
     m.fx = {L"displays.profiles", L"Profiles"}; add(L"page", L"Desk", L"In use, Speakers, Ctrl+Alt+1"); add(L"page", L"TV", L"Television, Ctrl+Alt+2"); panel(L"flyout-setup-profiles");
     m.fx = {L"displays.save", L"Save current layout"}; m.fx.note = L"This saves which monitors are on, where they stand, and their resolution."; add(L"entry", L"Name of the profile"); panel(L"flyout-setup-save");
@@ -2641,6 +2653,18 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     a.plays = {{L"Now", 4980, 121, 84, 91, 68}, {L"1 day ago", 9100, 64, 31, 78, 84}, {L"2 days ago", 7400, 118, 82, 90, 69}, {L"4 days ago", 3100, 119, 80, 89, 70}, {L"5 days ago", 900, -1, -1, 88, 67}};
     a.tab = 2; panel(L"activity-games"); a.across = true; panel(L"activity-sessions"); a.across = false;
     a.plays = {{L"1 day ago", 900, -1, -1, 88, 67}}; a.frames.clear(); a.fps = L"denied"; panel(L"activity-games-denied");
+    a.tab = 4; a.past.state = Past::NoServer; panel(L"activity-history-none"); a.past.state = Past::Away; panel(L"activity-history-away");
+    a.past.state = Past::Ready; a.past.known = 19; a.past.seconds = 4.1e5; a.past.games = 2.2e5;
+    for (int i = 0; i < 30; i++) a.past.bars.push_back({std::to_wstring(i % 30 + 1) + L" Dec", i < 11 ? -1 : all[i % 7] * 3600, i < 11 ? -1 : play[i % 7] * 3600});
+    a.past.apps = {{L"Sample game", Games::sign(), 1.9e5}, {L"Firefox", line(L"firefox"), 9.6e4}, {L"Discord", line(L"discord"), 2.2e4}};
+    panel(L"activity-history-first");
+    a.span = 365; a.past.known = 900; a.past.seconds = 4.7e6; a.past.games = 2.4e6; a.past.before = 4.1e6; a.past.bars.clear();
+    wchar_t const* months[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+    for (int i = 0; i < 12; i++) a.past.bars.push_back({months[i], (90 + all[i % 7] * 9) * 3600, (30 + play[i % 7] * 11) * 3600});
+    a.past.apps = {{L"Sample game", Games::sign(), 1.9e6, 7.1e5}, {L"Firefox", line(L"firefox"), 9.6e5, 1.4e6}, {L"Second game", Games::sign(), 0, 3.2e5}, {L"Discord", line(L"discord"), 4.2e5, 2e5},
+      {L"Terminal", line(L"windowsterminal"), 2.1e5, 9e4}, {L"A program with a rather long name in the list", AnyApp, 8e4, 0}, {L"Spotify", line(L"spotify"), 6e4, 3e4}, {L"Notepad", line(L"windowsnotepad"), 3e4, 1e4}, {L"Photos", line(L"windows.photos"), 2e4, 1e4}};
+    a.past.findings = {{L"Graphics card", L"Reaches 77\u00B0C under load, was 67\u00B0C", L"19 Dec 2026", true}, {L"Discord", L"Uses 1.4 GB of memory in the background, was 610 MB", L"2 Nov 2026", true}, {L"Sample game", L"Runs at 71 fps, was 121", L"11 Aug 2026", false}};
+    panel(L"activity-history");
   }
   save(L"notice", Painter::NoticeWidth, Painter::NoticeHeight, 2, [&](Painter p) { p.notice(L"Dinner", L"19:30"); });
 }
@@ -2698,7 +2722,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     for (auto& b : shell.bars) if (b->primary) for (auto p : {Page::Notes, Page::Calendar, Page::Downloads, Page::Plugin, Page::Tray, Page::Activity, Page::Settings, Page::Overview}) {
       shell.toggle_flyout(*b, p);
       if (!shell.flyout || shell.model.page != p) return 8;
-      if (p == Page::Activity) for (int tab : {1, 2, 3, 0}) { shell.act({{}, Act::ActivityTab, tab}); shell.paint_flyout(); }
+      if (p == Page::Activity) for (int tab : {1, 2, 3, 4, 0}) { shell.act({{}, Act::ActivityTab, tab}); shell.paint_flyout(); }
       if (p == Page::Calendar) { for (auto a : {Act::Month, Act::Today}) shell.act({{}, a, 1}); shell.type(); shell.model.field = L"9:05 Test"; shell.commit(true, true); if (shell.model.events.empty() || shell.model.events[0].minute != 545) return 9; }
     }
     shell.search->toggle(true);

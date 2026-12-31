@@ -69,9 +69,21 @@ struct Level { double cpu = -1, gpu = -1, heat = -1, memory = -1, vram = -1; }; 
 struct Moment { std::wstring when, mark; Level mean, high; double games = 0; }; // mark: written under the chart; games: share of the time in a game
 struct Unusual { long long id = 0; std::wstring title, text, when; bool open = false; };
 struct Workday { std::wstring name; double seconds = 0, games = 0; };
+// What Luma Server remembers, over months. Before: the span of the same length before this one.
+struct Shift { std::wstring title; wchar_t const* glyph = nullptr; double seconds = 0, before = -1; };
+struct Finding { std::wstring title, text, since; bool open = false; };
+struct Past {
+  enum { Loading, Ready, NoServer, Away } state = Loading;
+  double seconds = 0, games = 0, before = -1;
+  int known = 0; // days since the first one it knows
+  std::vector<Workday> bars;
+  std::vector<Shift> apps;
+  std::vector<Finding> findings;
+};
 struct Activity {
   bool online = false, asked = false, granted = false; // granted: the right to read frame rates was just given
-  int tab = 0, days = 7;
+  int tab = 0, days = 7, span = 30; // span: the days of the History tab
+  Past past;
   std::wstring fps, game; // fps: ready, denied, missing or failed; game: the one shown
   double cpu = -1, gpu = -1, heat = -1, memory = -1, memory_all = -1, vram = -1, vram_all = -1;
   std::vector<Used> now, apps;
@@ -827,6 +839,8 @@ class Painter {
   void activity_now(Activity const& a);
   void activity_apps(Activity const& a);
   void activity_games(Activity const& a);
+  void activity_history(Activity const& a);
+  void workdays(std::vector<Workday> const& all, Rect r, int every);
   void used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time);
   void activity_performance(Activity const& a);
   struct Curve { unsigned rgb; std::vector<double> values; };
@@ -1249,12 +1263,12 @@ class Painter {
     chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, m.fx.light.empty() ? L"Back to the effect's own settings" : L"Use the shared settings again", false, Act::EffectDefaults, 0);
   }
   // Everything about Luma that can be set, in one place. Shell::luma_setting opens the rows.
-  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"},
+  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"}, {L"\xE968", L"Analytics server"},
     {L"\1\xEA76", L"Weather"}, {L"\xE895", L"Look for updates"}, {icon::Gear, L"Windows settings"}};
   void luma_settings(Model const& m) {
     title(L"Luma settings");
     bool gif = std::any_of(m.lights.begin(), m.lights.end(), [](auto& l) { return l.screen; });
-    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma",
+    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma", L"Keeps the activity for good",
       m.weather.place.empty() ? L"Choose your town" : m.weather.place, m.version, L"Everything that is not Luma's"};
     static_assert(std::size(hints) == std::size(LumaRows));
     float y = 52;
