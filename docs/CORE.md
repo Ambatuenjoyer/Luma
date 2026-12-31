@@ -51,7 +51,9 @@ Use the Authorization header with a Bearer token on every route, including the W
 | POST /commands | command scope | Execution result or explicit failure |
 | GET /games | read | Installed Steam games with their IDs |
 | GET /scripts | read | IDs of approved scripts |
-| GET /activity | read | Latest 100 foreground or game session rows and latest 100 performance samples |
+| GET /activity | read | Latest 100 foreground or game session rows and latest 100 rows of load |
+| GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
+| GET /activity/unusual | read | Only what is unusual |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
 | DELETE /devices/{id} | owner | Revoke client, local or paired, and cut its connection |
 | GET or PUT /remote | owner | Network access: state, adapters and paired devices, or turn on or off |
@@ -141,8 +143,43 @@ POST a routine such as
 
 Triggers are manual, game.started, game.ended and system.resume. Optional game and scene filters match current observations. Each run has 1–16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
 
-## Activity and future providers
+## Activity
 
-The foreground hook records executable names and PIDs. A game in a recognized store directory remains active after focus moves. CPU is process time divided by wall time and logical processor count. Bytes are working set. Samples target the game or foreground process about every ten seconds. Session ends are checkpointed, so an abrupt exit may lose the last interval. A bounded Agent buffer holds 512 records while Core reconnects. Old samples and sessions are pruned on startup after seven and ninety days respectively. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
+Agent reports which program is in front and which game runs, with their times. After ten minutes without mouse or keyboard the program in front gets no more time, unless something keeps the screen on or it is a game. A game in a recognized store directory remains active after focus moves. Session ends are checkpointed, so an abrupt exit may lose the last interval. A bounded Agent buffer holds 512 records while Core reconnects.
 
-The original Nexus pipe remains optional for legacy Games menu users. The collector does not require Nexus. There are no FPS readings yet. Never infer success from a requested display profile or clear a missing monitor preference. Unraid sync, album pictures, volume per program, games outside Steam and the Android app do not exist yet.
+Core measures the load. One call to Windows gives the processor time and private memory of every process, and the performance counters give graphics load and graphics memory. No game is opened and nothing is read from its memory. All processes with one executable name count as one app. The processor load is a share of all cores. One row per app and minute is kept for programs that use something noticeable.
+
+Frame rates come from Intel's [PresentMon](https://github.com/GameTechDev/PresentMon) 2.6.1, which reads the events Windows itself writes for every picture. Core starts it only while a game runs, for that process, and ends it with the game. Every five seconds in which the game is in front give one frame rate and one 1% low. Reading these events needs an administrator or a member of the Windows group *Performance Log Users*. Luma does not add anybody by itself. The panel says when the right is missing, and its *Allow* button asks Windows for approval and adds this one account to this one group. That counts from the next sign-in. Members of the group can also record other performance data on this PC. To take it back, run `Remove-LocalGroupMember -SID S-1-5-32-559 -Member $env:USERNAME` as administrator.
+
+### What counts as unusual
+
+These are plain statistics against the app's own past, on this PC. There is no fixed limit that every app is held to.
+
+- Processor, graphics and memory: five minutes in a row that lie well above both the app's median and what it reached in 98 of 100 minutes, over the last 14 days. The step over the median is at least 10 points, 15 points or 1 GiB. In front and in the background are compared separately. For the running game only memory counts. Nothing is judged before there are 180 minutes on three days.
+- Games: after ten minutes, the session is compared with the last eight. It needs three to compare with. A typical frame rate below 80%, a 1% low below 65%, or a graphics card that is at least 75 °C and 8 °C warmer than usual are reported.
+- The same thing about the same app is reported once in twelve hours.
+
+An entry says that something differs, not why. A new graphics setting lowers the frame rate as well as a fault does.
+
+### Reading it
+
+`GET /activity/report?days=7&game=key` has everything the panel shows. `days` is 1 to 90. `game` is an `app` value from `games`; without it the latest one is used.
+
+| Field | Content |
+| --- | --- |
+| `now.apps` | What runs: `title`, `cpu`, `gpu`, `memory`, `vram`, `front`, `window` |
+| `hardware` | As in `state.hardware` |
+| `play` | The running game: `fps`, `average`, `low` and `recent`, or null |
+| `daily` | Seconds in front per day, and how much of it in games |
+| `apps` | Time in front per app, with average load |
+| `games`, `game`, `plays`, `frames` | Games, the chosen one, its last 20 sessions, and the course of the latest with frame rates |
+| `unusual` | What differed, newest first, with `text`, `value`, `usual`, and `open` while it goes on |
+| `fps` | `ready`, `denied`, `missing`, `failed` or `starting` |
+
+`GET /activity/unusual` has only that list. Events are `play.changed` every five seconds while a game is in front, and `activity.unusual`. `state.play` and `state.activity.unusual` hold the same. A value that was not measured is null.
+
+Load per minute is kept for 30 days, frame rates, findings and time in front for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
+
+## Not there yet
+
+The original Nexus pipe remains optional for legacy Games menu users. Activity does not need Nexus. Never infer success from a requested display profile or clear a missing monitor preference. Unraid sync, album pictures, volume per program, games outside Steam and the Android app do not exist yet.
