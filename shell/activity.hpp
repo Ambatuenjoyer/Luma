@@ -228,7 +228,7 @@ inline void Painter::key_line(float x, float y, unsigned rgb, std::wstring const
 }
 inline void Painter::activity(Model const& m) {
   auto& a = m.activity;
-  constexpr float W = ActivityWidth, H = ActivityHeight, Top = 56;
+  constexpr float W = ActivityWidth, H = ActivityHeight;
   plate({0, 0, W, 48});
   c.text(L"Activity", {18, 0, 100, 48}, Align::Left, 1, true, 1);
   constexpr wchar_t const* tabs[] = {L"Now", L"Apps", L"Games"};
@@ -247,7 +247,7 @@ inline void Painter::activity(Model const& m) {
     }
   }
   if (!a.online) {
-    plate({0, Top, W, H});
+    plate({0, 56, W, H});
     c.text(a.asked ? L"Luma Core is not running" : L"Loading", {0, 270, W, 294}, Align::Center, .9f, true);
     if (a.asked) c.text(L"It measures and keeps the activity, and starts with Windows.", {0, 296, W, 316}, Align::Center, .6f, false, -1);
     return;

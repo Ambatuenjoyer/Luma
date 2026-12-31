@@ -18,6 +18,8 @@ if((Test-Path $log) -and (Get-Item $log).Length -gt 200KB){Remove-Item $log}
 function Note($t){Add-Content $log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $t"}
 # "Update Luma" in the search leaves this file, also while a run is already waiting for a quiet moment.
 function Test-Asked{if(Test-Path $asked){Remove-Item $asked -Force;$script:Now=$true};[bool]$Now}
+# Versions before 1.1 had only a build number.
+function Name($v){if($v.version){"$($v.version) (build $($v.build))"}else{"build $($v.build)"}}
 function Tell($how){if($Now -and (Test-Path $exe)){& $exe --told $how|Out-Null}}
 function Invoke-Installer($file,$mode){
  $ErrorActionPreference='Continue' # Or the first line the installer writes as an error would end this script.
@@ -43,7 +45,7 @@ try{
  New-Item -ItemType Directory $stage|Out-Null
  $zip="$stage\Luma.zip"
  $web.DownloadFile("$Source/Luma.zip",$zip)
- if((Get-FileHash $zip -Algorithm SHA256).Hash -ne $next.sha256){throw "Build $($next.build) did not arrive whole."}
+ if((Get-FileHash $zip -Algorithm SHA256).Hash -ne $next.sha256){throw "$(Name $next) did not arrive whole."}
  Expand-Archive $zip $new
  Remove-Item $zip
 
@@ -74,14 +76,14 @@ public static uint Shell() { uint pid = 0; IntPtr r, w = FindWindowW("LumaHub", 
   Start-Sleep 20
   $first -eq [Luma.Win]::Shell()
  }
- Note "Build $($have.build) -> $($next.build)"
+ Note "$(Name $have) -> $(Name $next)"
  try{
   Invoke-Installer "$new\install\install.ps1" '-Update'
   if(!(Test-Shell)){throw 'The new version did not stay up.'}
-  Note "Build $($next.build) runs."
+  Note "$(Name $next) runs."
   Tell updated
  }catch{
-  Note "$($_.Exception.Message) Going back to build $($have.build)."
+  Note "$($_.Exception.Message) Going back to $(Name $have)."
   Set-Content $skip $next.build
   $back=if(Test-Path "$to.old\install.ps1"){"$to.old\install.ps1"}else{"$to\install.ps1"}
   try{Invoke-Installer $back '-Back'}catch{Note $_.Exception.Message}
