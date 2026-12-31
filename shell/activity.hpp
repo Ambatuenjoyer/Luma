@@ -104,6 +104,25 @@ class ActivityFeed {
       auto o = v.GetObject();
       a.plays.push_back({when(number(o, L"start")), number(o, L"seconds"), number(o, L"typical"), number(o, L"low"), number(o, L"gpu"), number(o, L"temperature")});
     }
+    auto load = [&](JsonObject const& o, wchar_t const* end) {
+      auto n = [&](wchar_t const* k) { return number(o, (std::wstring(k) + end).c_str()); };
+      return Level{n(L"cpu"), n(L"gpu"), n(L"temperature"), n(L"memory"), n(L"vram")};
+    };
+    auto trend = part(all, L"trend"), gaming = part(trend, L"gaming"), other = part(trend, L"other");
+    a.gaming = load(gaming, L""); a.other = load(other, L"");
+    auto p1 = load(gaming, L"_high"), p2 = load(other, L"_high");
+    a.peak = {(std::max)(p1.cpu, p2.cpu), (std::max)(p1.gpu, p2.gpu), (std::max)(p1.heat, p2.heat), (std::max)(p1.memory, p2.memory), (std::max)(p1.vram, p2.vram)};
+    double step = number(trend, L"step");
+    auto points = each(trend, L"points");
+    for (uint32_t i = 0, days = 0; i < points.Size(); i++) {
+      auto o = points.GetObjectAt(i);
+      auto [name, hour, first] = clock(number(o, L"at"), step);
+      Moment m{name + L" " + hour, L"", load(o, L""), load(o, L"_high"), (std::max)(0., number(o, L"games"))};
+      // Under a day stand its hours, under more days their names, and never more than fit.
+      if (step < 3600000) { if (i % 24 == 0) m.mark = hour; }
+      else if (first && days++ % (points.Size() * step > 8 * 86400000. ? 5 : 1) == 0) m.mark = name;
+      a.trend.push_back(std::move(m));
+    }
     for (auto v : each(all, L"frames")) { auto o = v.GetObject(); a.frames.push_back({number(o, L"fps"), number(o, L"low"), L""}); }
     if (!a.frames.empty()) {
       auto first = each(all, L"frames").GetObjectAt(0);
@@ -120,6 +139,20 @@ class ActivityFeed {
     wchar_t out[32]{};
     GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, L"ddd d", out, 32, nullptr);
     return out;
+  }
+  // A moment in this PC's own time: the day, the hour, and whether the day starts within this step.
+  struct Local { std::wstring day, hour; bool first; };
+  static Local clock(double ms, double step) {
+    ULARGE_INTEGER n;
+    n.QuadPart = ULONGLONG(ms) * 10000 + 116444736000000000ull;
+    FILETIME f{n.LowPart, n.HighPart};
+    SYSTEMTIME utc{}, t{};
+    FileTimeToSystemTime(&f, &utc);
+    SystemTimeToTzSpecificLocalTime(nullptr, &utc, &t);
+    wchar_t day[32]{}, hour[32]{};
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, L"ddd d", day, 32, nullptr);
+    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &t, nullptr, hour, 32);
+    return {day, hour, t.wHour * 3600000. + t.wMinute * 60000. < step};
   }
   static std::wstring escape(std::wstring const& s) {
     std::wstring out;
@@ -184,43 +217,47 @@ inline bool allow_frame_rates() {
 
 // ---- Drawing
 
-inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : 9; }
-inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.games.size()); }
+inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : a.tab == 2 ? 9 : 1; }
+inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.tab == 2 ? a.games.size() : 0); }
 
-// A rate over time, with the worst moments as a second line. Pointing at it shows the numbers of that moment.
-inline std::wstring Painter::rates(std::vector<Rate> const& all, Rect r, float label) {
-  float top = 0;
-  for (auto& p : all) top = (std::max)(top, float(p.fps));
-  if (top <= 0) return L"";
-  float step = top <= 40 ? 10.f : top <= 80 ? 20.f : top <= 160 ? 40.f : top <= 320 ? 80.f : std::ceil(top / 400) * 100;
-  top = std::ceil(top / step) * step;
-  auto y = [&](double v) { return r.bottom - (r.bottom - r.top) * float(v) / top; };
+// Lines over time on one scale. Returns the place that is pointed at, or -1. Below zero: nothing measured, a gap.
+inline int Painter::plot(std::vector<Curve> const& all, Rect r, float top, float step, float label, wchar_t const* unit) {
+  size_t n = all[0].values.size();
+  auto y = [&](double v) { return r.bottom - (r.bottom - r.top) * float((std::min)(v, double(top))) / top; };
   for (float g = 0; g <= top + .1f; g += step) {
     c.layer({r.left, y(g) - .5f, r.right, y(g) + .5f}, 0, g ? .08f : .2f);
-    if (label > 0) c.text(std::to_wstring(int(g)), {r.left - label, y(g) - 9, r.left - 8, y(g) + 9}, Align::Right, .5f, false, -3);
+    if (label > 0) c.text(std::to_wstring(int(g)) + unit, {r.left - label, y(g) - 9, r.left - 8, y(g) + 9}, Align::Right, .5f, false, -3);
   }
-  float w = (r.right - r.left) / (std::max)(size_t(1), all.size() - 1);
-  auto draw = [&](auto pick, unsigned rgb) {
-    std::vector<D2D1_POINT_2F> line; // A gap where nothing was measured.
-    for (size_t i = 0; i <= all.size(); i++) {
-      double v = i < all.size() ? pick(all[i]) : -1;
+  float w = (r.right - r.left) / (std::max)(size_t(1), n - 1);
+  for (auto& curve : all) {
+    std::vector<D2D1_POINT_2F> line;
+    for (size_t i = 0; i <= n; i++) {
+      double v = i < n ? curve.values[i] : -1;
       if (v >= 0) { line.push_back({r.left + i * w, y(v)}); continue; }
-      if (line.size() > 1) c.line(line, rgb, 2); else if (line.size() == 1) c.dot(line[0].x, line[0].y, 2, rgb);
+      if (line.size() > 1) c.line(line, curve.rgb, 2); else if (line.size() == 1) c.dot(line[0].x, line[0].y, 2, curve.rgb);
       line.clear();
     }
-  };
-  draw([](Rate const& p) { return p.low; }, SeriesTwo);
-  draw([](Rate const& p) { return p.fps; }, SeriesOne);
-  std::wstring note;
-  for (size_t i = 0; i < all.size(); i++) {
+  }
+  int at = -1;
+  for (size_t i = 0; i < n; i++) {
     float x = r.left + i * w;
     v.hits.push_back({{x - w / 2, r.top - 6, x + w / 2, r.bottom + 6}, Act::ActivityMark, int(i)});
-    if (!hot() || all[i].fps < 0) continue;
+    if (!hot() || std::none_of(all.begin(), all.end(), [&](auto& l) { return l.values[i] >= 0; })) continue;
     c.layer({x - .5f, r.top, x + .5f, r.bottom}, 0, .4f);
-    for (auto [value, rgb] : {std::pair{all[i].low, SeriesTwo}, {all[i].fps, SeriesOne}}) if (value >= 0) { c.dot(x, y(value), 6, c.theme.surface); c.dot(x, y(value), 4, rgb); }
-    note = all[i].when + L" \u00B7 " + figure(all[i].fps) + L" fps \u00B7 1% low " + figure(all[i].low);
+    for (auto& l : all) if (l.values[i] >= 0) { c.dot(x, y(l.values[i]), 6, c.theme.surface); c.dot(x, y(l.values[i]), 4, l.rgb); }
+    at = int(i);
   }
-  return note;
+  return at;
+}
+// Frame rates, with the worst moments as a second line. Gives the numbers of the moment that is pointed at.
+inline std::wstring Painter::rates(std::vector<Rate> const& all, Rect r, float label) {
+  float top = 0;
+  Curve low{SeriesTwo, {}}, fps{SeriesOne, {}};
+  for (auto& p : all) { top = (std::max)(top, float(p.fps)); low.values.push_back(p.low); fps.values.push_back(p.fps); }
+  if (top <= 0) return L"";
+  float step = top <= 40 ? 10.f : top <= 80 ? 20.f : top <= 160 ? 40.f : top <= 320 ? 80.f : std::ceil(top / 400) * 100;
+  int i = plot({low, fps}, r, std::ceil(top / step) * step, step, label, L"");
+  return i < 0 ? L"" : all[i].when + L" \u00B7 " + figure(all[i].fps) + L" fps \u00B7 1% low " + figure(all[i].low);
 }
 inline void Painter::key_line(float x, float y, unsigned rgb, std::wstring const& name) {
   c.fill({x, y - 1.5f, x + 12, y + 1.5f}, 1.5f, rgb);
@@ -231,11 +268,13 @@ inline void Painter::activity(Model const& m) {
   constexpr float W = ActivityWidth, H = ActivityHeight;
   plate({0, 0, W, 48});
   c.text(L"Activity", {18, 0, 100, 48}, Align::Left, 1, true, 1);
-  constexpr wchar_t const* tabs[] = {L"Now", L"Apps", L"Games"};
-  for (int i = 0; i < 3; i++) {
-    Rect r{104 + i * 80.f, 8, 180 + i * 80.f, 40};
-    control(r, Act::ActivityTab, i, i == a.tab ? .14f : 0);
-    c.text(tabs[i], r, Align::Center, i == a.tab ? 1 : .6f, i == a.tab, -1);
+  struct Tab { int id; wchar_t const* name; float width; };
+  float left = 104;
+  for (auto [id, name, width] : {Tab{0, L"Now", 70}, {3, L"Performance", 108}, {1, L"Apps", 70}, {2, L"Games", 70}}) {
+    Rect r{left, 8, left + width, 40};
+    control(r, Act::ActivityTab, id, id == a.tab ? .14f : 0);
+    c.text(name, r, Align::Center, id == a.tab ? 1 : .6f, id == a.tab, -1);
+    left += width + 4;
   }
   if (a.tab) {
     float x = W - 8;
@@ -252,7 +291,7 @@ inline void Painter::activity(Model const& m) {
     if (a.asked) c.text(L"It measures and keeps the activity, and starts with Windows.", {0, 296, W, 316}, Align::Center, .6f, false, -1);
     return;
   }
-  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else activity_games(a);
+  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else if (a.tab == 2) activity_games(a); else activity_performance(a);
 }
 inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time) {
   float x = r.right - 18, step = 32, y = r.top + 34;
@@ -338,6 +377,63 @@ inline void Painter::activity_now(Activity const& a) {
   plate({R, top, W, H});
   used_rows(a.now, scrolled, activity_rows(a), {R, top, W, H}, false);
 }
+// How hard the PC worked over the days, and when a game ran.
+inline void Painter::activity_performance(Activity const& a) {
+  constexpr float W = ActivityWidth, H = ActivityHeight, Low = 326, Half = 364;
+  auto& all = a.trend;
+  auto line = [&](unsigned rgb, auto pick) { Curve l{rgb, {}}; for (auto& m : all) l.values.push_back(pick(m)); return l; };
+  auto share = [](double v, double whole) { return v < 0 || whole <= 0 ? -1 : v / whole * 100; };
+  bool any = std::any_of(all.begin(), all.end(), [](auto& m) { return m.mean.cpu >= 0; });
+  plate({0, 56, W, Low - 8});
+  plate({0, Low, Half, H});
+  plate({Half + 8, Low, W, H});
+  c.text(L"Load", {18, 62, 200, 88}, Align::Left, 1, true, -1);
+  Rect r{62, 100, W - 18, 262};
+  if (!any) c.text(L"Nothing measured in this time yet", {0, 160, W, 190}, Align::Center, .5f, false, -1);
+  else {
+    // When a game ran: a band under the lines.
+    float w = (r.right - r.left) / (std::max)(size_t(1), all.size() - 1);
+    for (size_t i = 0; i < all.size(); i++) {
+      float x = r.left + i * w;
+      if (all[i].games > 0) c.fill({(std::max)(r.left, x - w / 2), 270, (std::min)(r.right, x + w / 2), 276}, 0, c.theme.text, .2f + .5f * float(all[i].games));
+      if (!all[i].mark.empty()) c.text(all[i].mark, {(std::min)(x - 40, W - 90), 282, (std::min)(x + 40, W - 10), 302}, Align::Center, .5f, false, -3);
+    }
+    int i = plot({line(SeriesTwo, [](Moment const& m) { return m.mean.gpu; }), line(SeriesOne, [](Moment const& m) { return m.mean.cpu; })}, r, 100, 25, 44, L"%");
+    if (i >= 0) {
+      auto& m = all[i];
+      c.text(m.when + L" \u00B7 processor " + figure(m.mean.cpu, L"%") + L" \u00B7 graphics " + figure(m.mean.gpu, L"%") + (m.mean.heat >= 0 ? L", " + figure(m.mean.heat, L"\u00B0C") : L"") + (m.games > 0 ? L" \u00B7 in a game" : L""),
+        {90, 64, W - 18, 86}, Align::Right, .9f, false, -2);
+    } else {
+      key_line(W - 312, 75, SeriesOne, L"Processor"); key_line(W - 218, 75, SeriesTwo, L"Graphics");
+      c.layer({W - 126, 72, W - 114, 78}, 0, .6f); c.text(L"Game running", {W - 108, 65, W, 85}, Align::Left, .65f, false, -2);
+    }
+  }
+  c.text(L"Memory", {18, Low + 6, 200, Low + 32}, Align::Left, 1, true, -1);
+  if (any) {
+    int i = plot({line(SeriesTwo, [&](Moment const& m) { return share(m.mean.vram, a.vram_all); }), line(SeriesOne, [&](Moment const& m) { return share(m.mean.memory, a.memory_all); })},
+      {62, Low + 72, Half - 18, H - 22}, 100, 50, 44, L"%");
+    if (i >= 0) {
+      auto& m = all[i];
+      c.text(m.when, {90, Low + 8, Half - 18, Low + 30}, Align::Right, .6f, false, -2);
+      c.text((m.mean.memory < 0 ? L"\u2013" : bytes(m.mean.memory)) + (m.mean.vram < 0 ? L"" : L" \u00B7 graphics " + bytes(m.mean.vram)), {18, Low + 34, Half - 18, Low + 56}, Align::Right, .9f, false, -2);
+    } else { key_line(Half - 196, Low + 45, SeriesOne, L"PC"); key_line(Half - 130, Low + 45, SeriesTwo, L"Graphics card"); }
+  }
+  // Averages: the same numbers in games and outside of them.
+  float y = Low + 6;
+  auto row = [&](std::wstring const& name, std::wstring const& x1, std::wstring const& x2, std::wstring const& x3, bool head) {
+    c.text(name, {Half + 26, y, Half + 160, y + 28}, Align::Left, head ? 1 : .65f, head, head ? -1.f : -1.5f);
+    float x = W - 18;
+    for (auto* s : {&x3, &x2, &x1}) { c.text(*s, {x - 84, y, x, y + 28}, Align::Right, head ? .5f : .95f, false, head ? -2.f : -1.f); x -= 80; }
+    y += head ? 34 : 37;
+  };
+  auto size = [](double v) { return v < 0 ? std::wstring(L"\u2013") : bytes(v); };
+  row(L"Average", L"In games", L"Otherwise", L"Highest", true);
+  row(L"Processor", figure(a.gaming.cpu, L"%"), figure(a.other.cpu, L"%"), figure(a.peak.cpu, L"%"), false);
+  row(L"Graphics", figure(a.gaming.gpu, L"%"), figure(a.other.gpu, L"%"), figure(a.peak.gpu, L"%"), false);
+  row(L"Graphics heat", figure(a.gaming.heat, L"\u00B0C"), figure(a.other.heat, L"\u00B0C"), figure(a.peak.heat, L"\u00B0C"), false);
+  row(L"Memory", size(a.gaming.memory), size(a.other.memory), size(a.peak.memory), false);
+  row(L"Graphics mem.", size(a.gaming.vram), size(a.other.vram), size(a.peak.vram), false);
+}
 inline void Painter::activity_apps(Activity const& a) {
   constexpr float W = ActivityWidth, H = ActivityHeight;
   plate({0, 56, W, 250});
@@ -421,9 +517,17 @@ inline void Painter::activity_games(Activity const& a) {
       c.text(value, {x, 110, x + 110, 136}, Align::Left, 1, true, 3);
       x += 112;
     }
-    auto note = rates(a.frames, {R + 52, 176, W - 18, 312}, 34);
-    c.text(note.empty() ? shown->when == L"Now" ? L"This session" : L"Session " + shown->when : note, {R + 18, 144, W - 200, 164}, Align::Left, note.empty() ? .6f : .9f, false, -2);
-    key_line(W - 176, 154, SeriesOne, L"Frame rate"); key_line(W - 78, 154, SeriesTwo, L"1% low");
+    std::vector<Rate> sessions; // Oldest first, as time runs.
+    for (auto p = a.plays.rbegin(); p != a.plays.rend(); ++p) if (p->fps >= 0) sessions.push_back({p->fps, p->low, p->when});
+    bool across = a.across && sessions.size() > 1;
+    if (sessions.size() > 1) for (int i = 0; i < 2; i++) {
+      Rect chip{R + 14 + i * 100.f, 140, R + 110 + i * 100.f, 166};
+      control(chip, Act::ActivityCourse, i, across == bool(i) ? .14f : .04f);
+      c.text(i ? L"All sessions" : L"Last session", chip, Align::Center, across == bool(i) ? 1 : .6f, false, -2);
+    } else c.text(shown->when == L"Now" ? L"This session" : L"Session " + shown->when, {R + 18, 144, W - 200, 164}, Align::Left, .6f, false, -2);
+    auto note = rates(across ? sessions : a.frames, {R + 52, 180, W - 18, 312}, 34);
+    if (!note.empty()) c.text(note, {R + 214, 143, W - 18, 165}, Align::Right, .9f, false, -2);
+    else { key_line(W - 176, 154, SeriesOne, L"Frame rate"); key_line(W - 78, 154, SeriesTwo, L"1% low"); }
   }
   float y = 344;
   auto row = [&](std::wstring const& a0, std::wstring const& b, std::wstring const& d, std::wstring const& e, std::wstring const& f, float alpha) {

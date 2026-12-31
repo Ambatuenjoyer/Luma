@@ -184,17 +184,9 @@ class Canvas {
   void line(std::vector<D2D1_POINT_2F> const& points, unsigned rgb, float width) {
     com_ptr<ID2D1Factory> f;
     rt->GetFactory(f.put());
-    com_ptr<ID2D1PathGeometry> path;
-    com_ptr<ID2D1GeometrySink> sink;
     com_ptr<ID2D1StrokeStyle> round;
-    check_hresult(f->CreatePathGeometry(path.put()));
-    check_hresult(path->Open(sink.put()));
-    sink->BeginFigure(points[0], D2D1_FIGURE_BEGIN_HOLLOW);
-    sink->AddLines(points.data() + 1, UINT32(points.size() - 1));
-    sink->EndFigure(D2D1_FIGURE_END_OPEN);
-    check_hresult(sink->Close());
-    check_hresult(f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, round.put()));
-    rt->DrawGeometry(path.get(), paint(rgb, 1), width, round.get());
+    check_hresult(f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr, 0, round.put()));
+    for (size_t i = 1; i < points.size(); i++) rt->DrawLine(points[i - 1], points[i], paint(rgb, 1), width, round.get());
   }
   // A bar of a chart: rounded at the end that shows the value, square where it starts. up: it grows upwards, else to the right.
   void bar(Rect r, float radius, unsigned rgb, float alpha = 1, bool up = false) {
