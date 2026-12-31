@@ -69,6 +69,16 @@ class Store(context: Context, private val vault: Vault = KeystoreVault) {
             }.toString()))
         }.apply()
 
+    /** Access to Luma Server, if the PC has one. */
+    var pass: Pass?
+        get() = runCatching {
+            val p = Json.parseToJsonElement(vault.open(file.getString("pass", null) ?: return null))
+            Pass(p["address"].text!!, p["pin"].text!!, p["token"].text!!)
+        }.getOrNull()
+        set(p) = file.edit().apply {
+            if (p == null) remove("pass") else putString("pass", vault.close(buildJsonObject { put("address", p.address); put("pin", p.pin); put("token", p.token) }.toString()))
+        }.apply()
+
     /** Null until the first deck was made. An emptied deck stays empty. */
     var deck: Deck?
         get() = file.getString("deck", null)?.let { runCatching { Deck.read(it) }.getOrNull() }

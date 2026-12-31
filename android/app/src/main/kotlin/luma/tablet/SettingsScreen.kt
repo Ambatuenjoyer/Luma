@@ -48,6 +48,7 @@ fun SettingsScreen(hub: Hub) {
                     Words(condition(hub, ticking(1000)), 15.sp, Soft, lines = 2)
                     val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "sleep" to "sleep", "scripts" to "scripts")
                     Words("May control: " + names.filter { it.first in p.scopes }.joinToString { it.second }.ifEmpty { "nothing, only look" }, 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 3)
+                    if (hub.hasServer) Words("Luma Server is connected: it shows this PC's activity while the PC is away" + (if (hub.past?.canWake == true) ", and wakes it." else "."), 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 2)
                     if (p.mac == null) Words("Waking the PC works once it was connected.", 14.sp, Soft, Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

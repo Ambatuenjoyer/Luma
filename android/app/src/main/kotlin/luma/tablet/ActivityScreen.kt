@@ -18,7 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
 import luma.link.*
 
-private enum class View(val title: String) { Now("Now"), Apps("Apps"), Games("Games") }
+private enum class View(val title: String) { Now("Now"), Apps("Apps"), Games("Games"), History("History") }
 
 /** The desktop's Activity panel, read from the same report. */
 @Composable
@@ -28,8 +28,12 @@ fun ActivityScreen(hub: Hub, sample: JsonElement? = null, start: Int = 0) = Colu
     var game by remember { mutableStateOf<String?>(null) }
     var report by remember { mutableStateOf(sample) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var span by remember { mutableIntStateOf(30) }
     val online = hub.seen.status == Status.Online
-    if (sample == null) LaunchedEffect(days, game, online, view == View.Now) {
+    val past = hub.past
+    if (sample == null) LaunchedEffect(days, game, online, view == View.Now, past) {
+        // Away, the server has the PC's last answers. They do not change, so one look is enough.
+        if (!online && past != null) { report = past.reports["$days"]; problem = null }
         while (online) {
             try { report = hub.report(days, game); problem = null }
             catch (e: LinkError) {
@@ -42,13 +46,16 @@ fun ActivityScreen(hub: Hub, sample: JsonElement? = null, start: Int = 0) = Colu
     }
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Words("Activity", 22.sp, modifier = Modifier.padding(horizontal = 6.dp))
-        Choice(View.entries.map { it to it.title }, view, Modifier.weight(1f)) { view = it }
-        if (view != View.Now) Choice(listOf(1 to "Today", 7 to "7 days", 30 to "30 days"), days) { days = it }
+        Choice(View.entries.filter { it != View.History || hub.hasServer || sample != null }.map { it to it.title }, view, Modifier.weight(1f)) { view = it }
+        if (view == View.History) Choice(listOf(30 to "30 days", 90 to "90 days", 365 to "Year"), span) { span = it }
+        else if (view != View.Now) Choice(listOf(1 to if (online || past == null) "Today" else "1 day", 7 to "7 days", 30 to "30 days"), days) { days = it }
     }
+    if (view == View.History) return@Column History(hub, span, sample)
+    if (!online && past != null) Words("The PC is away. This is from ${moment(past.at).format(java.time.format.DateTimeFormatter.ofPattern("d MMMM, HH:mm", java.util.Locale.ENGLISH))}.", 14.sp, Soft, Modifier.padding(horizontal = 6.dp))
     val r = report
     when {
         problem != null -> Words(problem!!, 16.sp, Soft, Modifier.padding(6.dp), lines = 3)
-        r == null -> Words(if (online) "Reading" else "The PC is not connected.", 16.sp, Soft, Modifier.padding(6.dp))
+        r == null -> Words(if (online) "Reading" else "The PC is not connected." + if (hub.hasServer) " Asking Luma Server." else "", 16.sp, Soft, Modifier.padding(6.dp))
         view == View.Now -> Now(r, online)
         view == View.Apps -> Apps(r, days)
         else -> Games(r) { game = it }
@@ -82,7 +89,7 @@ private fun Now(r: JsonElement, online: Boolean) = Row(Modifier.fillMaxSize(), A
                 Column {
                     Words(u["title"].text ?: "", 15.sp)
                     Words(u["text"].text ?: "", 14.sp, Soft, lines = 3)
-                    Words(if (u["open"].flag) "Now" else ago(now - (u["until"].long ?: now)), 13.sp, Faint)
+                    Words(if (u["open"].flag) (if (online) "Now" else "Then") else ago(now - (u["until"].long ?: now)), 13.sp, Faint)
                 }
             }
         }
@@ -104,11 +111,28 @@ private fun Apps(r: JsonElement, days: Int) = Row(Modifier.fillMaxSize(), Arrang
         }
     }
     val daily = r["daily"].items
-    Card(Modifier.weight(1f).fillMaxHeight(), if (days == 1) "Today" else "Per day", 20.dp) {
+    Card(Modifier.weight(1f).fillMaxHeight(), if (days == 1) "One day" else "Per day", 20.dp) {
         val total = daily.sumOf { it["seconds"].long ?: 0 }
         Words(time(total), 28.sp)
         Words("${time(daily.sumOf { it["games"].long ?: 0 })} of it in games", 14.sp, Soft)
         Spacer(Modifier.height(18.dp))
+        Columns(daily)
+        if (daily.size in 2..10) {
+            Spacer(Modifier.height(8.dp))
+            Under(daily) { it.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH) }
+        }
+        Spacer(Modifier.height(14.dp))
+        Legend("Games" to Orange, "Everything else" to Blue)
+    }
+}
+
+@Composable
+private fun Under(bars: List<JsonElement>, name: (java.time.LocalDate) -> String) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+    for (d in bars) Words(runCatching { name(java.time.LocalDate.parse(d["day"].text)) }.getOrDefault(""), 12.sp, Soft, Modifier.weight(1f), align = TextAlign.Center)
+}
+
+@Composable
+private fun ColumnScope.Columns(daily: List<JsonElement>) {
         val high = daily.maxOfOrNull { it["seconds"].number ?: 0.0 }?.coerceAtLeast(1.0) ?: 1.0
         Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(if (daily.size > 10) 3.dp else 10.dp), Alignment.Bottom) {
             for (d in daily) {
@@ -121,14 +145,65 @@ private fun Apps(r: JsonElement, days: Int) = Row(Modifier.fillMaxSize(), Arrang
                 }
             }
         }
-        if (daily.size in 2..10) {
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-                for (d in daily) Words(runCatching { java.time.LocalDate.parse(d["day"].text).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH) }.getOrDefault(""), 12.sp, Soft, Modifier.weight(1f), align = TextAlign.Center)
+}
+
+/** Months and years, which only Luma Server has. It answers whether the PC is on or not. */
+@Composable
+private fun History(hub: Hub, span: Int, sample: JsonElement?) {
+    var past by remember { mutableStateOf(sample) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    if (sample == null) LaunchedEffect(span) {
+        past = null
+        while (true) {
+            try { past = hub.history(span); problem = null } catch (e: LinkError) { problem = words(e.code) }
+            delay(if (problem != null) 10_000 else 300_000)
+        }
+    }
+    val r = past ?: return Words(problem ?: "Reading", 16.sp, Soft, Modifier.padding(6.dp))
+    val before = r["before"]["seconds"].number
+    Row(Modifier.fillMaxSize(), Arrangement.spacedBy(16.dp)) {
+        Card(Modifier.weight(1.3f).fillMaxHeight(), "Time at the PC") {
+            val total = r["now"]["seconds"].long ?: 0
+            Words(time(total), 28.sp)
+            val known = r["known"].long ?: 0
+            Words("${time(r["now"]["games"].long ?: 0)} of it in games" + if (before != null && before > 0) Math.round((total / before - 1) * 100).let { ", ${if (it > 0) "+" else ""}$it% on the $span days before" }
+                else if (known in 1 until span) ". Recorded for $known ${if (known == 1L) "day" else "days"}" else "", 14.sp, Soft, lines = 2)
+            Spacer(Modifier.height(18.dp))
+            val bars = r["bars"].items
+            Columns(bars)
+            if (bars.size in 2..14) {
+                Spacer(Modifier.height(8.dp))
+                val form = java.time.format.DateTimeFormatter.ofPattern(if (r["unit"].text == "month") "MMM" else "d MMM", java.util.Locale.ENGLISH)
+                Under(bars) { it.format(form) }
+            }
+            Spacer(Modifier.height(14.dp))
+            Legend("Games" to Orange, "Everything else" to Blue)
+        }
+        Column(Modifier.weight(1f).fillMaxHeight(), Arrangement.spacedBy(16.dp)) {
+            Card(Modifier.fillMaxWidth().weight(1f), "Changed for good", 16.dp) {
+                val all = r["findings"].items
+                if (all.isEmpty()) Words(if ((r["known"].long ?: 0) < 42) "Nothing so far. The last two weeks are compared with the months before them, which takes about six weeks of data." else "Nothing. The last two weeks are like the months before.", 15.sp, Soft, Modifier.padding(4.dp), lines = 4)
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    for (f in all) Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+                        Icon("alert-triangle", 20.dp, if (f["open"].flag) Orange else Faint)
+                        Column {
+                            Words(f["title"].text ?: "", 15.sp); Words(f["text"].text ?: "", 14.sp, Soft, lines = 2)
+                            Words(if (f["open"].flag) "Since ${f["since"].text}" else "Over", 13.sp, Faint)
+                        }
+                    }
+                }
+            }
+            Card(Modifier.fillMaxWidth().weight(1f), if (before != null) "Changed most" else "Used most", 16.dp) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    for (a in r["apps"].items) Row(Modifier.fillMaxWidth().padding(8.dp)) {
+                        Words(a["title"].text ?: "", 15.sp, modifier = Modifier.weight(1f))
+                        val now = a["seconds"].long ?: 0; val change = a["before"].long?.let { now - it }
+                        Words(if (now == 0L) "0 min" else time(now), 15.sp, Soft)
+                        if (change != null) Words(if (kotlin.math.abs(change) < 60) "same" else (if (change > 0) "+" else "−") + time(kotlin.math.abs(change)), 15.sp, modifier = Modifier.width(110.dp), align = TextAlign.End)
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(14.dp))
-        Legend("Games" to Orange, "Everything else" to Blue)
     }
 }
 

@@ -172,12 +172,44 @@ class Core(pairing: Pairing) {
     /** Tells the PC that this device is not paired any more. */
     suspend fun leave() { runInterruptible(Dispatchers.IO) { http.ask(request("self").delete().build(), 5) } }
 
+    /**
+     * Access to Luma Server, which keeps what this PC measured and is there while the PC sleeps.
+     * The PC vouches for this device, so there is nothing to type. Every call ends the access from before.
+     */
+    suspend fun pass(): Pass = runInterruptible(Dispatchers.IO) {
+        val reply = http.ask(request("pass").post(body(JsonObject(emptyMap()))).build(), 15)
+        Pass(reply["address"].text ?: throw LinkError("not_core"), reply["pin"].text ?: throw LinkError("not_core"), reply["token"].text ?: throw LinkError("not_core"))
+    }
+
     internal fun events(listener: WebSocketListener): WebSocket =
         http.newWebSocket(request("events").build(), listener)
 
     fun close() {
         http.dispatcher.cancelAll()
         // Closing writes to the network as well, which Android does not allow on the main thread.
+        http.dispatcher.executorService.run { execute { http.connectionPool.evictAll() }; shutdown() }
+    }
+}
+
+/** Access to a Luma Server. [address] is with its port. */
+data class Pass(val address: String, val pin: String, val token: String) {
+    override fun toString() = "Pass($address)"
+}
+
+/** Requests to Luma Server, all of them about the one PC that vouched for this device. */
+class Server(val pass: Pass) {
+    private val http = client(Pin(pass.pin))
+    private fun request(path: String) = Request.Builder().url(url(pass.address, path)).header("Authorization", "Bearer ${pass.token}")
+
+    /** The PC as it was when it last said something. */
+    suspend fun last(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("last").build(), 10) }
+    suspend fun history(days: Int, today: Long): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("insights?days=$days&today=$today").build(), 15) }
+    /** Sends the wake-up call from the server, which is wired as a rule. */
+    suspend fun wake() { runInterruptible(Dispatchers.IO) { http.ask(request("wake").post(body(JsonObject(emptyMap()))).build(), 10) } }
+    suspend fun leave() { runInterruptible(Dispatchers.IO) { http.ask(request("self").delete().build(), 5) } }
+
+    fun close() {
+        http.dispatcher.cancelAll()
         http.dispatcher.executorService.run { execute { http.connectionPool.evictAll() }; shutdown() }
     }
 }

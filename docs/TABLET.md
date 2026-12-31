@@ -20,7 +20,7 @@ A newer version installs over the old one: Settings, *Get the newest version*. I
 
 The button is always at the bottom of the sidebar: *Sleep PC* while it is on, *Wake PC* while it is not. Sleep asks once more on the tablet and nothing on the PC. A tablet that was paired before this existed asks the PC for that right first.
 
-The tablet sends a Wake-on-LAN packet into the home network. Nothing on the PC takes part, so it works while the PC sleeps or is off, if the PC allows it: switch on Wake-on-LAN in the BIOS and for the network card in Windows. After a full shutdown many PCs also need *fast startup* off. Wake-on-LAN over Wi-Fi often does not work. The PC tells its hardware address while connected, so the tablet has to have been connected once.
+The tablet sends a Wake-on-LAN packet into the home network. Nothing on the PC takes part, so it works while the PC sleeps or is off, if the PC allows it: switch on Wake-on-LAN in the BIOS and for the network card in Windows. After a full shutdown many PCs also need *fast startup* off. Wake-on-LAN over Wi-Fi often does not work. The PC tells its hardware address while connected, so the tablet has to have been connected once. If Luma Server is connected, the tablet asks it to send the packet too: it is usually wired, and some routers do not pass such packets on from Wi-Fi. That needs the server on the host's network, see its README.
 
 Some network cards wake the PC for any connection attempt. So the tablet does not knock while the PC sleeps. It waits until the PC says by itself that it is awake.
 
@@ -29,7 +29,7 @@ Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 ## What the screens mean
 
 - A button is lit when the PC reports that state, never because it was pressed. A tick means Core confirmed the command. A command is never sent twice, also not after a lost connection.
-- While the PC is away its last readings are not shown.
+- While the PC is away its last readings are not shown. With [Luma Server](CORE.md#luma-server) connected to the PC, Home says when it was last seen and what it was doing, Activity shows its last report with the time it is from, and **History** has months and years at any time. The tablet gets its access to the server from the PC, so there is nothing to set up on it. It has to be connected to the PC once after the server was.
 - After five minutes without a touch the tablet shows what runs on the PC: the wide picture of a Steam game fills the screen, or else the program's icon in its own colours, with the PC's readings on it. The first touch just brings the screen back. A running game keeps its picture. Without one only a clock is left after an hour, and straight away when the PC is off. In Settings the time can be changed, or the screen only dims instead.
 - Against burn-in the picture moves from side to side, and the readings change between bottom and top every six minutes.
 - The app is connected only while it is on the screen.

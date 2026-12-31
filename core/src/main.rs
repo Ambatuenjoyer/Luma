@@ -350,7 +350,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
             "host":{"name":std::env::var("COMPUTERNAME").ok(),"api":1,"core":env!("CARGO_PKG_VERSION"),"wake":null},
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
             "hardware":null,"volume":null,"media":null,"play":null,"activity":{"unusual":[]},
-            "requested":null,"observed_at":null,"apps":[],"game":null,"playing":null,"front":null,"lighting":null,
+            "requested":null,"server":null,"observed_at":null,"apps":[],"game":null,"playing":null,"front":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
                 "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","server":"disabled","unraid":"unavailable"}

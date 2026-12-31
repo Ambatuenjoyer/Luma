@@ -18,6 +18,9 @@ class App : Application() {
 /** A line at the bottom of the screen. [good] is something the PC confirmed. */
 data class Note(val text: String, val good: Boolean)
 
+/** The PC as Luma Server last heard of it. [state] and [reports] look like the PC's own, and are as old as [at]. */
+data class Past(val at: Long, val canWake: Boolean, val state: JsonElement?, val reports: JsonElement?)
+
 /** What the screens show and what they can ask for. Everything here runs on the main thread. */
 class Hub(val context: Application, val store: Store) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -54,6 +57,10 @@ class Hub(val context: Application, val store: Store) {
         runCatching { (context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createMulticastLock("luma").apply { setReferenceCounted(false) } }.getOrNull()
     }
 
+    private var server: Server? = store.pass?.let(::Server)
+    var hasServer by mutableStateOf(server != null); private set
+    var past by mutableStateOf<Past?>(null)
+
     val scopes get() = pairing?.scopes.orEmpty()
     val covers = Covers(context)
 
@@ -70,6 +77,7 @@ class Hub(val context: Application, val store: Store) {
         following = scope.launch {
             val own = link?.takeIf { it.core.pairing.id == pair.id } ?: Link(pair) { next -> scope.launch { remember(next) } }.also { link = it }
             launch(Dispatchers.Default) { own.run() }
+            launch { away() }
             var before = Status.Connecting
             own.seen.collect {
                 seen = it
@@ -87,7 +95,46 @@ class Hub(val context: Application, val store: Store) {
     private fun arrived() {
         waking = 0
         scope.launch { runCatching { load() } }
+        scope.launch { runCatching { meet() } }
     }
+
+    private fun take(pass: Pass?) {
+        if (pass?.token == server?.pass?.token && pass?.address == server?.pass?.address) return
+        server?.close()
+        server = pass?.let(::Server)
+        store.pass = pass
+        hasServer = pass != null
+        if (pass == null) past = null
+    }
+
+    /** Keeps the access to the server the PC is connected to. A PC without one ends it here as well. */
+    private suspend fun meet() {
+        val core = link?.core ?: return
+        val theirs = seen.state["server"]
+        val pin = theirs["pin"].text ?: return take(null)
+        val own = server?.pass
+        if (own?.pin != pin) take(core.pass())
+        else theirs["address"].text?.let { take(own.copy(address = it)) }
+    }
+
+    /** While the PC is away the server tells what it looked like. It is asked rarely, because nothing changes there. */
+    private suspend fun away() {
+        while (true) {
+            snapshotFlow { seen.status == Status.Offline && hasServer }.first { it }
+            try {
+                val last = server?.last()
+                past = Past(last["at"].long ?: 0, last["can_wake"].flag, last["body"]["state"], last["body"]["reports"])
+            } catch (e: LinkError) {
+                // Removed on the PC, or the server was made anew. The PC gives a new access when it is back.
+                if (e.status == 401) take(null)
+            }
+            withTimeoutOrNull(60_000) { snapshotFlow { seen.status == Status.Offline && hasServer }.first { !it } }
+        }
+    }
+
+    suspend fun history(days: Int): JsonElement = try {
+        (server ?: throw LinkError("no_server")).history(days, java.time.LocalDate.now().toEpochDay())
+    } catch (e: LinkError) { throw if (e.code == "unreachable") LinkError("server_unreachable") else e }
 
     private suspend fun load() {
         val core = link?.core ?: return
@@ -100,7 +147,9 @@ class Hub(val context: Application, val store: Store) {
         }
     }
 
+    /** From the PC, or while it is away from the server as it was then. */
     suspend fun report(days: Int, game: String?): JsonElement =
+        if (seen.status != Status.Online) past?.reports?.get("$days") ?: throw LinkError("unreachable") else
         (link ?: throw LinkError("unreachable")).core.get("activity/report?days=$days" + (game?.let { "&game=" + android.net.Uri.encode(it) } ?: ""))
 
     fun retry() { link?.retry() }
@@ -157,7 +206,9 @@ class Hub(val context: Application, val store: Store) {
         scope.launch {
             // The first packets can be lost while the network itself wakes up.
             repeat(6) {
-                try { wake(mac, pair.broadcast) } catch (e: LinkError) { note = Note(words(e.code), false); waking = 0; return@launch }
+                // From two places: this Wi-Fi may keep such packets to itself, the server is wired as a rule.
+                server?.let { launch { runCatching { it.wake() } } }
+                try { wake(mac, pair.broadcast) } catch (e: LinkError) { if (past?.canWake != true) { note = Note(words(e.code), false); waking = 0; return@launch } }
                 delay(5000)
                 if (seen.status == Status.Online || waking == 0L) return@launch
                 retry()
@@ -217,6 +268,8 @@ class Hub(val context: Application, val store: Store) {
         following?.cancel(); following = null
         // The PC should not keep a device that nobody uses. If it is not there, it can be removed on the PC.
         link?.let { old -> scope.launch { runCatching { old.core.leave() }; old.close() } }
+        server?.let { old -> scope.launch { runCatching { old.leave() }; old.close() } }
+        server = null; store.pass = null; hasServer = false; past = null
         link = null; icon = null; sleepy = false
         store.pairing = null; pairing = null
         seen = Seen(); games = null; scripts = emptyList(); waking = 0

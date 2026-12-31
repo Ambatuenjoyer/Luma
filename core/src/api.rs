@@ -151,6 +151,14 @@ async fn leave(State(core): State<Core>, Extension(client): Extension<Client>) -
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// Access to Luma Server for a tablet, so that it sees something while this PC sleeps.
+async fn pass(State(core): State<Core>, Extension(client): Extension<Client>) -> Response {
+    if !client.network || !client.permits("read") {
+        return reject(StatusCode::FORBIDDEN, "read_required");
+    }
+    server::pass(&core, &client.id).await
+}
+
 async fn remove(core: &Core, key: String) -> bool {
     let id = key.clone();
     let gone = matches!(
@@ -167,6 +175,7 @@ async fn remove(core: &Core, key: String) -> bool {
     );
     if gone {
         core.change("device.revoked", json!(id), |_| {});
+        core.server.send_now(); // It is the server's turn to forget the device.
     }
     gone
 }
@@ -200,6 +209,10 @@ async fn command(
             StatusCode::BAD_REQUEST,
             "invalid_parameters_or_confirmation",
         );
+    }
+    if cmd.op == commands::Op::Sleep {
+        // The last chance to say what this PC looked like. It does not keep it awake for long.
+        let _ = tokio::time::timeout(Duration::from_millis(1500), server::say_goodbye(&core)).await;
     }
     Json(commands::execute(&core, cmd).await).into_response()
 }
@@ -293,6 +306,7 @@ pub fn router(core: Core) -> Router {
         .route("/v1/devices",post(pair))
         .route("/v1/devices/{id}",delete(revoke))
         .route("/v1/self",delete(leave))
+        .route("/v1/pass",post(pass))
         .route("/v1/icon/{name}",get(icon))
         .route("/v1/events",get(stream))
         .route("/v1/games",get(||async{
