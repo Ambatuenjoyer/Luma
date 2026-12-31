@@ -471,7 +471,7 @@ namespace GoveeDreamView
         // A strip that is streaming answers nothing else, but it is clearly there.
         private bool Online(LightDevice d) => d.Usb ? _usb?.Find(d.Id)?.Present == true : DateTime.UtcNow - d.Seen < TimeSpan.FromSeconds(30) || (_ambient != null && _ambient.ActiveIp == d.Ip);
 
-        // The tray menu can start the stream too, and starting takes a few seconds.
+        // The stream also starts by itself, after sleep for example, and starting takes a few seconds.
         private bool Following(LightDevice d) => (Moving(d) && d.Look.Ambient) || _ambient != null && (_ambient.ActiveIp == d.Ip || (d.Look.Ambient && d.Touched.AddSeconds(10) > DateTime.UtcNow));
 
         private void Refresh()
