@@ -13,7 +13,7 @@ public static class Pace {
  public static long[] Answers(string file,int ms){
   IntPtr hub=FindWindowW("LumaHub",null),r;if(hub==IntPtr.Zero)throw new Exception("Luma is not running");
   bool stop=false;Thread t=null;Exception wrong=null;
-  if(file!=null){t=new Thread(()=>{try{var part=new byte[262144];using(var f=new FileStream(file,FileMode.Create,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))while(!stop){f.Write(part,0,part.Length);f.Flush();Thread.Sleep(30);}}catch(Exception x){wrong=x;}});t.Start();}
+  if(!string.IsNullOrEmpty(file)){t=new Thread(()=>{try{var part=new byte[262144];using(var f=new FileStream(file,FileMode.Create,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))while(!stop){f.Write(part,0,part.Length);f.Flush();Thread.Sleep(30);}}catch(Exception x){wrong=x;}});t.Start();}
   long worst=0,slow=0;var all=Stopwatch.StartNew();
   while(all.ElapsedMilliseconds<ms){var one=Stopwatch.StartNew();SendMessageTimeoutW(hub,0,IntPtr.Zero,IntPtr.Zero,0,20000,out r);long w=one.ElapsedMilliseconds;worst=Math.Max(worst,w);if(w>15)slow+=w;Thread.Sleep(5);}
   long total=all.ElapsedMilliseconds;stop=true;if(t!=null)t.Join();if(wrong!=null)throw new Exception("cannot write: "+wrong.Message);return new long[]{worst,slow*100/total};
