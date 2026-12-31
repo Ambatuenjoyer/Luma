@@ -49,6 +49,12 @@ fun SettingsScreen(hub: Hub) {
                     val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "sleep" to "sleep", "scripts" to "scripts")
                     Words("May control: " + names.filter { it.first in p.scopes }.joinToString { it.second }.ifEmpty { "nothing, only look" }, 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 3)
                     if (hub.hasServer) Words("Luma Server is connected: it shows this PC's activity while the PC is away" + (if (hub.past?.canWake == true) ", and wakes it." else "."), 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 2)
+                    hub.kept?.let { (at, deck) ->
+                        Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                            Words("Luma Server has another stream deck, from ${moment(at).format(date)}.", 14.sp, Soft, Modifier.weight(1f), lines = 2)
+                            Push("Use it", icon = "layout-grid") { hub.kept = hub.deck?.let { System.currentTimeMillis() to it }; hub.save(deck) }
+                        }
+                    }
                     if (p.mac == null) Words("Waking the PC works once it was connected.", 14.sp, Soft, Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -79,6 +85,10 @@ fun SettingsScreen(hub: Hub) {
             Words("Stay on while charging", 16.sp)
             Words("On battery the tablet turns itself off as set in Android.", 14.sp, Soft, lines = 2)
             Choice(listOf(true to "Yes", false to "No"), o.awake, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(awake = it)) }
+            Spacer(Modifier.height(14.dp))
+            Words("Say when something is unusual", 16.sp)
+            Words("Such as a hot graphics card, a full drive or a program that takes far more than usual.", 14.sp, Soft, lines = 2)
+            Choice(listOf(true to "Yes", false to "No"), o.alerts, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(alerts = it)) }
             Spacer(Modifier.height(14.dp))
             Words("Pictures of games", 16.sp)
             Words("Loaded from Steam, which thereby sees which games are asked for.", 14.sp, Soft, lines = 2)

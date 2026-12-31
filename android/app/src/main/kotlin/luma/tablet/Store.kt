@@ -50,6 +50,8 @@ data class Options(
     val covers: Boolean = true,
     /** Show what runs on the PC when nobody touches the tablet. */
     val picture: Boolean = true,
+    /** Say so when something on the PC is unusual. */
+    val alerts: Boolean = true,
 )
 
 class Store(context: Context, private val vault: Vault = KeystoreVault) {
@@ -84,7 +86,12 @@ class Store(context: Context, private val vault: Vault = KeystoreVault) {
         get() = file.getString("deck", null)?.let { runCatching { Deck.read(it) }.getOrNull() }
         set(d) = file.edit().putString("deck", d?.write()).apply()
 
+    /** The newest of the PC's alerts that somebody has put away here. Core counts them upwards. */
+    var heard: Long
+        get() = file.getLong("heard", 0)
+        set(id) = file.edit().putLong("heard", id).apply()
+
     var options: Options
-        get() = Options(file.getInt("dim", 5), file.getBoolean("awake", true), file.getBoolean("covers", true), file.getBoolean("picture", true))
-        set(o) = file.edit().putInt("dim", o.dim).putBoolean("awake", o.awake).putBoolean("covers", o.covers).putBoolean("picture", o.picture).apply()
+        get() = Options(file.getInt("dim", 5), file.getBoolean("awake", true), file.getBoolean("covers", true), file.getBoolean("picture", true), file.getBoolean("alerts", true))
+        set(o) = file.edit().putInt("dim", o.dim).putBoolean("awake", o.awake).putBoolean("covers", o.covers).putBoolean("picture", o.picture).putBoolean("alerts", o.alerts).apply()
 }

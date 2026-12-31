@@ -155,7 +155,7 @@ namespace GoveeDreamView
         public Dictionary<string, object> Handle(Dictionary<string, object> q)
         {
             var op = Str(q, "op");
-            if (op.StartsWith("setup") && q.TryGetValue("id", out var about) && about is string page && (page.StartsWith("devices") || page.StartsWith("displays") || page == "server"))
+            if (op.StartsWith("setup") && q.TryGetValue("id", out var about) && about is string page && (page.StartsWith("devices") || page.StartsWith("displays") || page.StartsWith("server") || page.StartsWith("rules")))
                 return (Pages ?? throw new InvalidOperationException("These settings are not available."))(q);
             if (op.StartsWith("setup")) return (Settings ?? throw new InvalidOperationException("Settings are not available.")).Handle(q); // not under the lock: it may wait for a file
             if (op.StartsWith("effect") && op != "effect.all" || op == "event") return Effects(op, q);

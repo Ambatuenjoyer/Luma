@@ -66,6 +66,7 @@ mod desktop;
 mod frames;
 mod games;
 mod hardware;
+mod journal;
 mod modules;
 mod playback;
 mod remote;
@@ -73,6 +74,7 @@ mod displays;
 mod scripts;
 mod server;
 mod settings;
+mod setup;
 mod monarch_windows;
 
 mod diagnostics {
@@ -353,7 +355,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
             "requested":null,"server":null,"observed_at":null,"apps":[],"game":null,"playing":null,"front":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
-                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","server":"disabled","unraid":"unavailable"}
+                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","server":"disabled","journal":"starting","unraid":"unavailable"}
         }}))),
     };
     activity::restore(&core).await?;

@@ -95,6 +95,48 @@ class ScreensTest {
         rule.onNodeWithText("The PC is away", substring = true).assertExists()
         rule.onNodeWithText("Running when the PC was last seen").assertExists()
     }
+    @Test fun alerts() {
+        val hub = paired()
+        hub.seen = Seen(Status.Online, JsonObject(state.jsonObject + ("activity" to Json.parseToJsonElement("""{"unusual":[
+            {"id":4,"title":"Graphics card","text":"Graphics card at 84°C, usually 67°C","open":true},{"id":3,"title":"Drive D:","text":"Only 8.2 GB of 931.5 GB free","open":true},
+            {"id":2,"title":"Firefox","text":"Uses 9.1 GB of memory, usually 2.3 GB","open":false}]}"""))))
+        var quiet by mutableStateOf(Quiet.No)
+        picture("alerts") { Everything(hub, Tab.Home, quiet) {} }
+        rule.onNodeWithText("Drive D:").assertExists(); rule.onNodeWithText("Firefox").assertDoesNotExist()
+        quiet = Quiet.Show; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Drive D:").assertExists()
+        hub.putAway(); rule.waitForIdle(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Drive D:").assertDoesNotExist()
+        assertEquals(4, hub.store.heard)
+    }
+    @Test fun keptDeck() {
+        val hub = away().also { it.kept = now - 86_400_000 to it.deck!! }
+        picture("settings-deck") { Everything(hub, Tab.Settings, Quiet.No) {} }
+        rule.onNodeWithText("Use it").assertExists()
+    }
+    @Test fun activityTimeline() {
+        val day = 86_400_000L
+        picture("activity-timeline") { ActivityScreen(paired(), Json.parseToJsonElement("""{"recap":{"seconds":131000,"games_seconds":62000,"before":{"seconds":112000},
+            "daily":[${(0..6).joinToString { """{"day":"2026-12-${21 + it}","seconds":${9000 + it * 3000},"games":${it * 1800}}""" }}],
+            "changed":[{"title":"Sample game","fps":81,"was":118,"slower":true,"since":"graphics driver 566.36"}],"crashes":2,"power_losses":1,
+            "games":[{"title":"Sample game","seconds":51000,"fps":84,"usual":118}],"apps":[{"title":"Firefox","seconds":34800}]},
+            "timeline":[{"at":${now - day},"kind":"game","title":"Sample game","text":"2 h 5 min, 82 fps"},{"at":${now - 2 * day},"kind":"crash","title":"Sample game","text":"Crashed in nvwgf2umx.dll"},
+            {"at":${now - 3 * day},"kind":"driver","title":"NVIDIA GeForce RTX 4070 Ti","text":"Updated to 566.36, was 561.09"}]}"""), 4) }
+        rule.onNodeWithText("2 crashes").assertExists(); rule.onNodeWithText("Crashed in nvwgf2umx.dll").assertExists()
+    }
+    @Test fun house() {
+        val hub = away(); val tb = 1L shl 40
+        fun drive(name: String, kind: String, t: Int?, used: Double?, total: Double?, ok: Boolean = true) =
+            """{"name":"$name","kind":"$kind","ok":$ok,"temperature":$t,"hot":${(t ?: 0) >= 45},"asleep":${t == null},"used":${used?.times(tb)},"total":${total?.times(tb)}}"""
+        hub.house = Json.parseToJsonElement("""{"at":$now,"unraid":{"state":"STARTED","used":${9.4 * tb},"total":${14.5 * tb},"check":37.0,"drives":[
+            ${drive("parity", "PARITY", 46, null, null)},${drive("disk1", "DATA", 34, 5.1, 7.3)},${drive("disk2", "DATA", null, 4.3, 7.3)},${drive("disk3", "DATA", 33, 1.0, 3.6, false)},${drive("cache", "CACHE", 41, .3, .9)}],
+            "containers":[{"name":"backup","running":false,"text":"Exited (0) 3 days ago"},{"name":"luma-server","running":true,"text":"Up 2 days (healthy)"},{"name":"plex","running":true,"text":"Up 9 days"}]},
+            "services":[{"name":"Router","up":true,"ms":2,"since":${now - 9_000_000_000},"away":0,"outages":0},{"name":"Home Assistant","up":false,"ms":null,"since":${now - 4_000_000},"away":4000,"outages":1},
+            {"name":"Plex","up":true,"ms":14,"since":${now - 90_000_000},"away":780,"outages":1}]}""")
+        picture("house") { Everything(hub, Tab.Server, Quiet.No) {} }
+        rule.onNodeWithText("2 of 3 running", substring = true).assertExists()
+        rule.onNodeWithText("Has not answered for", substring = true).assertExists()
+    }
     @Test fun activityHistory() = picture("activity-history") { ActivityScreen(paired(), history, 3) }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {

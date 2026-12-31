@@ -109,6 +109,12 @@ Assert-True (@($report.daily).Count -eq 7 -and $report.hardware.memory.total -gt
 Assert-True (@($report.now.apps | Where-Object {$_.memory -gt 0}).Count -gt 0) 'programs that run, with their memory'
 Expect-Code 400 {Invoke-RestMethod "$base/activity/report?days=0" -Headers $reader}
 Expect-Code 401 {Invoke-RestMethod "$base/activity/unusual"}
+$recap = Invoke-RestMethod "$base/activity/recap?week=0" -Headers $reader
+Assert-True (@($recap.daily).Count -eq 7) 'a week in short'
+Expect-Code 400 {Invoke-RestMethod "$base/activity/recap?week=11" -Headers $reader}
+$null = Invoke-RestMethod "$base/activity/timeline?kind=games" -Headers $reader
+Expect-Code 400 {Invoke-RestMethod "$base/activity/timeline?kind=other" -Headers $reader}
+Expect-Code 401 {Invoke-RestMethod "$base/activity/timeline"}
 # Luma Server, which this machine does not have.
 Assert-True (!(Invoke-RestMethod "$base/server" -Headers $owner).connected) 'no analytics server until one is connected'
 Expect-Code 403 {Invoke-RestMethod "$base/server" -Headers $reader}
@@ -198,6 +204,18 @@ $page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$true}}
 Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'and on again'
 Assert-True ((Ask-Pages @{op='setup.do';id='devices';key='nothing'}).error) 'unknown buttons are refused'
 Assert-True ([bool](Row (Ask-Pages @{op='setup';id='server'}) 'connect')) 'the page of the analytics server offers to connect'
+# Games and rules: made with the page, carried out by Core.
+[void](Ask-Pages @{op='setup.do';id='rules';key='game'})
+[void](Ask-Pages @{op='setup.do';id='rules.pick:game:trigger';key='pick:time'})
+$at=(Get-Date).AddMinutes(2)
+[void](Ask-Pages @{op='setup.set';id='rules.one:game';values=@{hour=$at.Hour}})
+$page=Ask-Pages @{op='setup.set';id='rules.one:game';values=@{minute=$at.Minute}}
+Assert-True ($page.title -eq "At $($at.ToString('HH:mm'))") "a rule gets its time: $($page.title)"
+for($i=0;$i -lt 160;$i++){ $ran=(Invoke-RestMethod "$base/routines/history" -Headers $owner)|Where-Object id -eq 'game';if($ran){break};Start-Sleep 1 }
+Assert-True ($ran.status -eq 'completed') 'and runs at that time'
+Assert-True ([bool]((Invoke-RestMethod "$base/routines" -Headers $owner)|Where-Object id -eq 'game')) 'the rule is in the list'
+[void](Ask-Pages @{op='setup.do';id='rules.one:game';key='delete'})
+Assert-True (!((Invoke-RestMethod "$base/routines" -Headers $owner)|Where-Object id -eq 'game')) 'a rule can be deleted'
 # A picture of the menu these pages belong to, for the pictures of the run.
 Add-Type -AssemblyName System.Drawing,System.Windows.Forms
 $shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
@@ -329,4 +347,6 @@ for($i=0;$i -lt 60;$i++){
 }
 "measured: $($measured | ConvertTo-Json -Compress)"
 Assert-True ($measured.Count -gt 0 -and $measured[-1].memory -gt 0 -and $trend.step -eq 600000) 'the load of the PC over the day'
+python tests\setup.py $token
+if($LASTEXITCODE){throw 'A copy of the setup could not be put back'}
 'Core API checks passed'

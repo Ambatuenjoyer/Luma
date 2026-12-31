@@ -15,7 +15,7 @@ enum class Act {
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
   Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, MediaBack, MediaSkip,
-  Activity, ActivityTab, ActivitySpan, ActivityGame, ActivityMark, ActivityAllow, ActivityCourse, // Mark: a place in a chart, only for pointing at
+  Activity, ActivityTab, ActivitySpan, ActivitySort, ActivityGame, ActivityMark, ActivityAllow, ActivityCourse, // Mark: a place in a chart, only for pointing at
   LumaSettings, LumaSetting, // The settings of Luma itself; Settings is the one of Windows.
   Lock, Sleep, SignOut, Restart, Shutdown, App
 };
@@ -80,10 +80,21 @@ struct Past {
   std::vector<Shift> apps;
   std::vector<Finding> findings;
 };
+// What happened on this PC, and a week of it.
+struct Happening { std::wstring title, text, when, kind; };
+struct Week {
+  bool ready = false, failed = false;
+  double seconds = 0, games = 0, before = -1;
+  std::vector<Workday> days;
+  std::vector<std::wstring> lines; // What there is to say, the worst first. A leading ! marks what is not good.
+  std::vector<Happening> events;
+};
 struct Activity {
   bool online = false, asked = false, granted = false; // granted: the right to read frame rates was just given
   int tab = 0, days = 7, span = 30; // span: the days of the History tab
   Past past;
+  int ago = 1, sort = 0; // Timeline: which week, 0 is this one, and which kinds
+  Week week;
   std::wstring fps, game; // fps: ready, denied, missing or failed; game: the one shown
   double cpu = -1, gpu = -1, heat = -1, memory = -1, memory_all = -1, vram = -1, vram_all = -1;
   std::vector<Used> now, apps;
@@ -839,7 +850,7 @@ class Painter {
   void activity_now(Activity const& a);
   void activity_apps(Activity const& a);
   void activity_games(Activity const& a);
-  void activity_history(Activity const& a);
+  void activity_history(Activity const& a); void activity_week(Activity const& a);
   void workdays(std::vector<Workday> const& all, Rect r, int every);
   void used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time);
   void activity_performance(Activity const& a);
@@ -1263,12 +1274,12 @@ class Painter {
     chip({Pad, y + 8, FlyoutWidth - Pad, y + 42}, m.fx.light.empty() ? L"Back to the effect's own settings" : L"Use the shared settings again", false, Act::EffectDefaults, 0);
   }
   // Everything about Luma that can be set, in one place. Shell::luma_setting opens the rows.
-  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"}, {L"\xE968", L"Analytics server"},
+  static constexpr struct { wchar_t const *glyph, *name; } LumaRows[] = {{icon::Bulb, L"Lighting"}, {icon::Monitor, L"Displays"}, {L"\xE8EA", L"Tablet and phone"}, {L"\xE7FC", L"Games and rules"}, {L"\xE968", L"Analytics server"},
     {L"\1\xEA76", L"Weather"}, {L"\xE895", L"Look for updates"}, {icon::Gear, L"Windows settings"}};
   void luma_settings(Model const& m) {
     title(L"Luma settings");
     bool gif = std::any_of(m.lights.begin(), m.lights.end(), [](auto& l) { return l.screen; });
-    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma", L"Keeps the activity for good",
+    std::wstring const hints[] = {gif ? L"Keyboard GIF, screen colors" : L"How lights follow the screen", L"Profiles for desk and TV, sound output", L"Pair a device with Luma", L"What happens by itself", L"Keeps the activity for good",
       m.weather.place.empty() ? L"Choose your town" : m.weather.place, m.version, L"Everything that is not Luma's"};
     static_assert(std::size(hints) == std::size(LumaRows));
     float y = 52;

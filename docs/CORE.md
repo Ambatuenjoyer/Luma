@@ -54,9 +54,14 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity | read | Latest 100 foreground or game session rows and latest 100 rows of load |
 | GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
 | GET /activity/unusual | read | Only what is unusual |
+| GET /activity/timeline | read | Sessions, updates, crashes and unusual things, newest first. See Timeline |
+| GET /activity/recap | read | One week in short |
 | GET /activity/history | read | Months and years, from Luma Server. See below |
 | GET, PUT or DELETE /server | owner | Connection to Luma Server: state, connect with `{"address":"192.168.1.5","code":"…"}`, or disconnect |
 | POST /server/send | owner | Send now instead of within five minutes |
+| GET or POST /setup | owner | Copies of the setup on Luma Server, or make one now. See below |
+| GET /setup/{id} | owner | What is in a copy |
+| POST /setup/{id}/restore | owner | Put it back, `{"programs":false}` |
 | POST /pass | read, paired devices only | Access of its own to Luma Server, for the time in which the PC is away. See below |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
@@ -164,7 +169,22 @@ POST a routine such as
 {"id":"game-lights","trigger":"game.started","game":"ExampleGame","steps":[{"op":"lighting.apply","id":"f8a94b32"}]}
 ```
 
-Triggers are manual, game.started, game.ended and system.resume. Optional game and scene filters match current observations. Each run has 1–16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
+Luma's settings make these as well, under **Games and rules**. The trigger and what narrows it:
+
+| Field | Meaning |
+| --- | --- |
+| `trigger` | `manual`, `game.started`, `game.ended`, `system.resume`, `unusual` (a new entry under [What counts as unusual](#what-counts-as-unusual)) or `time` |
+| `time` | With the trigger `time`: `"18:30"` by the clock of the PC. A time that passes while the PC sleeps is left out |
+| `game` | An `id` from `GET /games` or the name of the program. Without a game trigger it means the game that runs now |
+| `days` | `[6,7]` for the weekend, 1 is Monday. Without it every day |
+| `from`, `to` | Only between these times, `"22:00"` to `"07:00"` also works |
+| `scene`, `profile` | Only while this is the scene of the lights or the display profile |
+| `off`, `name` | Keep it but leave it out, and what to call it |
+| `back` | With `game.started`: once that game is over, the display profile, the sound output, the scene and the volume go back to what they were before |
+
+With `back` Core notes what was there before each step, also across a restart. It puts back only what is still as the rule left it, so whatever you changed during the game stays. A display arrangement that is not saved as a profile cannot be brought back, so save the usual one too. When one game follows another, the first one's settings are put back before the second one's are made.
+
+Each run has up to 16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
 
 ## Activity
 
@@ -206,6 +226,19 @@ An entry says that something differs, not why. A new graphics setting lowers the
 
 A program counts as a game once it is in front, if it was started from the library folder of a shop (Steam, GOG, Epic, Xbox, EA, Ubisoft, Riot, Rockstar, Amazon, itch), is Minecraft or RuneLite, or is on the list of games that Windows keeps for its Game Bar. Launchers and known tools from those folders do not count. It stays the game until it closes or another game comes to the front. The list of Windows is in `HKCU\System\GameConfigStore`, which Microsoft does not document.
 
+The graphics card is judged as a whole too: five minutes at 80% load or more and at least 4 °C hotter than in 98% of such minutes of the last two weeks. A built-in drive counts as full below 5% or 10 GB, but not while 50 GB are free, and is announced once a week at most. `state.hardware.drives` has the free and the total bytes of each.
+
+### Timeline and week
+
+`GET /activity/timeline` lists what happened: `at`, `until`, `kind`, `title`, `text`. `kind=games|updates|crashes|unusual` narrows it, `search` looks in the titles, `limit` is 1 to 200, and `before` takes the `at` of the last entry for the next page.
+
+- Core compares the versions of the graphics driver, Windows and the installed Steam games with those it saw last. What it finds on its first run is the starting point, not an update. Games from other shops are not covered.
+- Crashes and programs that stopped answering come from Windows' Application log, and the PC going off without shutting down from its System log. A blue screen looks the same as a power cut there.
+
+`GET /activity/recap?week=1` is one week from Monday, 0 the current one, up to 10: time and games per day and of the week before, the most used games and apps, crashes, updates, and in `changed` games whose frame rate differs since an update of the driver, Windows or the game itself. That says when it changed, not that the update is the cause.
+
+Both work without Luma Server. These entries are kept for two years.
+
 Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted. It leaves the PC only for a Luma Server that you connect.
 
 ## Luma Server
@@ -222,6 +255,18 @@ To connect, copy the line `luma-server ADDRESS:17645 CODE` from the log of the c
 `GET /server` returns `connected`, `address`, `last` (the last time everything was sent), `waiting` (rows still to send) and `error`, which is null, `server_unreachable` or `access_ended`. A failed PUT returns 400 `invalid_address_or_code`, or 502 with `wrong_or_used_code`, `not_a_luma_server` or `server_unreachable`.
 
 `GET /activity/history?days=365` passes on what the server makes of 1 to 3660 days: `bars` with the time per day, week or month and the games in it, the time of the same span before, `apps` with both times, and `findings`. It answers 404 `no_server` or 502 `server_unreachable`, and repeats an answer for up to a minute. The **History** tab of the panel shows it.
+
+### Copies of the setup
+
+While a server is connected, Core sends it a copy of the setup whenever something in it has changed, looked at every five minutes: pinned apps, order of the shelf, Start, place for the weather, calendar entries, plugins, settings of the lights with their scenes and imported effects, display profiles, Core's settings, routines, and the lists `apps.json` and `scripts.json`. Never in it are keys, paired devices and the access to the server. Files over 1 MB are left out and named in `left_out`.
+
+`POST /setup/{id}/restore` checks the whole copy first and refuses it with 422 `unusable_copy` if anything in it is damaged or does not belong there. It answers 202, saves what is there now as a copy of its own, closes the Desktop and Luma Agent, writes, and starts both again. `GET /setup` has the `copies` and in `restored` how the last one went. Files that a copy does not have stay as they are.
+
+Programs that a tablet or a click could start (`apps.json`, `scripts.json`, plugins) are put back only with `"programs":true`. The page in the settings lists them first, because they come from outside this PC.
+
+A new Windows is a new PC to the server, so every connected PC sees the copies of all of them. If the mainboard is the same one, by a hash of its serial number, and the old Windows was not heard from since, the server continues its history for the new one.
+
+Paired tablets leave a copy of their stream deck there as well. A tablet that was set up anew offers it in its settings.
 
 ### For tablets while the PC is away
 

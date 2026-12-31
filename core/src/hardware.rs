@@ -153,6 +153,7 @@ struct Sampler {
     times: Option<(u64, u64)>,
     engines: activity::Rows,
     owned: activity::Rows,
+    drives: Drives,
 }
 
 impl Sampler {
@@ -163,6 +164,7 @@ impl Sampler {
             times: None,
             engines: vec![],
             owned: vec![],
+            drives: Drives::default(),
         }
     }
 
@@ -205,7 +207,55 @@ impl Sampler {
             json!({"name":card.name,"percent":round(percent),"temperature":round(temperature(card.luid)),
                 "memory_used":used,"memory_total":card.memory})
         });
-        json!({"at":now(),"cpu":{"percent":round(self.processor()),"temperature":null},"memory":memory,"gpu":gpu})
+        json!({"at":now(),"cpu":{"percent":round(self.processor()),"temperature":null},"memory":memory,"gpu":gpu,"drives":self.drives.look()})
+    }
+}
+
+/// The same card's name and its driver, as its maker counts: Nvidia hides 566.36 in 32.0.15.6636.
+pub fn driver() -> Option<(String, String)> {
+    use windows::core::Interface;
+    let name = card()?.name;
+    let raw = unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        (0..16).map_while(|i| factory.EnumAdapters1(i).ok())
+            .find(|a| a.GetDesc1().is_ok_and(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0') == name))?
+            .CheckInterfaceSupport(&windows::Win32::Graphics::Dxgi::IDXGIDevice::IID).ok()? as u64
+    };
+    Some((name.clone(), driver_version(&name, raw)))
+}
+
+fn driver_version(card: &str, raw: u64) -> String {
+    let [a, b, c, d] = [48, 32, 16, 0].map(|s| raw >> s & 0xFFFF);
+    let short = (c % 10) * 10_000 + d;
+    if card.to_lowercase().contains("nvidia") { format!("{}.{:02}", short / 100, short % 100) } else { format!("{a}.{b}.{c}.{d}") }
+}
+
+#[test]
+fn version_of_the_driver() {
+    let raw = 32 << 48 | 15 << 16 | 6636;
+    assert_eq!((driver_version("NVIDIA GeForce", raw), driver_version("Radeon", raw)), ("566.36".into(), "32.0.15.6636".into()));
+}
+
+/// The space on the drives that are built in. Asking does not wake a disk, but once a minute is plenty.
+#[derive(Default)]
+struct Drives(Option<std::time::Instant>, Value);
+
+impl Drives {
+    fn look(&mut self) -> Value {
+        use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+        const BUILT_IN: u32 = 3;
+        if self.0.is_none_or(|t| t.elapsed() >= Duration::from_secs(50)) {
+            let there = unsafe { GetLogicalDrives() };
+            let all: Vec<Value> = (0..26u8).filter(|i| there & (1 << i) != 0).filter_map(|i| {
+                let name = format!("{}:", (b'A' + i) as char);
+                let path: Vec<u16> = format!("{name}\\\0").encode_utf16().collect();
+                let (mut free, mut total) = (0u64, 0u64);
+                let known = unsafe { GetDriveTypeW(path.as_ptr()) == BUILT_IN && GetDiskFreeSpaceExW(path.as_ptr(), std::ptr::null_mut(), &mut total, &mut free) != 0 };
+                (known && total > 0).then(|| json!({"name":name,"free":free,"total":total}))
+            }).collect();
+            *self = Self(Some(std::time::Instant::now()), json!(all));
+        }
+        self.1.clone()
     }
 }
 
@@ -251,6 +301,12 @@ pub fn set_volume(core: &Core, cmd: &commands::Command) -> Value {
     let level = volume();
     publish_volume(core, level.clone());
     level.unwrap_or_else(|| json!({"error":"no_audio_output"}))
+}
+
+/// The volume of the output in use now. The state may still have that of the one before.
+pub async fn listen_again(core: &Core) {
+    let core = core.clone();
+    let _ = tokio::task::spawn_blocking(move || publish_volume(&core, volume())).await;
 }
 
 fn publish_volume(core: &Core, level: Option<Value>) {

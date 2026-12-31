@@ -31,7 +31,7 @@ import luma.link.*
 import java.time.format.DateTimeFormatter
 
 enum class Tab(val title: String, val icon: String) {
-    Home("Home", "home"), Deck("Deck", "layout-grid"), Games("Games", "device-gamepad-2"), Activity("Activity", "activity"), Apps("Apps", "apps"), Settings("Settings", "settings")
+    Home("Home", "home"), Deck("Deck", "layout-grid"), Games("Games", "device-gamepad-2"), Activity("Activity", "activity"), Server("Server", "server"), Apps("Apps", "apps"), Settings("Settings", "settings")
 }
 
 /**
@@ -117,7 +117,10 @@ fun shift(minute: Long): Pair<Int, Int> = listOf(0 to 0, 2 to 1, 4 to 2, 3 to 4,
 fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifier.fillMaxSize().background(Ground)) {
     val minute = ticking(60_000) / 60_000
     if (quiet == Quiet.Rest) return@Box Rest(hub, minute)
-    if (quiet == Quiet.Show) return@Box Showcase(hub, minute)
+    if (quiet == Quiet.Show) {
+        Showcase(hub, minute)
+        return@Box Alerts(hub, Modifier.align(Alignment.TopCenter).padding(top = 28.dp))
+    }
     val (x, y) = shift(minute)
     Box(Modifier.fillMaxSize().padding(20.dp).offset(x.dp, y.dp)) {
         if (hub.pairing == null) {
@@ -126,7 +129,7 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
             Box(Modifier.align(Alignment.TopEnd)) { Push(if (tab == Tab.Apps) "Back" else "Tablet apps", icon = if (tab == Tab.Apps) "chevron-left" else "apps") { go(if (tab == Tab.Apps) Tab.Home else Tab.Apps) } }
         } else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(20.dp)) {
             Column(Modifier.width(84.dp).fillMaxHeight()) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { for (t in Tab.entries) Column(Modifier.fillMaxWidth().height(76.dp).semantics { selected = t == tab; contentDescription = t.title }.touch(label = t.title, rest = if (t == tab) Raised else Ground) { go(t) },
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { for (t in Tab.entries) if (t != Tab.Server || hub.house != null) Column(Modifier.fillMaxWidth().height(76.dp).semantics { selected = t == tab; contentDescription = t.title }.touch(label = t.title, rest = if (t == tab) Raised else Ground) { go(t) },
                     Arrangement.Center, Alignment.CenterHorizontally) {
                     Icon(t.icon, 26.dp, if (t == tab) Ink else Soft); Spacer(Modifier.height(6.dp)); Words(t.title, 12.sp, if (t == tab) Ink else Soft)
                 } }
@@ -138,6 +141,7 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
                     Tab.Deck -> DeckScreen(hub)
                     Tab.Games -> Games(hub)
                     Tab.Activity -> ActivityScreen(hub)
+                    Tab.Server -> HouseScreen(hub)
                     Tab.Apps -> TabletApps()
                     Tab.Settings -> SettingsScreen(hub)
                 }
@@ -148,12 +152,27 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
             Push("Sleep", Modifier.weight(1f), "moon", strong = true) { hub.sleepPc() }
         }
         if (hub.pairing != null && hub.asking) Box(Modifier.fillMaxSize().touch(label = "Behind") { }.background(Ground.copy(alpha = .75f)), Alignment.Center) { Card(pad = 32.dp) { Asking(hub) } }
+        Alerts(hub, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
         hub.note?.let { note ->
             LaunchedEffect(note) { delay(5000); if (hub.note == note) hub.note = null }
             Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).widthIn(max = 720.dp).touch(label = "Close", rest = Lifted) { hub.note = null }.padding(20.dp, 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Icon(if (note.good) "check" else "alert-triangle", 20.dp, if (note.good) Good else Bad); Words(note.text, 15.sp, lines = 3)
             }
         }
+    }
+}
+
+/** Stays until somebody touches it or it is over, so that it is still there after a long game. */
+@Composable
+private fun Alerts(hub: Hub, modifier: Modifier) {
+    val all = hub.alerts
+    if (all.isEmpty()) return
+    Row(modifier.widthIn(max = 720.dp).touch(label = "Put away", rest = Lifted) { hub.putAway() }.padding(20.dp, 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Icon("alert-triangle", 22.dp, Orange)
+        Column(Modifier.weight(1f, false)) {
+            for (a in all.take(3)) { Words(a["title"].text ?: "", 15.sp); Words(a["text"].text ?: "", 14.sp, Soft, lines = 2) }
+        }
+        Icon("x", 18.dp, Faint)
     }
 }
 

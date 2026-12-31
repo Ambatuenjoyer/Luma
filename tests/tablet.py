@@ -79,9 +79,10 @@ def identity():
 def keep(pc):
     """A stand-in for Luma Server, which is there while the PC is not."""
     context, pin = identity()
-    pc.woken, pc.passes = 0, set()
+    pc.woken, pc.passes, pc.deck = 0, set(), None
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1' # As the real one: it keeps the connection.
         def log_message(self, *_): pass
 
         def reply(self, status, body=None):
@@ -96,7 +97,16 @@ def keep(pc):
         def do_GET(self):
             if self.path == '/v1/last':
                 return self.reply(200, {'name': 'Sample PC', 'at': now() - 60000, 'can_wake': True, 'body': {'state': pc.state, 'reports': {'1': pc.report(), '7': pc.report()}}})
+            if self.path == '/v1/house':
+                return self.reply(200, {'at': now(), 'unraid': {'state': 'STARTED', 'used': 1e12, 'total': 2e12, 'check': None, 'drives': [], 'containers': None},
+                    'services': [{'name': 'Sample service', 'up': True, 'ms': 3, 'since': now(), 'away': 0, 'outages': 0}]})
+            if self.path == '/v1/decks':
+                return self.reply(200, [{'at': now(), 'own': True, 'deck': pc.deck}] if pc.deck else [])
             self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
+
+        def do_PUT(self):
+            pc.deck = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            self.reply(204)
 
         def do_POST(self):
             pc.woken += self.path == '/v1/wake'
@@ -185,6 +195,9 @@ def serve(pc):
             if path == '/v1/icon/sample.exe':
                 return self.reply(200, {'name': 'sample.exe', 'png': base64.b64encode(pc.icon()).decode()})
             answer = {'/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
+                      '/v1/activity/recap': lambda: {'seconds': 90000, 'games_seconds': 40000, 'before': None, 'daily': [{'day': f'2026-12-{21 + i}', 'seconds': 9000, 'games': 4000} for i in range(7)],
+                          'changed': [], 'crashes': 1, 'power_losses': 0, 'games': [], 'apps': []},
+                      '/v1/activity/timeline': lambda: [{'at': now() - 60000, 'until': None, 'kind': 'driver', 'title': 'Sample card', 'text': 'Updated to 2.0, was 1.0'}],
                       '/v1/games': lambda: [{'id': 'steam-440', 'name': 'Sample game', 'source': 'steam'}, {'id': 'steam-1', 'name': 'Gone game', 'source': 'steam'}]}.get(path)
             self.reply(200, answer()) if answer else self.reply(404, {'error': 'unknown'})
 
@@ -379,6 +392,18 @@ def main(apk):
     tap('History')
     find('An older app')
     ok('shows the long history from Luma Server')
+    tap('Timeline')
+    find('Sample card')
+    ok('shows the week and what happened')
+    tap('Server')
+    find('Sample service')
+    ok('shows Unraid and services from Luma Server')
+    wait(lambda: pc.deck, 'leaves a copy of its deck on Luma Server')
+    pc.change('activity.changed', activity={'unusual': [{'id': 7, 'title': 'Drive D:', 'text': 'Only 8.2 GB of 931.5 GB free', 'open': True}]})
+    find('Drive D:')
+    ok('says that a drive is full')
+    tap('Drive D:')
+    wait(lambda: not any('Drive D:' in t for n in screen() for t in n[0]), 'and is quiet once somebody has seen it')
     tap('Apps')
     find('Apps on this tablet'); find('Settings')
     ok("opens the way to the tablet's own apps")

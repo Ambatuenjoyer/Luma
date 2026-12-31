@@ -204,6 +204,11 @@ class Server(val pass: Pass) {
     /** The PC as it was when it last said something. */
     suspend fun last(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("last").build(), 10) }
     suspend fun history(days: Int, today: Long): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("insights?days=$days&today=$today").build(), 15) }
+    /** The stream decks that tablets of this PC have left there, the newest first. */
+    suspend fun decks(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("decks").build(), 10) }
+    suspend fun keep(deck: JsonObject) { runInterruptible(Dispatchers.IO) { http.ask(request("decks").put(body(deck)).build(), 10) } }
+    /** Unraid and the services at home. */
+    suspend fun house(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("house").build(), 15) }
     /** Sends the wake-up call from the server, which is wired as a rule. */
     suspend fun wake() { runInterruptible(Dispatchers.IO) { http.ask(request("wake").post(body(JsonObject(emptyMap()))).build(), 10) } }
     suspend fun leave() { runInterruptible(Dispatchers.IO) { http.ask(request("self").delete().build(), 5) } }

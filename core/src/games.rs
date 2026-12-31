@@ -53,13 +53,48 @@ fn manifest(text: &str) -> Option<Game> {
     })
 }
 
+#[derive(Debug)]
+pub struct Build {
+    pub id: String,
+    pub name: String,
+    pub build: String,
+    /// In seconds since 1970, 0 when Steam does not say.
+    pub updated: i64,
+}
+
+/// Which version of each game is installed.
+pub fn builds() -> Vec<Build> {
+    let Some(root) = steam("SteamPath") else { return vec![] };
+    let mut all = vec![];
+    manifests(&root, |text| {
+        let Some(game) = manifest(text) else { return };
+        let value = |k: &str| pairs(text).find(|p| p.0 == k).map(|p| p.1);
+        if let Some(build) = value("buildid") {
+            all.push(Build { id: game.id, name: game.name, build, updated: value("lastupdated").and_then(|v| v.parse().ok()).unwrap_or(0) });
+        }
+    });
+    all
+}
+
 fn installed(root: &Path) -> Vec<Game> {
+    let mut seen = HashSet::new();
+    let mut games = vec![];
+    manifests(root, |text| {
+        if let Some(game) = manifest(text) {
+            if seen.insert(game.id.clone()) {
+                games.push(game);
+            }
+        }
+    });
+    games.sort_by_key(|g| g.name.to_lowercase());
+    games
+}
+
+fn manifests(root: &Path, mut take: impl FnMut(&str)) {
     let mut libraries = vec![root.to_path_buf()];
     if let Ok(text) = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
         libraries.extend(pairs(&text).filter(|(k, _)| k == "path").map(|(_, v)| PathBuf::from(v)));
     }
-    let mut seen = HashSet::new();
-    let mut games = vec![];
     for library in libraries {
         let Ok(files) = std::fs::read_dir(library.join("steamapps")) else {
             continue; // A drive that is not plugged in.
@@ -73,15 +108,9 @@ fn installed(root: &Path) -> Vec<Game> {
             let Ok(bytes) = std::fs::read(file.path()) else {
                 continue;
             };
-            if let Some(game) = manifest(&String::from_utf8_lossy(&bytes)) {
-                if seen.insert(game.id.clone()) {
-                    games.push(game);
-                }
-            }
+            take(&String::from_utf8_lossy(&bytes));
         }
     }
-    games.sort_by_key(|g| g.name.to_lowercase());
-    games
 }
 
 /// What a person calls the game at this path: Steam's name for it with its id, else its folder in a shop's library.

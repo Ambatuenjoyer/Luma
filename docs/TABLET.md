@@ -1,6 +1,6 @@
 # Luma on a tablet
 
-An Android app for a tablet beside the PC. It can be the tablet's home screen. It shows the PC's load, the running game with its frame rate, what is playing, and activity. Its buttons run commands of [Luma Core](CORE.md), and it can wake the PC and put it to sleep.
+An Android app for a tablet beside the PC. It can be the tablet's home screen. It shows the PC's load, the running game with its frame rate, what is playing, and activity with a week in short and a searchable timeline. Its buttons run commands of [Luma Core](CORE.md), and it can wake the PC and put it to sleep.
 
 It needs Android 10 or later. It was made for a Galaxy Tab S4 in landscape. Phones are not laid out yet.
 
@@ -29,7 +29,9 @@ Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 ## What the screens mean
 
 - A button is lit when the PC reports that state, never because it was pressed. A tick means Core confirmed the command. A command is never sent twice, also not after a lost connection.
-- While the PC is away its last readings are not shown. With [Luma Server](CORE.md#luma-server) connected to the PC, Home says when it was last seen and what it was doing, Activity shows its last report with the time it is from, and **History** has months and years at any time. The tablet gets its access to the server from the PC, so there is nothing to set up on it. It has to be connected to the PC once after the server was.
+- With Unraid or services set up on [Luma Server](CORE.md#luma-server) there is a page **Server**: free space, temperatures and problems of the drives, containers, and which services answer. It only shows them, and does not need the PC.
+- While the PC is away its last readings are not shown. With [Luma Server](CORE.md#luma-server) connected to the PC, Home says when it was last seen and what it was doing, Activity shows its last report with the time it is from, and **History** has months and years at any time. The tablet gets its access to the server from the PC, so there is nothing to set up on it. It has to be connected to the PC once after the server was. The tablet also leaves a copy of its stream deck there, and a new tablet can take it over in Settings.
+- What is unusual on the PC, such as a hot graphics card, a full drive or a program that takes far more than usual, appears at the bottom of the screen, and over the picture of a running game. It stays until somebody touches it or it is over. Settings can turn that off.
 - After five minutes without a touch the tablet shows what runs on the PC: the wide picture of a Steam game fills the screen, or else the program's icon in its own colours, with the PC's readings on it. The first touch just brings the screen back. A running game keeps its picture. Without one only a clock is left after an hour, and straight away when the PC is off. In Settings the time can be changed, or the screen only dims instead.
 - Against burn-in the picture moves from side to side, and the readings change between bottom and top every six minutes.
 - The app is connected only while it is on the screen.
@@ -54,4 +56,4 @@ The tests of the app draw every screen with sample data into `app/build/screens`
 
 ## Not there yet
 
-Phone layouts, folders and profiles per app on the deck, single light colours, Unraid, automation and album pictures.
+Phone layouts, folders and profiles per app on the deck, single light colours, editing rules and album pictures.
