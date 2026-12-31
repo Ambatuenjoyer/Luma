@@ -134,6 +134,8 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 `UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. All three real devices accept every command; which LEDs light up has only been judged by eye.
 
+`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. **Luma Lighting** in the search has the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen.
+
 Home Assistant would belong behind the same protocol.
 
 ## Known limits of the shell
@@ -166,4 +168,5 @@ Home Assistant would belong behind the same protocol.
     local\shell\luma-shell.exe --log FILE    record window and input events and crash positions, no titles
     py tests\lights.py                       light hub against simulated lights
     py tests\lights_ui.py                    clicks through the lighting panel off-screen
+    py tests\oled.py                         GIFs turned into dots for the keyboard's screen
     cd lightcontrol; dotnet build -c Release GoveeDreamView.csproj -o ..\local\lightcontrol

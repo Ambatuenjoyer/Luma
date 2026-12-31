@@ -17,7 +17,7 @@ namespace GoveeDreamView {
                 p.OutputDataReceived += (s,e) => { if (e.Data == null) return; if (e.Data == "ATTACHED") status = "Active"; else if (e.Data.StartsWith("WAITING")) status = "Waiting for Engine / access"; else if (e.Data.StartsWith("ERROR")) status = "Filter error"; Log.Write("SteelSeries: " + e.Data); };
                 p.ErrorDataReceived += (s,e) => { if (e.Data != null) Log.Write("SteelSeries: " + e.Data); };
                 p.Exited += (s,e) => status = "Helper stopped";
-                status = "Starting"; lock (LightHub.ReplyPortGate) p.Start(); child = p; // see OledDashboard.Start
+                status = "Starting"; lock (LightHub.ReplyPortGate) p.Start(); child = p; // it inherits open sockets: with UDP 4002 it would swallow every answer from the lights
                 p.BeginOutputReadLine(); p.BeginErrorReadLine();
             } catch (Exception ex) { status = "Start failed"; Log.Write(ex.ToString()); }
         }
