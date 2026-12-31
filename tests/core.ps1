@@ -237,4 +237,13 @@ for ($i=0; $i -lt 30; $i++) {
     Start-Sleep 1
 }
 Assert-True ($state.quality -eq 'confirmed' -and (Get-Process luma-core).Id -eq $coreId) 'Agent reconnects without a Core restart'
+# Written with the first measurement after a full minute, and those are up to 30 seconds apart.
+for($i=0;$i -lt 60;$i++){
+    $trend=(Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner).trend
+    $measured=@($trend.points | Where-Object {$null -ne $_.memory})
+    if($measured.Count){break}
+    Start-Sleep 1
+}
+"measured: $($measured | ConvertTo-Json -Compress)"
+Assert-True ($measured.Count -gt 0 -and $measured[-1].memory -gt 0 -and $trend.step -eq 600000) 'the load of the PC over the day'
 'Core API checks passed'

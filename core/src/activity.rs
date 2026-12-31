@@ -10,6 +10,7 @@ pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS usage(at INTEGER, app TEXT, front INTEGER, cpu REAL, gpu REAL, memory INTEGER, vram INTEGER);
     CREATE INDEX IF NOT EXISTS usage_by_app ON usage(app,at);
     CREATE INDEX IF NOT EXISTS usage_by_time ON usage(at);
+    CREATE TABLE IF NOT EXISTS load(at INTEGER PRIMARY KEY, cpu REAL, gpu REAL, temperature REAL, memory REAL, vram REAL, game TEXT);
     CREATE TABLE IF NOT EXISTS titles(app TEXT PRIMARY KEY, title TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY, app TEXT, start INTEGER, end INTEGER, windows INTEGER,
         average REAL, typical REAL, low REAL, cpu REAL, gpu REAL, temperature REAL, memory INTEGER, vram INTEGER);
@@ -25,7 +26,7 @@ const DAY: i64 = 24 * HOUR;
 const GIB: f64 = 1_073_741_824.0;
 
 pub fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
-    for (table, column, days) in [("usage", "at", 30), ("frames", "at", 90), ("alerts", "until", 90), ("plays", "end", 730)] {
+    for (table, column, days) in [("usage", "at", 30), ("load", "at", 90), ("frames", "at", 90), ("alerts", "until", 90), ("plays", "end", 730)] {
         db.execute(&format!("DELETE FROM {table} WHERE {column}<?"), [now - days * DAY])?;
     }
     Ok(())
@@ -210,7 +211,11 @@ impl Activity {
 }
 
 /// Lives on the hardware thread.
+// The PC as a whole, as found in state.hardware.
+const WHOLE: [&str; 5] = ["/cpu/percent", "/gpu/percent", "/gpu/temperature", "/memory/used", "/gpu/memory_used"];
+
 pub struct Recorder {
+    whole: [(f64, f64); 5], // sum, and the seconds it covers
     meter: Meter,
     sums: HashMap<String, Sum>,
     since: Instant,
@@ -220,10 +225,10 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new() -> Self {
-        Self { meter: Meter::new(), sums: HashMap::new(), since: Instant::now(), last: Instant::now(), tried: HashSet::new() }
+        Self { whole: Default::default(), meter: Meter::new(), sums: HashMap::new(), since: Instant::now(), last: Instant::now(), tried: HashSet::new() }
     }
 
-    pub fn sample(&mut self, core: &Core, graphics: Option<(&str, &Rows, &Rows)>) {
+    pub fn sample(&mut self, core: &Core, hardware: &Value, graphics: Option<(&str, &Rows, &Rows)>) {
         let loads = self.meter.read(graphics);
         // After sleep, or a stall, the time that passed was nobody's.
         let passed = self.last.elapsed().as_secs_f64().min(45.0);
@@ -232,6 +237,12 @@ impl Recorder {
         let fresh = state["quality"] == "confirmed";
         let front = state["foreground"].as_str().filter(|_| fresh).map(key);
         let windows = windows(&state);
+        for (sum, path) in self.whole.iter_mut().zip(WHOLE) {
+            if let Some(v) = hardware.pointer(path).and_then(Value::as_f64) {
+                sum.0 += v * passed;
+                sum.1 += passed;
+            }
+        }
         for (app, load) in &loads {
             let busy = load.cpu.unwrap_or(0.0) >= 1.0 || load.gpu.unwrap_or(0.0) >= 1.0 || load.memory as f64 >= GIB;
             if !busy && !windows.contains(app) && !self.sums.contains_key(app) {
@@ -270,7 +281,8 @@ impl Recorder {
                 })
                 .collect();
             let game = state["game"].as_str().map(key);
-            if let Err(e) = core.runtime.clone().block_on(keep(core, minutes, game)) {
+            let whole = std::mem::take(&mut self.whole).map(|(sum, time)| (time > 0.0).then(|| sum / time));
+            if let Err(e) = core.runtime.clone().block_on(keep(core, whole, minutes, game)) {
                 tracing::warn!(error=%e,"activity storage unavailable");
             }
         }
@@ -282,13 +294,15 @@ fn windows(state: &Value) -> HashSet<String> {
     apps.chain(state["foreground"].as_str()).chain(state["game"].as_str()).map(key).collect()
 }
 
-async fn keep(core: &Core, minutes: Vec<Minute>, game: Option<String>) -> Result<()> {
+async fn keep(core: &Core, whole: [Option<f64>; 5], minutes: Vec<Minute>, game: Option<String>) -> Result<()> {
     let at = now();
     let owned = core.clone();
     let changed = core
         .store
         .run(move |db| {
             let tx = db.transaction()?;
+            let [cpu, gpu, heat, memory, vram] = whole;
+            tx.execute("INSERT OR REPLACE INTO load VALUES(?,?,?,?,?,?,?)", params![at, cpu, gpu, heat, memory, vram, game])?;
             for m in &minutes {
                 tx.execute("INSERT INTO usage VALUES(?,?,?,?,?,?,?)",
                     params![at, m.app, m.front, m.cpu, m.gpu, m.memory as i64, m.vram.map(|v| v as i64)])?;
@@ -523,6 +537,43 @@ fn local_days(db: &Connection, days: u32) -> rusqlite::Result<Vec<(String, i64)>
         .collect()
 }
 
+// The PC as a whole over the days asked for, in steps that leave a readable number of points.
+// A step without a minute is left empty: the PC was off or asleep.
+fn trend(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Value> {
+    let step = match (to - from + HOUR) / DAY { // The hour is for days on which the clocks change.
+        ..=1 => 10 * MINUTE,
+        ..=7 => HOUR,
+        ..=31 => 6 * HOUR,
+        _ => DAY,
+    };
+    const PARTS: [&str; 5] = ["cpu", "gpu", "temperature", "memory", "vram"];
+    let means = PARTS.map(|p| format!("avg({p}),max({p})")).join(",");
+    let mut points: Vec<Value> = (0..(to - from + step - 1) / step).map(|i| json!({"at":from + i * step})).collect();
+    let row = |r: &rusqlite::Row, into: &mut Value| -> rusqlite::Result<()> {
+        for (i, part) in PARTS.iter().enumerate() {
+            into[*part] = json!(round(r.get(1 + i * 2)?));
+            into[format!("{part}_high")] = json!(round(r.get(2 + i * 2)?));
+        }
+        Ok(())
+    };
+    let mut query = db.prepare(&format!("SELECT (at-?1)/?3,{means},avg(game IS NOT NULL) FROM load WHERE at>=?1 AND at<?2 GROUP BY 1"))?;
+    let mut rows = query.query([from, to, step])?;
+    while let Some(r) = rows.next()? {
+        let Some(point) = points.get_mut(r.get::<_, i64>(0)? as usize) else { continue };
+        row(r, point)?;
+        point["games"] = json!(round(r.get(11)?));
+    }
+    let (mut gaming, mut other) = (Value::Null, Value::Null);
+    let mut query = db.prepare(&format!("SELECT game IS NOT NULL,{means} FROM load WHERE at>=? AND at<? GROUP BY 1"))?;
+    let mut rows = query.query([from, to])?;
+    while let Some(r) = rows.next()? {
+        let mut out = json!({});
+        row(r, &mut out)?;
+        *(if r.get(0)? { &mut gaming } else { &mut other }) = out;
+    }
+    Ok(json!({"step":step,"points":points,"gaming":gaming,"other":other}))
+}
+
 fn report(db: &Connection, days: u32, game: Option<String>, at: i64) -> Result<Value> {
     let marks = local_days(db, days)?;
     let from = marks[0].1;
@@ -619,7 +670,8 @@ fn report(db: &Connection, days: u32, game: Option<String>, at: i64) -> Result<V
         })
         .collect();
     let daily: Vec<_> = marks.iter().zip(&daily).map(|(m, d)| json!({"day":m.0,"seconds":d.0/1000,"games":d.1/1000})).collect();
-    Ok(json!({"at":at,"days":days,"daily":daily,"apps":apps,"games":games,"game":chosen,"plays":plays,"frames":frames,"unusual":alerts(db,at,20)?}))
+    Ok(json!({"at":at,"days":days,"daily":daily,"apps":apps,"games":games,"game":chosen,"plays":plays,"frames":frames,
+        "trend":trend(db,from,marks[days as usize].1)?,"unusual":alerts(db,at,20)?}))
 }
 
 #[derive(serde::Deserialize)]
@@ -756,7 +808,16 @@ fn report_cuts_at_midnight() {
     for i in 0..300 {
         db.execute("INSERT INTO frames VALUES(7,?,100,?)", params![today + i * 5000, if i == 200 { 12.0 } else { 80.0 }]).unwrap();
     }
+    for (at, cpu, game) in [(-60_000, 10.0, None), (0, 20.0, None), (60_000, 40.0, Some("game")), (HOUR, 90.0, None)] {
+        db.execute("INSERT INTO load VALUES(?,?,NULL,50,1000,NULL,?)", params![today + at, cpu, game]).unwrap();
+    }
     let out = report(&db, 2, None, today + 200_000).unwrap();
+    let trend = &out["trend"];
+    assert_eq!((trend["step"].as_i64(), trend["points"].as_array().unwrap().len() >= 47), (Some(HOUR), true));
+    let point = trend["points"].as_array().unwrap().iter().find(|p| p["at"] == today).unwrap();
+    assert_eq!((point["cpu"].as_f64(), point["cpu_high"].as_f64(), point["games"].as_f64()), (Some(30.0), Some(40.0), Some(0.5)));
+    assert!(point["gpu"].is_null() && trend["points"][0]["cpu"].is_null(), "nothing measured is not zero");
+    assert_eq!((trend["gaming"]["cpu"].as_f64(), trend["other"]["cpu"].as_f64()), (Some(40.0), Some(40.0)));
     assert_eq!(out["daily"].as_array().unwrap().len(), 2);
     assert_eq!((out["daily"][0]["seconds"].as_i64(), out["daily"][0]["games"].as_i64()), (Some(60), Some(60)));
     assert_eq!((out["daily"][1]["seconds"].as_i64(), out["daily"][1]["games"].as_i64()), (Some(150), Some(120)));
