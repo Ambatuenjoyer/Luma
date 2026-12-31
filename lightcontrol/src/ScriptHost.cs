@@ -127,7 +127,7 @@ namespace GoveeDreamView
         {
             _own = Path.Combine(data, "effects"); _store = Path.Combine(data, "effects.json"); _profile = Path.Combine(data, "webview");
             _folders = new[] { _own }.Concat(folders).ToArray(); _screen = screen;
-            try { if (File.Exists(_store)) _saved = new JavaScriptSerializer().Deserialize<Saved>(File.ReadAllText(_store)); }
+            try { if (File.Exists(_store)) _saved = new JavaScriptSerializer().Deserialize<Saved>(Files.Read(_store)); }
             catch (Exception ex) { Log.Write("effects.json unreadable: " + ex.Message); try { File.Copy(_store, _store + ".bad", true); } catch { } }
             _saved = _saved ?? new Saved();
             _thread = new Thread(Loop) { IsBackground = true, Name = "scripts" };
@@ -142,6 +142,7 @@ namespace GoveeDreamView
         private void Scan()
         {
             if (_clock.ElapsedMilliseconds - _scanned < 2000) return;
+            int patience = _scanned < 0 && _files.Count == 0 ? 1000 : 0; // at the start lights wait for their effect, and one that is missing then is forgotten
             _scanned = _clock.ElapsedMilliseconds;
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var folder in _folders.Where(Directory.Exists))
@@ -149,8 +150,8 @@ namespace GoveeDreamView
                 {
                     var id = Path.GetFileName(path);
                     if (!seen.Add(id)) continue;
-                    try { if (!_files.TryGetValue(id, out var f) || f.Path != path || f.Stamp != File.GetLastWriteTimeUtc(path)) _files[id] = EffectFile.Read(path); }
-                    catch (Exception ex) { seen.Remove(id); Log.Write("Effect " + id + ": " + ex.Message); }
+                    try { if (!_files.TryGetValue(id, out var f) || f.Path != path || f.Stamp != File.GetLastWriteTimeUtc(path)) _files[id] = Files.Try(() => EffectFile.Read(path), patience); }
+                    catch (Exception ex) { if (!_files.ContainsKey(id)) seen.Remove(id); Log.Write("Effect " + id + ": " + ex.Message); }
                 }
             foreach (var gone in _files.Keys.Where(k => !seen.Contains(k)).ToList()) _files.Remove(gone);
         }
@@ -237,7 +238,7 @@ namespace GoveeDreamView
         }
         private void Save()
         {
-            try { Directory.CreateDirectory(Path.GetDirectoryName(_store)); File.WriteAllText(_store + ".tmp", new JavaScriptSerializer().Serialize(_saved)); if (File.Exists(_store)) File.Replace(_store + ".tmp", _store, null); else File.Move(_store + ".tmp", _store); }
+            try { Directory.CreateDirectory(Path.GetDirectoryName(_store)); Files.Write(_store, new JavaScriptSerializer().Serialize(_saved), 1000); }
             catch (Exception ex) { Log.Write("effects.json: " + ex.Message); }
         }
 

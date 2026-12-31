@@ -122,7 +122,7 @@ namespace GoveeDreamView
 
         private static Store Load(string file)
         {
-            try { if (File.Exists(file)) return new JavaScriptSerializer().Deserialize<Store>(File.ReadAllText(file)) ?? new Store(); }
+            try { if (File.Exists(file)) return new JavaScriptSerializer().Deserialize<Store>(Files.Read(file)) ?? new Store(); }
             catch (Exception ex)
             {
                 // Keep the unreadable file: it may hold scenes the person made.
@@ -134,15 +134,15 @@ namespace GoveeDreamView
 
         private void Save()
         {
-            try
+            try { Files.Write(_file, new JavaScriptSerializer().Serialize(_store), 300); _unsaved = false; }
+            catch (Exception ex)
             {
-                var temp = file_temp();
-                File.WriteAllText(temp, new JavaScriptSerializer().Serialize(_store));
-                if (File.Exists(_file)) File.Replace(temp, _file, null); else File.Move(temp, _file);
+                if (!_unsaved) Log.Write("lights.json, will be tried again: " + ex.Message);
+                _unsaved = true;
+                try { _later.Change(2000, Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
-            catch (Exception ex) { Log.Write("lights.json: " + ex.Message); }
         }
-        private string file_temp() => _file + ".tmp";
+        private bool _unsaved;
 
         private static LightDevice New(string id, string ip, string sku) => new LightDevice
         {

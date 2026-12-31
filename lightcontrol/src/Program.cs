@@ -68,6 +68,24 @@ namespace GoveeDreamView
         }
     }
 
+    // A virus scanner or a backup may hold a file for a moment. That must not cost anybody their settings.
+    internal static class Files
+    {
+        public static T Try<T>(Func<T> work, int ms = 3000)
+        {
+            for (var clock = System.Diagnostics.Stopwatch.StartNew(); ; Thread.Sleep(100))
+                try { return work(); }
+                catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && clock.ElapsedMilliseconds < ms) { }
+        }
+        public static string Read(string file) => Try(() => File.ReadAllText(file));
+        public static void Write(string file, string text, int ms) => Try(() =>
+        {
+            File.WriteAllText(file + ".tmp", text);
+            if (File.Exists(file)) File.Replace(file + ".tmp", file, null); else File.Move(file + ".tmp", file);
+            return 0;
+        }, ms);
+    }
+
     internal static class Log
     {
         private static readonly string Path = System.IO.Path.Combine(Config.DataDirectory, "govee.log");
