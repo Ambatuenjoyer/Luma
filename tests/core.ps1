@@ -118,7 +118,7 @@ Invoke-RestMethod "$base/activity" -Headers $owner | Out-Null
 Assert-True ((Send-Json commands @{op='script.run';id='ci-ok'}).status -eq 'ok') 'approved script'
 $reply=Send-Json commands @{op='script.run';id='ci-bad'}
 Assert-True ($reply.error -eq 'script_failed' -and $reply.detail -ne 0) 'exit code of a failed script'
-python "$PSScriptRoot\remote.py" $token | Out-Host
+python -u "$PSScriptRoot\remote.py" $token | Out-Host
 if ($LASTEXITCODE) { throw 'Network access checks failed' }
 Remove-Item "$homeDir\scripts.json"
 # The firewall rule of an installation in Program Files, which this test does not make.
