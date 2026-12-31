@@ -326,7 +326,8 @@ inline void Painter::activity(Model const& m) {
   if (a.tab) {
     float x = W - 8;
     int now = a.tab == 4 ? a.span : a.days;
-    for (auto [days, name] : a.tab == 4 ? std::array{std::pair{365, L"Year"}, {90, L"90 days"}, {30, L"30 days"}} : std::array{std::pair{30, L"30 days"}, {7, L"7 days"}, {1, L"Today"}}) {
+    using Spans = std::array<std::pair<int, wchar_t const*>, 3>;
+    for (auto [days, name] : a.tab == 4 ? Spans{{{365, L"Year"}, {90, L"90 days"}, {30, L"30 days"}}} : Spans{{{30, L"30 days"}, {7, L"7 days"}, {1, L"Today"}}}) {
       Rect r{x - 68, 8, x, 40};
       control(r, Act::ActivitySpan, days, days == now ? .14f : 0);
       c.text(name, r, Align::Center, days == now ? 1 : .6f, days == now, -1);
@@ -561,7 +562,7 @@ inline void Painter::activity_history(Activity const& a) {
     float end = compared ? W - 104 : W - 18;
     mark(nullptr, s.glyph, s.title, {R + 12, y, R + 40, y + 30}, 15);
     c.text(s.title, {R + 48, y, end - 86, y + 30}, Align::Left, 1, false, -1);
-    c.text(spell(s.seconds), {end - 90, y, end, y + 30}, Align::Right, .6f, false, -1);
+    c.text(s.seconds > 0 ? spell(s.seconds) : L"0 min", {end - 90, y, end, y + 30}, Align::Right, .6f, false, -1);
     if (compared) { double d = s.seconds - (std::max)(0., s.before); c.text(std::abs(d) < 60 ? L"same" : (d > 0 ? L"+" : L"\u2212") + spell(std::abs(d)), {end, y, W - 18, y + 30}, Align::Right, .95f, false, -1); }
   }
   track(W - 6, 296, H - 8, rows, int(p.apps.size()), scrolled);

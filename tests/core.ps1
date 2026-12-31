@@ -86,6 +86,18 @@ Assert-True (@($report.daily).Count -eq 7 -and $report.hardware.memory.total -gt
 Assert-True (@($report.now.apps | Where-Object {$_.memory -gt 0}).Count -gt 0) 'programs that run, with their memory'
 Expect-Code 400 {Invoke-RestMethod "$base/activity/report?days=0" -Headers $reader}
 Expect-Code 401 {Invoke-RestMethod "$base/activity/unusual"}
+# Luma Server, which this machine does not have.
+Assert-True (!(Invoke-RestMethod "$base/server" -Headers $owner).connected) 'no analytics server until one is connected'
+Expect-Code 403 {Invoke-RestMethod "$base/server" -Headers $reader}
+Expect-Code 404 {Invoke-RestMethod "$base/activity/history?days=30" -Headers $reader}
+Expect-Code 400 {Invoke-RestMethod "$base/activity/history?days=0" -Headers $reader}
+function Join-Server($address,$code) {
+    Invoke-RestMethod "$base/server" -Method Put -Headers $owner -ContentType 'application/json' -Body (@{address=$address;code=$code} | ConvertTo-Json) -TimeoutSec 6
+}
+Expect-Code 400 {Join-Server 'http://127.0.0.1/' 'AAAAA-AAAAA-AAAAA-AAAAA'}
+Expect-Code 400 {Join-Server '127.0.0.1' 'AAAAA'}
+Expect-Code 502 {Join-Server '127.0.0.1:9' 'AAAAA-AAAAA-AAAAA-AAAAA'}
+Assert-True (!(Invoke-RestMethod "$base/server" -Headers $owner).connected) 'a server that does not answer is not kept'
 $socket = New-Object Net.WebSockets.ClientWebSocket
 $socket.Options.SetRequestHeader('Authorization',$reader.Authorization)
 $deadline = New-Object Threading.CancellationTokenSource
@@ -172,6 +184,7 @@ Assert-True (!(Row $page 'enabled').value -and !(Invoke-RestMethod "$base/remote
 $page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$true}}
 Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'and on again'
 Assert-True ((Ask-Pages @{op='setup.do';id='devices';key='nothing'}).error) 'unknown buttons are refused'
+Assert-True ([bool](Row (Ask-Pages @{op='setup';id='server'}) 'connect')) 'the page of the analytics server offers to connect'
 # A picture of the menu these pages belong to, for the pictures of the run.
 Add-Type -AssemblyName System.Drawing,System.Windows.Forms
 $shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'

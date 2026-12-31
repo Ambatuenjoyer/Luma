@@ -24,7 +24,7 @@ The services script builds with Cargo.lock, runs Rust tests and exercises the Ag
 
 ## Local access
 
-Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter, shell endpoint or external data upload. Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
+Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter or shell endpoint. Nothing is sent anywhere, unless you connect a server of your own as described under [Luma Server](#luma-server). Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
 
 Use Windows PowerShell under the installing account. This example keeps the owner credential in memory. Do not paste it into logs or browser code.
 
@@ -54,6 +54,9 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity | read | Latest 100 foreground or game session rows and latest 100 rows of load |
 | GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
 | GET /activity/unusual | read | Only what is unusual |
+| GET /activity/history | read | Months and years, from Luma Server. See below |
+| GET, PUT or DELETE /server | owner | Connection to Luma Server: state, connect with `{"address":"192.168.1.5","code":"…"}`, or disconnect |
+| POST /server/send | owner | Send now instead of within five minutes |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
 | DELETE /self | any device | Remove itself |
@@ -202,8 +205,25 @@ An entry says that something differs, not why. A new graphics setting lowers the
 
 A program counts as a game once it is in front, if it was started from the library folder of a shop (Steam, GOG, Epic, Xbox, EA, Ubisoft, Riot, Rockstar, Amazon, itch), is Minecraft or RuneLite, or is on the list of games that Windows keeps for its Game Bar. Launchers and known tools from those folders do not count. It stays the game until it closes or another game comes to the front. The list of Windows is in `HKCU\System\GameConfigStore`, which Microsoft does not document.
 
-Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
+Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted. It leaves the PC only for a Luma Server that you connect.
+
+## Luma Server
+
+Luma Server is optional: a Docker container for a NAS or home server that keeps the activity for good and looks for slow changes in it. It is a project of its own, with its own private repository and its own instructions. Everything else in Luma works without it, and goes on while it is away.
+
+To connect, copy the line `luma-server ADDRESS:17645 CODE` from the log of the container, open Luma's settings, **Analytics server**, and press *Connect with the copied line*. *Disconnect* ends it. What the server has by then stays there.
+
+- Core sends the tables behind the activity: programs with their load per minute, load of the PC, time in front, game sessions, frame rates and findings. That is what [Activity](#activity) describes and nothing more. The first time it sends everything it still has.
+- Triggers in SQLite note every new or changed row in the table `unsent`, and Core sends those every five minutes. A row leaves the table once the server has confirmed it. When the server is away Core tries again after 30 seconds, then less often, up to every 16 minutes, and sends what has gathered. Rows that Core deletes because of their age before they were sent are lost, which takes an outage of 30 days or more.
+- The connection uses TLS. Core accepts only the certificate it saw when connecting, and the code proves to both sides that nobody sat between them. The token and the certificate's fingerprint lie in `server.dpapi`, protected like the owner credential. Core opens the connection, so the PC needs no open port.
+- A row that the server refuses is found, left out and logged. It does not hold up the others.
+
+`GET /server` returns `connected`, `address`, `last` (the last time everything was sent), `waiting` (rows still to send) and `error`, which is null, `server_unreachable` or `access_ended`. A failed PUT returns 400 `invalid_address_or_code`, or 502 with `wrong_or_used_code`, `not_a_luma_server` or `server_unreachable`.
+
+`GET /activity/history?days=365` passes on what the server makes of 1 to 3660 days: `bars` with the time per day, week or month and the games in it, the time of the same span before, `apps` with both times, and `findings`. It answers 404 `no_server` or 502 `server_unreachable`, and repeats an answer for up to a minute. The **History** tab of the panel shows it.
+
+A finding compares the last 14 days with the months before them, for programs, games and the temperature of the graphics card, and names the day the change probably began. That takes about six weeks of data. A new one is also reported once by Core like anything else that is unusual. It says that something changed, not why.
 
 ## Not there yet
 
-The original Nexus pipe remains optional for legacy Games menu users. Activity does not need Nexus. Never infer success from a requested display profile or clear a missing monitor preference. Unraid sync, album pictures, volume per program, and games outside Steam do not exist yet.
+The original Nexus pipe remains optional for legacy Games menu users. Activity does not need Nexus. Never infer success from a requested display profile or clear a missing monitor preference. Album pictures, volume per program, and games outside Steam do not exist yet.
