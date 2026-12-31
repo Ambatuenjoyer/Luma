@@ -4,7 +4,16 @@ Push-Location (Split-Path $PSScriptRoot)
 try {
     dotnet build agent\Luma.Agent.csproj -c Release -o local\agent
     if ($LASTEXITCODE) { throw 'Luma Agent build failed' }
+    cargo build --release
+    if ($LASTEXITCODE) { throw 'Luma Core build failed' }
+    New-Item -ItemType Directory -Force local\core | Out-Null
+    Copy-Item target\release\luma-core.exe local\core -Force
     if ($Test) {
+        Write-Output 'LOCK-BEGIN'
+        Get-Content Cargo.lock
+        Write-Output 'LOCK-END'
+        cargo test --release
+        if ($LASTEXITCODE) { throw 'Core tests failed' }
         $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
         $env:LIGHTCONTROL_TEST_USB = '1'
         python tests\lights.py

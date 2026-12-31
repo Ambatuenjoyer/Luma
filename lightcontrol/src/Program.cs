@@ -164,6 +164,9 @@ namespace GoveeDreamView
         private readonly UsbLights _usb;
         private readonly ScriptHost _scripts;
         private readonly GameWatch _games;
+#if LUMA_AGENT
+        private readonly SessionAgent _agent;
+#endif
         private readonly System.Threading.Timer _rearm;
 
         // --- IAmbient: called from the pipe thread. Streaming state belongs to the UI thread. ---
@@ -239,7 +242,15 @@ namespace GoveeDreamView
             _rearm = new System.Threading.Timer(_ => _stream.Rearm());
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream, usb: _usb, scripts: _scripts);
             _pipe = new LumaPipe(_hub);
+#if LUMA_AGENT
+            _agent = new SessionAgent(_hub, _ui, ExitApp, ShowControlWindow);
+            _games = new GameWatch(name => {
+                _agent.Activity.GameChanged(name, _games.GamePid);
+                _hub.Game(name);
+            });
+#else
             _games = new GameWatch(_hub.Game);
+#endif
 
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -1016,6 +1027,9 @@ namespace GoveeDreamView
             _pipe.Dispose();
             _rearm.Dispose();
             _games.Dispose();
+#if LUMA_AGENT
+            _agent.Dispose();
+#endif
             _hub.Dispose();
             _stream.Dispose();
             _scripts.Dispose();

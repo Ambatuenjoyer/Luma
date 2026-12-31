@@ -16,14 +16,20 @@ namespace GoveeDreamView
     {
         public const string DefaultName = "LightControl.v1";
         private const int MaxRequest = 16384;
-        private readonly LightHub _hub;
+        private readonly Func<Dictionary<string, object>, object> _answer;
         private readonly string _name;
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
 
         public LumaPipe(LightHub hub, string name = DefaultName)
         {
-            _hub = hub; _name = name;
+            _answer = q => hub.Handle(q); _name = name;
             for (int i = 0; i < 2; i++) new Thread(Serve) { IsBackground = true, Name = "luma-pipe" }.Start();
+        }
+
+        internal LumaPipe(string name, Func<Dictionary<string, object>, object> answer)
+        {
+            _answer = answer; _name = name;
+            for (int i = 0; i < 2; i++) new Thread(Serve) { IsBackground = true, Name = "session-ipc" }.Start();
         }
 
         private NamedPipeServerStream Open()
@@ -48,7 +54,7 @@ namespace GoveeDreamView
                         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
                         using (limit.Token.Register(() => { try { pipe.Dispose(); } catch { } }))
                         {
-                            limit.CancelAfter(3000);
+                            limit.CancelAfter(_name.StartsWith("Luma.Agent.") ? 20000 : 3000);
                             var reply = Encoding.UTF8.GetBytes(Answer(pipe));
                             pipe.Write(reply, 0, reply.Length);
                             pipe.WaitForPipeDrain();
@@ -76,7 +82,7 @@ namespace GoveeDreamView
                     all.Write(buf, 0, n);
                     if (all.Length > MaxRequest) throw new ArgumentException("Request too large.");
                 } while (!pipe.IsMessageComplete);
-                return json.Serialize(_hub.Handle(json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(all.ToArray())) ?? new Dictionary<string, object>()));
+                return json.Serialize(_answer(json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(all.ToArray())) ?? new Dictionary<string, object>()));
             }
             catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException || ex is FormatException || ex is InvalidCastException || ex is KeyNotFoundException || ex is OverflowException)
             {
