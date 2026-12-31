@@ -21,27 +21,80 @@ data class Seen(val status: Status = Status.Connecting, val state: JsonElement? 
  * Follows one PC for as long as [run] runs: connects, takes the snapshot and every event after it,
  * and starts over when the connection ends.
  */
-class Link(first: Pairing, private val moved: (Pairing) -> Unit) {
+class Link(first: Pairing, private val ear: Int = PORT, private val moved: (Pairing) -> Unit) {
     private val now = MutableStateFlow(Seen())
     val seen: StateFlow<Seen> = now
     @Volatile var core = Core(first); private set
     private val hurry = Channel<Unit>(Channel.CONFLATED)
 
+    // When this PC last said by itself that it is awake.
+    @Volatile private var heard = 0L
+    @Volatile private var elsewhere: String? = null
+    @Volatile private var asleep = false
+
+    /** The PC was told to sleep. A connection attempt could wake it again, so from now on this only listens. */
+    fun slept() { asleep = true; quietAt = System.nanoTime() }
+    private var quietAt = 0L
+
+    /** Somebody is at the tablet. Where the PC's calls do not arrive, that is the only sign that it may be awake again. */
+    fun touched() { if (asleep && heard == 0L && System.nanoTime() - quietAt > 60_000_000_000) retry() }
+
     /** Try now instead of at the end of the pause, for example after waking the PC. */
-    fun retry() { hurry.trySend(Unit) }
+    fun retry() { asleep = false; hurry.trySend(Unit) }
 
     private fun become(status: Status) {
         if (now.value.status != status) now.value = now.value.copy(status = status)
     }
 
-    suspend fun run() {
+    suspend fun run() = coroutineScope {
+        val listening = launch(Dispatchers.IO) { listen() }
+        try { connect() } finally { listening.cancel() }
+    }
+
+    /**
+     * Core tells the network every ten seconds that it is there. Some network cards wake the PC for any connection attempt,
+     * so once these calls have arrived here, a PC that has gone quiet is left alone until the next one.
+     */
+    private suspend fun listen() = runCatching {
+        java.net.DatagramSocket(null).use { socket ->
+            socket.reuseAddress = true
+            socket.bind(java.net.InetSocketAddress(ear))
+            socket.soTimeout = 1000
+            val packet = java.net.DatagramPacket(ByteArray(200), 200)
+            while (currentCoroutineContext().isActive) {
+                packet.length = 200
+                try { socket.receive(packet) } catch (e: java.net.SocketTimeoutException) { continue }
+                if (String(packet.data, 0, packet.length) != "luma-core 1 ${core.pairing.pin}") continue
+                heard = System.nanoTime()
+                elsewhere = packet.address.hostAddress
+                // Core may have said it just before it fell asleep.
+                if (asleep && now.value.status == Status.Online) continue
+                asleep = false
+                if (now.value.status != Status.Online) hurry.trySend(Unit)
+            }
+        }
+    }
+
+    private fun quiet() = heard != 0L && System.nanoTime() - heard > 35_000_000_000
+
+    private suspend fun connect() {
         var failures = 0
         while (true) {
+            if (asleep) {
+                become(Status.Offline)
+                hurry.receive()
+                continue
+            }
             when (val end = follow()) {
                 Status.Online -> failures = 0
                 else -> { become(end); failures++ }
             }
             if (now.value.status == Status.Online) become(Status.Connecting)
+            if (quiet()) {
+                become(Status.Offline)
+                hurry.receive()
+                continue
+            }
             // The router may have given the PC another address. Its certificate tells it apart from everything else.
             if (failures == 3 || failures > 0 && failures % 20 == 0) search()
             withTimeoutOrNull(pause(failures)) { hurry.receive() }
@@ -50,7 +103,9 @@ class Link(first: Pairing, private val moved: (Pairing) -> Unit) {
 
     private suspend fun search() {
         val old = core.pairing
-        for (address in scan(near(old.address))) {
+        val own = old.address.substringBefore(':')
+        val said = elsewhere?.takeIf { it != own }
+        for (address in if (said != null) listOf(said) else scan(near(own))) {
             if (address == old.address) continue
             val next = Core(old.copy(address = address))
             val right = runCatching { next.get("state") }.isSuccess

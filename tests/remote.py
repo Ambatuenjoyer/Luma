@@ -60,6 +60,59 @@ def pair(address, code, name, seen=None):
     return status, reply
 
 
+def request(address, name, seen=None):
+    """The way without a code. Returns the six digits to show, and what to ask for the answer with."""
+    nonce = secrets.token_hex(32)
+    c = Pinned(address)
+    # Core's number comes after ours is settled, but before we tell it. So nobody can pick one to fit.
+    status, opened = ask(c, 'POST', 'pair/request', {'name': name, 'commitment': hashlib.sha256(nonce.encode()).hexdigest()})
+    if status != 200:
+        return status, opened, None
+    status, reply = ask(c, 'POST', 'pair/confirm', {'request': opened['request'], 'nonce': nonce})
+    c.close()
+    digits = int(proof(nonce, 'luma-pair-number-v1', seen or c.seen, opened['nonce'], name)[:8], 16) % 1000000
+    return status, '%06d' % digits, {'request': opened['request']}
+
+
+def answer(address, asked, pin, seconds=10):
+    end = time.time() + seconds
+    while True:
+        c = Pinned(address, pin)
+        status, reply = ask(c, 'POST', 'pair/result', asked)
+        c.close()
+        if status != 200 or reply['status'] != 'waiting' or time.time() > end:
+            return status, reply
+        time.sleep(.3)
+
+
+def press(button):
+    """Presses a button of Agent's question, as the owner would, and returns the digits it shows."""
+    if os.name != 'nt':
+        return os.popen('%s "%s"' % (os.environ['LUMA_PRESS'], button)).read().strip()
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+    user.FindWindowW.restype = wintypes.HWND
+    user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    end = time.time() + 10
+    while not (window := user.FindWindowW(None, 'Luma pairing request')):
+        if time.time() > end:
+            raise SystemExit('FAILED no question on the screen')
+        time.sleep(.1)
+    time.sleep(1)  # Right after it appears it takes no clicks.
+    texts = {}
+    kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(child, _):
+        text = ctypes.create_unicode_buffer(300)
+        user.GetWindowTextW(wintypes.HWND(child), text, 300)
+        texts[text.value] = child
+        return True
+    user.EnumChildWindows(wintypes.HWND(window), kind(each), 0)
+    for message in 0x201, 0x202:  # Left button down, up.
+        user.SendMessageW(texts[button], message, 1, 5 | 5 << 16)
+    return next((t for t in texts if len(t) == 7 and t.replace(' ', '').isdigit()), '').replace(' ', '')
+
+
 class Events:
     def __init__(self, address, pin, token):
         self.c = Pinned(address, pin)
@@ -148,6 +201,42 @@ try:
         pair(host, '0' * 12, 'Guess')
     check(pair(host, code, 'Late')[0] == 403, 'five wrong tries end a code')
 
+    status, digits, asked = request(host, 'Tablet that asks')
+    check(status == 200, 'a device can ask without a code')
+    check(answer(host, asked, tablet['pin'], 0)[1]['status'] == 'waiting', 'nothing happens before somebody answers')
+    check(answer(host, {'request': '0' * 64}, tablet['pin'], 0)[0] == 410, 'only the one that asked can fetch the answer')
+    status, reply, _ = request(host, 'Second')
+    check(status == 429 and reply['retry_in'] > 60, 'one question at a time')
+    check(press('Allow') == digits, 'the PC shows the same six digits')
+    status, given = answer(host, asked, tablet['pin'])
+    check(status == 200 and given['scopes'] == ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep'], 'Allow pairs it')
+    devices.append(given['id'])
+    check(answer(host, asked, tablet['pin'], 0)[0] == 410, 'an answer is fetched once')
+    c = Pinned(host, tablet['pin'])
+    check(ask(c, 'GET', 'state', token=given['token'])[0] == 200, 'its token works')
+    check(ask(c, 'POST', 'commands', {'op': 'system.shutdown', 'confirm': True}, given['token'])[0] == 403, 'shutting down is not part of it')
+    check(ask(c, 'POST', 'commands', {'op': 'system.sleep'}, given['token'])[0] == 400, 'sleep has to be confirmed')
+    check(ask(c, 'GET', 'icon/nothing', token=given['token'])[0] == 404, 'pictures only of what runs')
+    check(ask(c, 'DELETE', 'self', token=given['token'])[0] == 204, 'a device can remove itself')
+    check(ask(c, 'GET', 'state', token=given['token'])[0] == 401, 'and is gone then')
+    devices.remove(given['id'])
+    c.close()
+    status, digits, asked = request(host, 'Unwanted')
+    press("Don't allow")
+    check(answer(host, asked, tablet['pin'])[1] == {'status': 'failed', 'error': 'declined'}, "Don't allow refuses")
+    check(request(host, 'Unwanted')[1]['retry_in'] > 20, 'and the next question has to wait')
+
+    ear = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ear.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ear.settimeout(15)
+    try:
+        ear.bind(('', before['port']))
+        heard = ear.recv(200).decode()
+    except OSError as e:
+        heard = str(e)
+    ear.close()
+    check(heard == 'luma-core 1 ' + tablet['pin'], f'the PC says that it is awake ({heard[:40]})')
+
     c = Pinned(host, tablet['pin'])
     status, frame = ask(c, 'GET', 'state', token=tablet['token'])
     check(status == 200 and frame['state']['host']['wake']['mac'] == adapter['mac'], 'state, with the address to wake this PC')
@@ -178,7 +267,7 @@ try:
         ask(c, 'POST', 'commands', {'op': 'volume.set', 'value': volume['level']}, tablet['token'])
     else:
         print('--    no audio output here, volume not tried')
-    owner('DELETE', 'devices/' + devices.pop())
+    check(owner('DELETE', 'devices/' + devices.pop())[0] == 204, 'a device can be removed')
     check(events.until('nothing') is None, 'removing a device cuts its connection')
     check(ask(c, 'GET', 'state', token=tablet['token'])[0] == 401, 'and its token')
     c.close()

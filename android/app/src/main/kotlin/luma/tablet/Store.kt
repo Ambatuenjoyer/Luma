@@ -48,6 +48,8 @@ data class Options(
     val awake: Boolean = true,
     /** Fetch pictures of Steam games from Steam. */
     val covers: Boolean = true,
+    /** Show what runs on the PC when nobody touches the tablet. */
+    val picture: Boolean = true,
 )
 
 class Store(context: Context, private val vault: Vault = KeystoreVault) {
@@ -73,6 +75,6 @@ class Store(context: Context, private val vault: Vault = KeystoreVault) {
         set(d) = file.edit().putString("deck", d?.write()).apply()
 
     var options: Options
-        get() = Options(file.getInt("dim", 5), file.getBoolean("awake", true), file.getBoolean("covers", true))
-        set(o) = file.edit().putInt("dim", o.dim).putBoolean("awake", o.awake).putBoolean("covers", o.covers).apply()
+        get() = Options(file.getInt("dim", 5), file.getBoolean("awake", true), file.getBoolean("covers", true), file.getBoolean("picture", true))
+        set(o) = file.edit().putInt("dim", o.dim).putBoolean("awake", o.awake).putBoolean("covers", o.covers).putBoolean("picture", o.picture).apply()
 }

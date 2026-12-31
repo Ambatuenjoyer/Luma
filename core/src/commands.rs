@@ -13,6 +13,9 @@ pub struct Command {
     pub value: Option<u8>,
     #[serde(default)]
     pub confirm: bool,
+    /// Set by Core alone: the owner gave this device the right, so Agent does not ask again.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub approved: bool,
 }
 
 macro_rules! registry {
@@ -174,6 +177,7 @@ fn rejects_shell_paths_and_unconfirmed_power() {
         json!({"op":"volume.set"}),
         json!({"op":"volume.set","value":101}),
         json!({"op":"volume.up","value":5}),
+        json!({"op":"system.sleep","confirm":true,"approved":true}),
     ] {
         assert!(!serde_json::from_value::<Command>(v).is_ok_and(|c| c.valid()));
     }
