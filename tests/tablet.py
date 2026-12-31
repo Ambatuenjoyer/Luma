@@ -379,7 +379,7 @@ def main(apk):
     shot('deck')
     tap('Edit')
     tap('Empty place')
-    write('Search', 'Mute D')
+    write('Search', 'Discord')
     tap('Mute Discord')
     tap('Save')
     tap('Done')
