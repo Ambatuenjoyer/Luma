@@ -39,9 +39,14 @@ namespace GoveeDreamView
             // Single instance: bail if another copy already holds the mutex.
             using var mutex = new System.Threading.Mutex(true, "GoveeDreamView_SingleInstance", out bool created);
             using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, "LightControl_ShowWindow");
-            if (!created) { showWindow.Set(); return; }
+            if (!created) { if (Array.IndexOf(args, "--background") < 0) showWindow.Set(); return; }
 
+#if LUMA_AGENT
+            try { Application.Run(new TrayApp(showWindow, true)); }
+            catch (Exception ex) { Log.Write("Agent startup: " + ex); Environment.ExitCode = 1; }
+#else
             try { Application.Run(new TrayApp(showWindow, Array.IndexOf(args, "--background") >= 0)); } catch (Exception ex) { Log.Write("Fatal startup: " + ex); MessageBox.Show(ex.Message, "Light Control startup error"); }
+#endif
         }
 
         // Headless calibration (run with the tray instance stopped). Saves the CCM and exits.
@@ -215,7 +220,11 @@ namespace GoveeDreamView
             {
                 Icon = _trayLogo,
                 Text = "Light Control",
+#if LUMA_AGENT
+                Visible = false,
+#else
                 Visible = true,
+#endif
                 ContextMenuStrip = menu,
             };
             _tray.DoubleClick += (s, e) => ShowControlWindow();
