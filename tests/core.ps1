@@ -36,6 +36,39 @@ if ($frame.state.quality -ne 'confirmed') {
 }
 Assert-True ($frame.state.modules.lighting -eq 'ready') 'real Agent and lighting snapshot'
 Assert-True (@(Get-Process luma-core).Count -eq 1 -and @(Get-Process luma-agent).Count -eq 1) 'one Core and one Agent'
+$settings=Invoke-RestMethod "$base/settings" -Headers $owner
+Assert-True ($settings.output_interval_secs -eq 15) 'default output refresh'
+function Write-Settings($settings) {
+    Invoke-RestMethod "$base/settings" -Headers $owner -Method Put -ContentType 'application/json' -Body ($settings | ConvertTo-Json)
+}
+$settings.output_interval_secs=1
+Expect-Code 400 {Write-Settings $settings}
+$settings.output_interval_secs=20
+Write-Settings $settings
+Assert-True ((Invoke-RestMethod "$base/settings" -Headers $owner).output_interval_secs -eq 20) 'Core applies validated settings'
+Expect-Code 400 {Send-Json commands @{op='display.delete';id='TV Gaming'}}
+Expect-Code 400 {Send-Json commands @{op='display.bind_audio';id='TV Gaming'}}
+Expect-Code 400 {Send-Json commands @{op='display.apply';id=' TV Gaming '}}
+for($i=0;$i -lt 15;$i++){
+    $reply = Send-Json commands @{op='display.release'}
+    if ($reply.error -ne 'outputs_busy') {break}
+    Start-Sleep -Milliseconds 250
+}
+Assert-True ($reply.status -eq 'ok') 'release display persistence without changing hardware'
+$frame = Invoke-RestMethod "$base/state" -Headers $owner
+Assert-True ($null -ne $frame.state.outputs_at) 'display snapshot or explicit unavailable result'
+Assert-True ($frame.state.display.quality -in 'confirmed','unavailable') 'output observation quality'
+# The test runner may use a headless or synthetic display. Exercise the
+# native panel and real Core bridge without changing any system outputs.
+$signal=[Threading.EventWaitHandle]::OpenExisting('Local\Luma.Agent.v1.Displays')
+try { [void]$signal.Set() } finally { $signal.Dispose() }
+for($i=0;$i -lt 30;$i++){
+    $window=(Get-Process luma-agent).MainWindowTitle
+    if($window -eq 'Luma Displays'){break}
+    Start-Sleep -Milliseconds 250
+}
+Assert-True ($window -eq 'Luma Displays') 'Agent opens native displays window'
+[void](Get-Process luma-agent).CloseMainWindow()
 Expect-Code 401 {Invoke-RestMethod "$base/state"}
 Expect-Code 403 {Invoke-RestMethod "$base/state" -Headers @{Authorization="Bearer $token";Origin="http://example.test"}}
 Expect-Code 400 {Send-Json commands @{op='system.shutdown'}}
@@ -44,6 +77,9 @@ $reply = Send-Json commands @{op='app.launch';id='not-approved'}
 Assert-True ($reply.error -eq 'not_approved') 'no arbitrary application path'
 $device = Send-Json devices @{id='ci-reader';scopes=@('read')}
 $reader = @{Authorization="Bearer $($device.token)"}
+Expect-Code 403 {Invoke-RestMethod "$base/settings" -Headers $reader}
+Expect-Code 403 {Send-Json commands @{op='display.apply';id='TV Gaming'} $reader}
+Expect-Code 403 {Send-Json commands @{op='audio.select';id='test'} $reader}
 Expect-Code 403 {Send-Json commands @{op='media.next'} $reader}
 $socket = New-Object Net.WebSockets.ClientWebSocket
 $socket.Options.SetRequestHeader('Authorization',$reader.Authorization)

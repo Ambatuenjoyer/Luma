@@ -4,17 +4,12 @@ Push-Location (Split-Path $PSScriptRoot)
 try {
     dotnet build agent\Luma.Agent.csproj -c Release -o local\agent
     if ($LASTEXITCODE) { throw 'Luma Agent build failed' }
-    foreach ($name in 'displays','commands','modules','settings','automation','main','api') {
+    foreach ($name in 'displays','commands','modules','settings','automation','main','api','desktop') {
         rustfmt --edition 2021 --config skip_children=true "core\src\$name.rs"
         Write-Output "SOURCE-$name-BEGIN"
         Get-Content "core\src\$name.rs"
         Write-Output "SOURCE-$name-END"
     }
-    cargo metadata --format-version 1 | Out-Null
-    if ($LASTEXITCODE) { throw 'Cargo resolution failed' }
-    Write-Output 'LOCK-BEGIN'
-    Get-Content Cargo.lock
-    Write-Output 'LOCK-END'
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Luma Core build failed' }
     New-Item -ItemType Directory -Force local\core | Out-Null

@@ -1664,6 +1664,12 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
+  if (f.target == DisplayProfiles) {
+    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\Luma.Agent.v1.Displays");
+    if (signal) { SetEvent(signal); CloseHandle(signal); }
+    else shell.notice(L"Displays unavailable", L"Start Luma Agent and try again");
+    return;
+  }
   if (f.target == LightingSettings) {
     // Core dispatches this single action to Agent. Older installations
     // can still open the existing panel while Core is restarting.

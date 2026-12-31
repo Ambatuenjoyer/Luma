@@ -18,6 +18,9 @@ Expand-Archive "$t\1\Luma.zip" "$t\first"
 Check 'build 1 is installed' ((Build) -eq 1)
 Check 'Luma runs' (Runs)
 & "$repo\tests\core.ps1"
+Add-Type -AssemblyName System.Security
+$coreKey=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\Luma\core\owner.dpapi"),$null,'CurrentUser')
+$coreHeaders=@{Authorization='Bearer '+[Text.Encoding]::UTF8.GetString($coreKey)}
 $ownerHash=(Get-FileHash "$env:LOCALAPPDATA\Luma\core\owner.dpapi").Hash
 Check 'the files of the plugins are there' (Test-Path "$to\shell\plugins\librewolf\chrome\icons\back.svg")
 Check 'the taskbar is hidden' (Hidden)
@@ -35,6 +38,7 @@ $v.sha256=$right;$v|ConvertTo-Json|Set-Content "$t\2\version.json"
 $before=@(Get-Process luma-shell).Id
 Update 2
 Check 'Core settings survive updates' ((Get-FileHash "$env:LOCALAPPDATA\Luma\core\owner.dpapi").Hash -eq $ownerHash)
+Check 'module settings survive update' ((Invoke-RestMethod 'http://127.0.0.1:17643/v1/settings' -Headers $coreHeaders).output_interval_secs -eq 20)
 Check 'build 2 is installed' ((Build) -eq 2)
 Check 'Luma was restarted' ((Runs) -and !@(Get-Process luma-shell|Where-Object{$_.Id -in $before}).Count)
 Check 'the taskbar stayed hidden' (Hidden)

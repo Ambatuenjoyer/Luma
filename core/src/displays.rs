@@ -180,6 +180,7 @@ impl Engine {
                 }
                 manager.save_profile(id)?;
             }
+            Bind | Clear => manager.set_profile_audio(id,cmd.audio_id.as_deref())?,
             Delete => {
                 manager.delete_profile(id)?;
                 if self.desired.as_deref()==Some(id) { self.release(); }
@@ -296,6 +297,12 @@ pub async fn watch(core:Core)->Result<()> {
                 s["display"]["quality"]=json!("stale");
             });
         }
+        let frame=core.snapshot();
+        let s=&frame["state"];
+        // No endpoint secrets or access token cross this bridge.
+        let _=tokio::time::timeout(Duration::from_secs(2),agent(json!({
+            "op":"outputs.sync","display":s["display"],"audio":s["audio"],"settings":s["settings"]
+        }))).await;
         let delay=core.snapshot()["state"]["settings"]["output_interval_secs"].as_u64().unwrap_or(15);
         tokio::select! {
             _=tokio::time::sleep(Duration::from_secs(delay))=>{},

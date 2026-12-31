@@ -16,6 +16,7 @@ namespace GoveeDreamView
         private readonly SynchronizationContext ui;
         private readonly Action settings;
         private readonly LumaPipe pipe;
+        private readonly DisplayPanel displays;
         internal readonly Activity Activity = new Activity();
         private readonly int session = Process.GetCurrentProcess().SessionId;
         private readonly Dictionary<string, Process> launched = new Dictionary<string, Process>();
@@ -28,6 +29,7 @@ namespace GoveeDreamView
         public SessionAgent(LightHub lights, SynchronizationContext ui, Action settings)
         {
             this.ui = ui; this.settings = settings; hub = lights;
+            displays = new DisplayPanel(ui);
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
         }
@@ -82,6 +84,9 @@ namespace GoveeDreamView
                     return new { error = "confirmation_required" };
                 switch (op)
                 {
+                    case "outputs.sync": displays.Sync(q); return new { accepted = true };
+                    case "outputs.take": return displays.Take();
+                    case "outputs.done": displays.Done(q); return new { accepted = true };
                     case "snapshot":
                         var lights = hub.Handle(new Dictionary<string, object> { ["op"] = "list" });
                         string[] allowed;
@@ -169,7 +174,7 @@ namespace GoveeDreamView
         public void Dispose()
         {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
-            pipe.Dispose(); Activity.Dispose();
+            pipe.Dispose(); Activity.Dispose(); displays.Dispose();
             lock (launched) foreach (var p in launched.Values) p.Dispose();
         }
     }

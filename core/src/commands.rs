@@ -7,6 +7,8 @@ pub struct Command {
     pub op: Op,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub audio_id: Option<String>,
     #[serde(default)]
     pub confirm: bool,
 }
@@ -31,6 +33,8 @@ macro_rules! registry {
 
 registry! {
     Display => ("display.apply","display",true,false),
+    Bind => ("display.bind_audio","owner",true,false),
+    Clear => ("display.clear_audio","owner",true,false),
     Save => ("display.save","owner",true,false),
     Delete => ("display.delete","owner",true,true),
     Restore => ("display.restore","display",false,true),
@@ -60,7 +64,7 @@ pub fn valid_profile(id:&str)->bool {
 
 impl Op {
     pub fn output(self)->bool {
-        matches!(self,Self::Display|Self::Save|Self::Delete|Self::Restore|Self::Release|Self::Audio)
+        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Restore|Self::Release|Self::Audio)
     }
 
     fn timeout_ms(self)->u64 {
@@ -72,9 +76,11 @@ impl Command {
     pub fn valid(&self) -> bool {
         let (_, _, needs, danger) = self.op.info();
         self.id.is_some() == needs
+            && self.audio_id.is_some()==(self.op==Op::Bind)
+            && self.audio_id.as_deref().is_none_or(|id|!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control))
             && self.id.as_deref().is_none_or(|id|match self.op {
                 Op::Audio=>!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control),
-                Op::Display|Op::Save|Op::Delete=>valid_profile(id),
+                Op::Display|Op::Bind|Op::Clear|Op::Save|Op::Delete=>valid_profile(id),
                 _=>valid_id(id)
             })
             && (!danger || self.confirm)
