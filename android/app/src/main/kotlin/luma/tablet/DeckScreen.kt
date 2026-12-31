@@ -109,6 +109,7 @@ private fun Grid(hub: Hub, deck: Deck, page: Int, editing: Boolean, modifier: Mo
                             onDragEnd = { val to = target(at); from = null; if (to != at) hub.save(latest.move(page, at, to)) }) { change, by -> change.consume(); moved += by }
                     })
                     .border(1.dp, if (aim) Ink else if (key == null) Lifted else Color.Transparent, square)
+                    .semantics { if (key == null) contentDescription = "Empty place" }
                     .touch(label = key?.label ?: "Empty place", shape = square, rest = if (key == null) Color.Transparent else Raised) { edit(at) }.padding(8.dp),
                     Arrangement.Center, Alignment.CenterHorizontally) {
                     if (key == null) Icon("plus", 26.dp, Faint) else {
