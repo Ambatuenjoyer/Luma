@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import luma.link.*
@@ -144,8 +145,14 @@ fun PairScreen(hub: Hub) = Box(Modifier.fillMaxSize().imePadding().verticalScrol
     var round by remember { mutableIntStateOf(0) }
     LaunchedEffect(round) {
         found = null
-        val all = scan(withContext(Dispatchers.IO) { ownAddresses() }.flatMap(::near).distinct())
-        found = all
+        var all: List<String>
+        while (true) {
+            all = scan(withContext(Dispatchers.IO) { ownAddresses() }.flatMap(::near).distinct())
+            found = all
+            if (all.isNotEmpty()) break
+            // The PC may still be starting, or the tablet may have only just joined the network.
+            delay(4000)
+        }
         if (address.isEmpty()) address = all.firstOrNull() ?: ""
         // One PC, nothing to choose: ask it straight away. After a no only a person asks again.
         if (all.size == 1 && !typing && hub.refusal == null) hub.askPc(all[0])
