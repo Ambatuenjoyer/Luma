@@ -28,7 +28,7 @@ Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 
 ## Managed by Luma Server
 
-With [Luma Server](CORE.md#luma-server) connected and Android 11 or later, Settings has **Let Luma Server manage this tablet**. The PC can then install apps on it, switch them off, and change settings such as brightness and size, under **Analytics server**, **Tablets it manages**. The server can also keep this app up to date. It is off until somebody sets it up here:
+With [Luma Server](CORE.md#luma-server) connected and Android 11 or later, Settings has **Let Luma Server manage this tablet**. The PC can then install apps on it, switch them off, and change settings such as brightness and size, under **Analytics server**, **Tablets it manages**. The server also keeps this app up to date, unless that is switched off there. All of it is off until somebody sets it up here:
 
 1. Press *Set it up*, then *Open Android's page*. Allow notifications.
 2. In Android's settings, turn on **Wireless debugging** and allow it always on this network. If Android has no such page, tap the build number under *About tablet* seven times first.
