@@ -119,7 +119,7 @@ Luma never talks to lights directly. It asks the lighting engine inside Luma Age
 
 Light Control uses Govee's local LAN API (UDP, no account, no cloud). Each light needs **LAN Control** turned on once in the Govee Home phone app, and not every model offers it. Govee's own animated scenes and music modes are not reachable that way, so the effects are made in `RoomStream.cs`.
 
-DreamView works for every light and follows the main monitor. It goes through `RoomStream.cs`: with `split`, ten colours along the light by the undocumented DreamView packets; without it, one colour about eight times a second by the documented command. `split` is on by default only for models named in the original source; for others it has to be tried. Effects share its screen capture. State is in `%LOCALAPPDATA%\GoveeDreamView\lights.json`. Tested against simulated lights only.
+DreamView works for every light and follows the main monitor. It goes through `RoomStream.cs`: with `split`, ten colours along the light by the undocumented DreamView packets; without it, one colour about eight times a second by the documented command. `split` is on by default only for models named in the original source; for others it has to be tried. Effects share its screen capture. With `split`, an effect gives its colours from a band across the middle of its picture; effects that copy the screen get no palette while the screen has hardly any colour, and stay with their own. State is in `%LOCALAPPDATA%\GoveeDreamView\lights.json`. Tested against simulated lights only.
 
 ### Settings
 
