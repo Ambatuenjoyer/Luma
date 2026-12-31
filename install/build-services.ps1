@@ -26,6 +26,8 @@ try {
         $env:LIGHTCONTROL_TEST_USB = '1'
         python tests\lights.py
         if ($LASTEXITCODE) { throw 'Agent lighting regression' }
+        python tests\light_settings.py
+        if ($LASTEXITCODE) { throw 'Light settings regression' }
         python tests\oled.py
         if ($LASTEXITCODE) { throw 'Keyboard screen regression' }
     }

@@ -4,7 +4,7 @@
 //   luma-shell --again N    set by the guard: started again after a crash, for the Nth time in a row
 //   luma-shell --restore-taskbar  bring the Windows taskbar back by hand
 //   luma-shell --exit [--updating]  close a running instance and release its screen space; the updater keeps the Windows taskbar hidden
-//   luma-shell --open [lights|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
+//   luma-shell --open [lights|light-settings|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
 //   luma-shell --restart-explorer  what the running instance does by itself after a switch to other monitors
 //   luma-shell --told [updated|current|failed]  used by the updater: show how it went
 //   luma-shell --keep-windows-key  leave the Windows key to Windows
@@ -34,6 +34,7 @@
 #include <psapi.h>
 #include <atomic>
 #include <cstdio>
+#include <functional>
 #include <share.h>
 #include <thread>
 #include <memory>
@@ -974,7 +975,40 @@ class Shell {
     redraw();
     ask(Lights::make(L"list"));
   }
+  std::wstring change_fx(std::wstring const& key, winrt::Windows::Data::Json::IJsonValue const& value) {
+    return Lights::set_fx(model.fx.id, key, value, model.fx.light, model.page == Page::Setup ? L"setup.set" : L"effect.set");
+  }
   std::wstring fx_ask(wchar_t const* op) { return model.fx.light.empty() ? Lights::make(op, model.fx.id) : Lights::make(op, model.fx.id, L"light", Lights::text(model.fx.light)); }
+  // The settings pages of the lighting engine: "main" leads to the others.
+  void open_setup(std::wstring const& id, bool forward = true) {
+    if (!flyout) return;
+    if (model.page != Page::Setup) model.setup_from = model.page == Page::Device ? Page::Device : Page::Lights;
+    model.fx = {}; model.fx.id = id;
+    go(Page::Setup, forward);
+    ask(Lights::make(L"setup", id));
+  }
+  // For a file that belongs to a settings page or an effect. The panel closes meanwhile, so the answer comes as a notice.
+  static void pick_file(HWND w, wchar_t const* title, wchar_t const* kinds, std::function<std::wstring(std::wstring const&)> request) {
+    std::thread([=] {
+      wchar_t file[MAX_PATH]{};
+      OPENFILENAMEW o{sizeof o};
+      o.lpstrFilter = kinds; o.lpstrFile = file; o.nMaxFile = MAX_PATH; o.lpstrTitle = title; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+      if (GetOpenFileNameW(&o)) Lights::send(w, request(file));
+    }).detach();
+  }
+  // The lights' answers need a rule in Windows Firewall, for the program that asks them. Windows asks for the rights.
+  static void allow_firewall(HWND w) {
+    std::thread([w] {
+      wchar_t exe[MAX_PATH]{};
+      GetModuleFileNameW(nullptr, exe, MAX_PATH);
+      auto agent = (std::filesystem::path(exe).parent_path().parent_path() / L"agent" / L"luma-agent.exe").wstring();
+      SHELLEXECUTEINFOW e{sizeof e};
+      e.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS; e.lpVerb = L"runas"; e.lpFile = agent.c_str(); e.lpParameters = L"--firewall";
+      DWORD code = 1;
+      if (ShellExecuteExW(&e) && e.hProcess) { WaitForSingleObject(e.hProcess, 60000); GetExitCodeProcess(e.hProcess, &code); CloseHandle(e.hProcess); }
+      PostMessageW(w, WM_OPEN, code ? 25 : 24, 0);
+    }).detach();
+  }
   void end_match() { if (model.page == Page::Match) { model.match.clear(); ask(Lights::make(L"match")); } }
   void close_flyout(char const* why = "action") {
     if (!flyout) return;
@@ -1231,7 +1265,13 @@ class Shell {
         if (flyout && model.weather.place.empty()) { type(); redraw(); }
         break;
       case Act::Settings: open(L"ms-settings:"); break;
-      case Act::Back: go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes || model.page == Page::Removed ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
+      case Act::Back:
+        if (model.page == Page::Setup) {
+          if (model.fx.id != L"main" && model.setup_from != Page::Device) open_setup(L"main", false);
+          else go(model.setup_from == Page::Device && here ? Page::Device : Page::Lights, false);
+          break;
+        }
+        go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes || model.page == Page::Removed ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
       case Act::LightOpen: if (light_ok) open_device(h.arg); break;
       case Act::LightToggle: if (light_ok) { auto& l = set[h.arg]; l.on = !l.on; if (!l.on) l.follow = false; light(h.arg, L"on", Lights::flag(l.on)); redraw(); } break;
@@ -1251,6 +1291,14 @@ class Shell {
         l.on = true; l.follow = h.arg == 1; l.effect = h.arg > 1 ? LightModes[h.arg].id : L"";
         if (l.follow) light(model.device, L"ambient", Lights::flag(true)); else light(model.device, L"effect", Lights::text(l.effect));
         redraw();
+      } break;
+      case Act::SetupOpen: open_setup(h.arg ? L"keyboard" : L"main"); break;
+      case Act::SetupPage: if (ok(model.fx.settings)) open_setup(std::wstring(model.fx.settings[h.arg].key)); break;
+      case Act::SetupDo: if (ok(model.fx.settings)) {
+        auto s = model.fx.settings[h.arg];
+        if (s.type == L"firewall") { close_flyout(); allow_firewall(hub); }
+        else if (s.type == L"file") pick_file(hub, L"GIF for the keyboard's screen (128 x 40 fits exactly)", L"GIF\0*.gif\0", [id = model.fx.id, key = s.key](auto& file) { return Lights::press(id, key, file); });
+        else { AllowSetForegroundWindow(ASFW_ANY); ask(Lights::press(model.fx.id, s.key)); } // It may open a window of its own.
       } break;
       case Act::EffectsAll: model.fx_light = -1; go(Page::Effects, true); ask(Lights::make(L"effects")); break;
       case Act::EffectsOne: if (here) { model.fx_light = model.device; go(Page::Effects, true); ask(Lights::make(L"effects")); } break;
@@ -1279,11 +1327,11 @@ class Shell {
       } break;
       case Act::EffectSet: if (h.arg < int(model.fx.settings.size())) {
         auto& s = model.fx.settings[h.arg];
-        if (s.type == L"boolean") { s.number = !s.number; ask(Lights::set_fx(model.fx.id, s.key, Lights::flag(s.number != 0), model.fx.light)); }
+        if (s.type == L"boolean") { s.number = !s.number; ask(change_fx(s.key, Lights::flag(s.number != 0))); }
         else if (!s.values.empty()) {
           auto i = std::find(s.values.begin(), s.values.end(), s.text);
           s.text = i == s.values.end() || i + 1 == s.values.end() ? s.values[0] : *(i + 1);
-          ask(Lights::set_fx(model.fx.id, s.key, Lights::text(s.text), model.fx.light));
+          ask(change_fx(s.key, Lights::text(s.text)));
         }
         redraw();
       } break;
@@ -1298,12 +1346,7 @@ class Shell {
         ask(Lights::make(L"game", model.fx.id, L"on", Lights::flag(model.gaming))); redraw();
         break;
       case Act::EffectDefaults: ask(fx_ask(L"effect.defaults")); break;
-      case Act::EffectAdd: std::thread([w = hub] {
-        wchar_t file[MAX_PATH]{};
-        OPENFILENAMEW o{sizeof o};
-        o.lpstrFilter = L"HTML effects\0*.html;*.htm\0"; o.lpstrFile = file; o.nMaxFile = MAX_PATH; o.lpstrTitle = L"Add an HTML effect"; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
-        if (GetOpenFileNameW(&o)) Lights::send(w, Lights::make(L"effect.import", L"", L"path", Lights::text(file)));
-      }).detach(); break;
+      case Act::EffectAdd: pick_file(hub, L"Add an HTML effect", L"HTML effects\0*.html;*.htm\0", [](auto& file) { return Lights::make(L"effect.import", L"", L"path", Lights::text(file)); }); break;
       case Act::LightRemove:
         if (here && !model.in_scene && confirmed()) {
           ask(Lights::make(L"remove", set[model.device].id));
@@ -1373,8 +1416,8 @@ class Shell {
       auto& s = model.fx.settings[h.arg];
       Lights::Json value = nullptr;
       if (s.type == L"color") { s.hue = v; if (s.sat < .15f) s.sat = 1; if (s.val < .15f) s.val = 1; s.color = hsv(s.hue, s.sat, s.val); value = Lights::rgb(s.color); }
-      else { double step = Painter::whole(s) ? 1 : .1; s.number = std::clamp(std::round((s.min + v * (s.max - s.min)) / step) * step, s.min, s.max); value = Lights::number(s.number); }
-      auto r = Lights::set_fx(model.fx.id, s.key, value, model.fx.light);
+      else { double step = Painter::step(s); s.number = std::clamp(std::round((s.min + v * (s.max - s.min)) / step) * step, s.min, s.max); value = Lights::number(s.number); }
+      auto r = change_fx(s.key, value);
       if (done) { live.clear(); KillTimer(hub, TimerLive); ask(r); }
       else { if (live.empty()) SetTimer(hub, TimerLive, 100, nullptr); live = r; }
       redraw();
@@ -1606,8 +1649,9 @@ class Shell {
         if (!r->online) { s.requests.clear(); s.naming_new = false; }
         if (r->about) {
           auto& d = s.model;
+          if (r->fx.picked) s.notice(L"Keyboard screen", r->fx.note);
           if (r->about == 1) { d.effects = std::move(r->effects); std::stable_partition(d.effects.begin(), d.effects.end(), [](auto& e) { return e.favorite; }); }
-          else if (s.drag < 0 && s.requests.empty() && d.page == Page::Effect && d.fx.id == r->fx.id && d.fx.light == r->fx.light) d.fx = std::move(r->fx);
+          else if (s.drag < 0 && s.requests.empty() && (d.page == Page::Effect || d.page == Page::Setup) && d.fx.id == r->fx.id && d.fx.light == r->fx.light) d.fx = std::move(r->fx);
           else if (d.page == Page::Effects && s.requests.empty() && std::none_of(d.effects.begin(), d.effects.end(), [&](auto& e) { return e.id == r->fx.id; })) s.requests.push_back(Lights::make(L"effects")); // just added
           d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
           if (!s.requests.empty()) { auto next = s.requests.front(); s.requests.erase(s.requests.begin()); s.ask(next); }
@@ -1624,6 +1668,7 @@ class Shell {
         auto& d = s.model;
         d.removed = std::move(r->removed);
         if (d.page == Page::Removed && d.removed.empty()) d.page = Page::Lights;
+        if (d.page == Page::Setup && !r->online) d.page = Page::Lights;
         d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty; d.gaming = r->gaming; d.game = r->game;
         d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
         d.match = r->match;
@@ -1728,7 +1773,7 @@ class Shell {
           if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
           if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
-          if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(Lights::make(L"list"));
+          if (!s.asking && (s.flyout || s.ticks % 15 == 0)) s.ask(s.flyout && s.model.page == Page::Setup ? Lights::make(L"setup", s.model.fx.id) : Lights::make(L"list"));
           auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
           int bat = s.model.battery;
           s.load.read(s.model);
@@ -1749,8 +1794,15 @@ class Shell {
         if (wp == 21) { s.notice(L"Luma is up to date", L"You have the newest version"); return 0; }
         if (wp == 22) { s.notice(L"Luma was not updated", L"The version you have stays"); return 0; }
         if (wp == 23) { Shell::restart_explorer(); return 0; }
+        if (wp == 24) { s.notice(L"Windows Firewall", L"The lights may answer now"); return 0; }
+        if (wp == 25) { s.notice(L"Windows Firewall", L"Nothing was changed"); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
+          if (wp == 10) { // The light settings. Asked for again they stay open.
+            if (!s.flyout) s.toggle_flyout(*b, Page::Lights);
+            s.open_setup(L"main");
+            break;
+          }
           s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : wp == 9 ? Page::Activity : Page::Overview);
           break;
         }
@@ -1966,12 +2018,7 @@ void Search::open(int i, bool folder) {
     return;
   }
   if (f.target == LightingSettings) {
-    // Core dispatches this single action to Agent. Older installations
-    // can still open the existing panel while Core is restarting.
-    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\Luma.Core.v1.LightingSettings");
-    if (!signal) signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"LightControl_ShowWindow");
-    if (signal) { SetEvent(signal); CloseHandle(signal); }
-    else shell.notice(L"Lighting unavailable", L"Start Luma Agent and try again");
+    for (auto& b : shell.bars) if (b->primary) { shell.toggle_flyout(*b, Page::Lights); break; }
     return;
   }
   if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
@@ -2472,6 +2519,15 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   for (auto [name, rgb] : {std::pair{L"First color", 0x2256DAu}, {L"Second color", 0xED4575u}}) { FxSetting s; s.label = name; s.type = L"color"; s.color = rgb; float l = 0; to_hsv(rgb, s.hue, s.sat, l); m.fx.settings.push_back(s); }
   { FxSetting s; s.label = L"Follow the sound"; s.type = L"boolean"; s.number = 1; m.fx.settings.push_back(s); s.label = L"Direction"; s.type = L"combobox"; s.text = L"To the left"; m.fx.settings.push_back(s); }
   m.page = Page::Effect; panel(L"flyout-effect");
+  { auto effect = m.fx; auto add = [&](wchar_t const* type, wchar_t const* label, wchar_t const* hint = L"", double number = 0) { FxSetting s; s.type = type; s.label = label; s.number = number; (s.type == L"page" || s.type == L"headline" ? s.hint : s.text) = hint; m.fx.settings.push_back(s); };
+    m.page = Page::Setup; m.fx = {L"main"}; panel(L"flyout-setup-waiting"); m.fx.title = L"Light settings";
+    add(L"page", L"Keyboard screen", L"The GIF on the Apex Pro"); add(L"page", L"Screen colors", L"What the lights take from the screen"); add(L"page", L"Color tone", L"Strength, black and brightness"); add(L"page", L"Light bars", L"Find, test and turn them round");
+    add(L"page", L"Camera calibration", L"Match the wall to the screen"); add(L"page", L"Other programs", L"Govee Desktop and SteelSeries"); add(L"page", L"Settings file", L"For everything else"); panel(L"flyout-setup");
+    m.fx = {L"keyboard", L"Keyboard screen"}; add(L"boolean", L"Play a GIF", L"", 1); add(L"file", L"Choose a GIF"); add(L"boolean", L"Fill the screen, cut off the edges"); add(L"text", L"Now", L"playing"); panel(L"flyout-setup-keyboard");
+    m.fx = {L"color", L"Color tone"}; add(L"number", L"Brightness of the bars (%)", L"", 80); add(L"number", L"Gamma", L"", .85); m.fx.settings.back().max = 5; m.fx.settings.back().step = .05; add(L"combobox", L"Monitor", L"1: 5120 x 1440"); panel(L"flyout-setup-color");
+    m.fx = {L"calibrate", L"Camera calibration"}; m.fx.note = L"Accept the security warning there and allow the camera. Turn the phone sideways."; add(L"headline", L"https://192.168.100.100:8443/", L"Open this on your phone, in the same Wi-Fi"); add(L"button", L"Stop"); panel(L"flyout-setup-calibrate");
+    m.fx = effect; m.page = Page::Device; m.device = 2; m.lights[2].screen = m.lights[2].usb = true; panel(L"flyout-device-keyboard"); m.lights[2].screen = m.lights[2].usb = false; m.page = Page::Effect;
+  }
   m.fx.light = m.lights[3].id = L"four"; m.fx.own = true; panel(L"flyout-effect-one"); m.fx.light.clear();
   m.page = Page::Device; m.device = 3; panel(L"flyout-device-html");
   m.page = Page::Match; m.match = L"#FFFFFF"; m.lights[3].match[1] = .82f; panel(L"flyout-match"); m.page = Page::Device;
@@ -2575,7 +2631,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     GetWindowThreadProcessId(w, &pid);
     AllowSetForegroundWindow(pid);
     auto page = after(L"--open");
-    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : page == L"activity" ? 9 : 0, 0);
+    PostMessageW(w, WM_OPEN, page == L"lights" ? 1 : page == L"light-settings" ? 10 : page == L"search" ? 2 : page == L"start" ? 3 : page == L"notifications" ? 4 : page == L"calendar" ? 5 : page == L"downloads" ? 6 : page == L"plugin" ? 7 : page == L"tray" ? 8 : page == L"activity" ? 9 : 0, 0);
     return 0;
   }
   wchar_t exe[MAX_PATH]{};

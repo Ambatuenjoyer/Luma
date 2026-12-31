@@ -88,7 +88,20 @@ namespace GoveeDreamView
     internal sealed class OledScreen : IDisposable
     {
         private const int Shortest = 50;           // ms between two pictures; a faster GIF leaves some out
+        public const string Keyboard = "usb:apex"; // the light this screen belongs to, see UsbLights
         public static string OwnGif => Path.Combine(Config.DataDirectory, "oled.gif");
+
+        // The GIF is only offered in nightly builds. A copy built by hand has no version.json and offers it too.
+        public static readonly bool Offered = !Channel("main");
+        private static bool Channel(string name)
+        {
+            try
+            {
+                var file = Path.Combine(AppContext.BaseDirectory, "..", "version.json");
+                return File.Exists(file) && new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(file).TrimStart('\uFEFF')).TryGetValue("channel", out var c) && c as string == name;
+            }
+            catch (Exception ex) { Log.Write("version.json: " + ex.Message); return false; }
+        }
 
         private readonly object _gate = new object();
         private readonly AutoResetEvent _wake = new AutoResetEvent(false);

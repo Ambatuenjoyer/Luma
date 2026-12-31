@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -10,7 +9,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
-using System.Windows.Forms;
 
 namespace GoveeDreamView
 {
@@ -390,34 +388,5 @@ function statusLoop(){
 }
 start();
 </script></body></html>";
-    }
-
-    // Small always-on-top window that shows the URL to type on the phone + live status.
-    internal sealed class CalibStatusForm : Form
-    {
-        private readonly Label _status;
-
-        public CalibStatusForm(string url)
-        {
-            Text = "Govee Calibration";
-            Width = 600; Height = 320;
-            StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false; MinimizeBox = false; TopMost = true;
-
-            _status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Text = "Waiting for phone...", Font = new Font(FontFamily.GenericMonospace, 10) };
-            var urlLabel = new Label { Dock = DockStyle.Top, Height = 46, TextAlign = ContentAlignment.MiddleCenter, Text = url, Font = new Font(FontFamily.GenericSansSerif, 15, FontStyle.Bold) };
-            var hint = new Label { Dock = DockStyle.Top, Height = 50, TextAlign = ContentAlignment.MiddleCenter, Text = "On your phone (same Wi-Fi), open this URL, accept the\r\nsecurity warning, and allow the camera:" };
-            Controls.Add(_status);
-            Controls.Add(urlLabel);
-            Controls.Add(hint);
-        }
-
-        public void SetStatus(string s)
-        {
-            if (IsDisposed) return;
-            if (InvokeRequired) { try { BeginInvoke((Action)(() => _status.Text = s)); } catch { } }
-            else _status.Text = s;
-        }
     }
 }

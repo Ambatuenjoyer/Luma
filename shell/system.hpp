@@ -415,12 +415,18 @@ class Lights {
   }
   static Json text(std::wstring const& s) { return Json::CreateStringValue(s); }
   static Json number(double n) { return Json::CreateNumberValue(n); }
-  static std::wstring set_fx(std::wstring const& id, std::wstring const& key, winrt::Windows::Data::Json::IJsonValue const& value, std::wstring const& light) {
+  static std::wstring set_fx(std::wstring const& id, std::wstring const& key, winrt::Windows::Data::Json::IJsonValue const& value, std::wstring const& light, wchar_t const* op = L"effect.set") {
     winrt::Windows::Data::Json::JsonObject o, all;
     o.Insert(key, value);
-    all.Insert(L"op", text(L"effect.set")); all.Insert(L"id", text(id)); all.Insert(L"values", o);
+    all.Insert(L"op", text(op)); all.Insert(L"id", text(id)); all.Insert(L"values", o);
     if (!light.empty()) all.Insert(L"light", text(light)); // only for this one
     return std::wstring(all.Stringify());
+  }
+  // Presses a button on one of the settings pages. path: the file that was picked for it.
+  static std::wstring press(std::wstring const& page, std::wstring const& key, std::wstring const& path = L"") {
+    auto o = winrt::Windows::Data::Json::JsonObject::Parse(make(L"setup.do", page, L"key", text(key)));
+    if (!path.empty()) o.Insert(L"path", text(path));
+    return std::wstring(o.Stringify());
   }
   static winrt::Windows::Data::Json::JsonArray numbers(float const* v, int n) {
     winrt::Windows::Data::Json::JsonArray a;
@@ -461,13 +467,13 @@ class Lights {
         return r;
       }
       if (all.HasKey(L"settings")) {
-        r.fx.id = all.GetNamedString(L"id"); r.fx.title = all.GetNamedString(L"title"); r.fx.light = all.GetNamedString(L"light", L""); r.fx.own = all.GetNamedBoolean(L"own", false); r.fx.error = all.GetNamedString(L"error", L"");
+        r.fx.id = all.GetNamedString(L"id"); r.fx.title = all.GetNamedString(L"title"); r.fx.light = all.GetNamedString(L"light", L""); r.fx.own = all.GetNamedBoolean(L"own", false); r.fx.error = all.GetNamedString(L"error", L""); r.fx.note = all.GetNamedString(L"note", L""); r.fx.picked = all.GetNamedBoolean(L"picked", false);
         for (auto v : all.GetNamedArray(L"missing")) r.fx.missing += (r.fx.missing.empty() ? L"" : L", ") + std::wstring(v.GetString());
         for (auto v : all.GetNamedArray(L"settings")) {
-          auto o = v.GetObject(); auto now = o.GetNamedValue(L"value");
+          auto o = v.GetObject(); auto now = o.GetNamedValue(L"value", JsonValue::CreateNullValue());
           FxSetting s;
           s.key = o.GetNamedString(L"key"); s.label = o.GetNamedString(L"label"); s.type = o.GetNamedString(L"type");
-          s.min = o.GetNamedNumber(L"min", 0); s.max = o.GetNamedNumber(L"max", 100);
+          s.min = o.GetNamedNumber(L"min", 0); s.max = o.GetNamedNumber(L"max", 100); s.step = o.GetNamedNumber(L"step", 0); s.hint = o.GetNamedString(L"hint", L"");
           for (auto c : o.GetNamedArray(L"values", {})) s.values.push_back(std::wstring(c.GetString()));
           if (now.ValueType() == JsonValueType::Number) s.number = now.GetNumber();
           else if (now.ValueType() == JsonValueType::Boolean) s.number = now.GetBoolean();
@@ -485,7 +491,7 @@ class Lights {
         l.online = o.GetNamedBoolean(L"online", true); l.icon = o.GetNamedString(L"icon", L"bulb");
         l.area = o.GetNamedString(L"area", L"all"); l.split = o.GetNamedBoolean(L"split", false); l.flip = o.GetNamedBoolean(L"flip", false);
         l.tuned = o.GetNamedBoolean(L"tuned", false);
-        l.usb = o.GetNamedBoolean(L"usb", false); l.own = o.GetNamedBoolean(L"own", false); l.busy = o.GetNamedString(L"busy", L"");
+        l.usb = o.GetNamedBoolean(L"usb", false); l.own = o.GetNamedBoolean(L"own", false); l.screen = o.GetNamedBoolean(L"screen", false); l.busy = o.GetNamedString(L"busy", L"");
         if (auto g = o.GetNamedArray(L"gain", {}); g.Size() == 3) for (int i = 0; i < 3; i++) l.match[i] = float(g.GetNumberAt(i));
         l.match[3] = float(o.GetNamedNumber(L"vivid", 100) / 200);
         look(l, o.GetNamedObject(L"look"));

@@ -4,7 +4,7 @@
 
 The installer starts Core and Agent at interactive sign-in under the installing user's limited token. They stay up when the shell closes. They stop at logout. There is no pre-login service in Session 0. One Windows account and one active session per machine are supported. Core owns the loopback socket, command policy, event stream, routines and SQLite database. Agent owns Win32, foreground observation, application handles, power prompts and lighting hardware. No additional launcher is needed.
 
-Search for **Luma Lighting** on Desktop to open the advanced lighting panel. Search signals one fixed action using an auto-reset Windows event. Core dispatches lighting.settings through its registry. An older lighting instance or Agent can still answer directly while Core restarts. Session and automation workers run under separate supervisors. A failed worker is restarted after five seconds.
+Search for **Luma Lighting** on Desktop to open the lighting panel. The shell opens it itself; its settings are pages the lighting engine in Agent describes over the LightControl.v1 pipe. `lighting.settings` asks Agent, which tells the running shell to open those pages. Session and automation workers run under separate supervisors. A failed worker is restarted after five seconds.
 
 The shell, menu, key helper and wallpaper stay native C++. Luma Agent targets .NET Framework 4.8 and compiles the MIT lighting sources directly. The old LightControl.v1 pipe now terminates in Agent. The shell's existing worker thread, scene editor, effects and settings format stay compatible. Core reads the same hub and applies scenes through Agent. The separate Light Control project remains buildable for compatibility. Avoid running its old installer alongside Luma. Setup pauses the recognized Light Control Autostart task and restores it on removal. Unrecognized third-party startup mechanisms can still compete for the lighting mutex. The optional SteelSeries protection dependency is not installed by Luma. OmniLED, which used to draw on the keyboard's screen, is no longer used.
 
@@ -106,7 +106,7 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | scripts | `{"op":"script.run","id":"backup"}` | Run an entry of scripts.json and wait for it |
 | audio | `{"op":"volume.set","value":40}` | Also volume.up, volume.down and volume.mute. Returns the volume Windows reports |
 | lighting | `{"op":"lighting.apply","id":"f8a94b32"}` | Use a real ID from state.lighting.scenes |
-| lighting | `{"op":"lighting.settings"}` | Open advanced lighting settings in Agent |
+| lighting | `{"op":"lighting.settings"}` | Open the light settings in Luma's lighting panel. `shell_unavailable` when the shell is not running |
 | media | `{"op":"media.toggle"}` | System media key. Also media.previous and media.next |
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
 
