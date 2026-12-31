@@ -198,6 +198,10 @@ An entry says that something differs, not why. A new graphics setting lowers the
 
 `GET /activity/unusual` has only that list. Events are `play.changed` every five seconds while a game is in front, and `activity.unusual`. `state.play` and `state.activity.unusual` hold the same. A value that was not measured is null.
 
+`state.game` and `state.foreground` are names of programs. `state.playing` is the running game by the name people know, `{"title":"Portal 2","id":"steam-620"}`, and `state.front` the program in front, `{"app":"firefox","title":"Firefox"}`. Both are null when there is none. `id` is the one from `GET /games`, or null for a game that is not from Steam. Neither needs the right for frame rates.
+
+A program counts as a game once it is in front, if it was started from the library folder of a shop (Steam, GOG, Epic, Xbox, EA, Ubisoft, Riot, Rockstar, Amazon, itch), is Minecraft or RuneLite, or is on the list of games that Windows keeps for its Game Bar. Launchers and known tools from those folders do not count. It stays the game until it closes or another game comes to the front. The list of Windows is in `HKCU\System\GameConfigStore`, which Microsoft does not document.
+
 Load per app and minute is kept for 30 days. The load of the PC, frame rates, findings and time in front are kept for 90 days, and game sessions for two years. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
 
 ## Not there yet
