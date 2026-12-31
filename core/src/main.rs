@@ -197,6 +197,14 @@ impl Core {
         {
             return;
         }
+        // Read only when it changed: this looks into files of the program.
+        let named = |known: &Value, name: &Value, key: &str, find: fn(&Core, &Value, &Value) -> Value| {
+            let pid = format!("{key}_pid");
+            let same = old[key] == *name && old[&pid] == activity[&pid] && known.is_null() == name.is_null();
+            if same { known.clone() } else { find(self, name, &activity[&pid]) }
+        };
+        let playing = named(&old["playing"], &game, "game", activity::playing);
+        let front = named(&old["front"], &foreground, "foreground", activity::front);
         self.change("state.updated", Value::Null, |s| {
             for key in ["agent", "activity", "lighting", "media", "apps"] {
                 s["modules"][key] = json!("ready");
@@ -210,6 +218,8 @@ impl Core {
             s["foreground"] = foreground;
             s["foreground_pid"] = activity["foreground_pid"].clone();
             s["game"] = game;
+            s["playing"] = playing;
+            s["front"] = front;
             s["game_pid"] = activity["game_pid"].clone();
         });
         for (event, payload) in changes {
@@ -334,7 +344,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
             "host":{"name":std::env::var("COMPUTERNAME").ok(),"api":1,"core":env!("CARGO_PKG_VERSION"),"wake":null},
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
             "hardware":null,"volume":null,"media":null,"play":null,"activity":{"unusual":[]},
-            "requested":null,"observed_at":null,"apps":[],"game":null,"lighting":null,
+            "requested":null,"observed_at":null,"apps":[],"game":null,"playing":null,"front":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
                 "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","unraid":"unavailable"}

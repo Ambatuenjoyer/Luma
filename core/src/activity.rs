@@ -471,14 +471,42 @@ fn learn_title(core: &Core, app: &str, pid: u32) {
     if core.activity.titles.lock().unwrap().contains_key(app) {
         return;
     }
-    let Some(title) = program(pid).and_then(|path| games::title(&path).or_else(|| described(&path))) else {
-        return;
-    };
+    let Some(path) = program(pid) else { return };
+    if let Some(title) = games::find(&path).map(|g| g.0).or_else(|| described(&path)) {
+        keep_title(core, app, title);
+    }
+}
+
+fn keep_title(core: &Core, app: &str, title: String) {
     core.activity.titles.lock().unwrap().insert(app.into(), title.clone());
     let (app, store) = (app.to_string(), core.store.clone());
     core.runtime.spawn(async move {
         store.run(move |db| Ok(db.execute("INSERT OR REPLACE INTO titles VALUES(?,?)", [app, title])?)).await
     });
+}
+
+/// The program in front and the running game, by the names people know.
+pub fn front(core: &Core, name: &Value, pid: &Value) -> Value {
+    let Some(name) = name.as_str() else { return Value::Null };
+    let app = key(name);
+    learn_title(core, &app, pid.as_u64().unwrap_or(0) as u32);
+    let title = core.activity.titles.lock().unwrap().get(&app).cloned();
+    json!({"title":title.unwrap_or_else(|| name.into()),"app":app})
+}
+
+pub fn playing(core: &Core, name: &Value, pid: &Value) -> Value {
+    let Some(name) = name.as_str() else { return Value::Null };
+    // Read anew every time: many games share a program name such as "game" or "javaw".
+    match program(pid.as_u64().unwrap_or(0) as u32).and_then(|path| games::find(&path)) {
+        Some((title, id)) => {
+            let app = key(name);
+            if core.activity.titles.lock().unwrap().get(&app) != Some(&title) {
+                keep_title(core, &app, title.clone());
+            }
+            json!({"title":title,"id":id})
+        }
+        None => json!({"title":front(core, &json!(name), pid)["title"],"id":null}),
+    }
 }
 
 // Asks for the path and nothing else, as the game detection does. The path itself is not kept.
