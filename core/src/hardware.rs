@@ -211,6 +211,31 @@ impl Sampler {
     }
 }
 
+/// The same card's name and its driver, as its maker counts: Nvidia hides 566.36 in 32.0.15.6636.
+pub fn driver() -> Option<(String, String)> {
+    use windows::core::Interface;
+    let name = card()?.name;
+    let raw = unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        (0..16).map_while(|i| factory.EnumAdapters1(i).ok())
+            .find(|a| a.GetDesc1().is_ok_and(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0') == name))?
+            .CheckInterfaceSupport(&windows::Win32::Graphics::Dxgi::IDXGIDevice::IID).ok()? as u64
+    };
+    Some((name.clone(), driver_version(&name, raw)))
+}
+
+fn driver_version(card: &str, raw: u64) -> String {
+    let [a, b, c, d] = [48, 32, 16, 0].map(|s| raw >> s & 0xFFFF);
+    let short = (c % 10) * 10_000 + d;
+    if card.to_lowercase().contains("nvidia") { format!("{}.{:02}", short / 100, short % 100) } else { format!("{a}.{b}.{c}.{d}") }
+}
+
+#[test]
+fn version_of_the_driver() {
+    let raw = 32 << 48 | 15 << 16 | 6636;
+    assert_eq!((driver_version("NVIDIA GeForce", raw), driver_version("Radeon", raw)), ("566.36".into(), "32.0.15.6636".into()));
+}
+
 /// The space on the drives that are built in. Asking does not wake a disk, but once a minute is plenty.
 #[derive(Default)]
 struct Drives(Option<std::time::Instant>, Value);

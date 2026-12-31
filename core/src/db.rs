@@ -28,6 +28,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS sessions_by_end ON sessions(end);
         ")?;
         db.execute_batch(crate::activity::TABLES)?;
+        db.execute_batch(crate::journal::TABLES)?;
         crate::activity::prune(&db, crate::now())?;
         Ok(())
     }

@@ -27,7 +27,7 @@ inline std::wstring figure(double v, wchar_t const* unit = L"") { return v < 0 ?
 // Asks Core over its local address, off the drawing thread. The key is the one only this Windows user can open.
 class ActivityFeed {
  public:
-  struct Reply { bool brief = false, online = false; int span = 0; Activity data; }; // span: only data.past, over so many days
+  struct Reply { bool brief = false, online = false; int span = 0; bool week = false; Activity data; }; // span: only data.past, over so many days
   // brief: only what is unusual, which costs Core next to nothing.
   static void ask(HWND w, bool brief, int days = 7, std::wstring game = L"") {
     if (busy.exchange(true)) return;
@@ -60,6 +60,54 @@ class ActivityFeed {
       asked.compare_exchange_strong(mine, 0);
       if (PostMessageW(w, WM_ACTIVITY, 0, LPARAM(r.get()))) r.release();
     }).detach();
+  }
+  static constexpr wchar_t const* Sorts[] = {L"", L"&kind=games", L"&kind=updates", L"&kind=crashes", L"&kind=unusual"};
+  static void ask_week(HWND w, int ago, int sort) {
+    static std::atomic<int> asked = -1;
+    int mine = ago * 10 + sort;
+    if (asked.exchange(mine) == mine) return;
+    std::thread([=] {
+      auto r = std::make_unique<Reply>();
+      r->week = true;
+      r->data.ago = ago; r->data.sort = sort;
+      auto& week = r->data.week;
+      try {
+        auto recap = get(L"/v1/activity/recap?week=" + std::to_wstring(ago)), events = get(std::wstring(L"/v1/activity/timeline?limit=120") + Sorts[sort]);
+        if (!recap.empty() && !events.empty()) read_week(week, recap, events);
+        week.failed = !week.ready;
+      } catch (...) { week = {}; week.failed = true; }
+      int own = mine;
+      asked.compare_exchange_strong(own, -1);
+      if (PostMessageW(w, WM_ACTIVITY, 0, LPARAM(r.get()))) r.release();
+    }).detach();
+  }
+  static void read_week(Week& w, std::string const& recap, std::string const& events) {
+    using namespace winrt::Windows::Data::Json;
+    auto number = [](JsonObject const& o, wchar_t const* k) { auto v = o.TryLookup(k); return v && v.ValueType() == JsonValueType::Number ? v.GetNumber() : -1.; };
+    auto word = [](JsonObject const& o, wchar_t const* k) { return std::wstring(o.GetNamedString(k, L"")); };
+    auto whole = [](double v) { return std::to_wstring(std::lround(v)); };
+    auto all = JsonObject::Parse(winrt::to_hstring(recap));
+    w.seconds = number(all, L"seconds"); w.games = number(all, L"games_seconds");
+    if (auto b = all.TryLookup(L"before"); b && b.ValueType() == JsonValueType::Object) w.before = number(b.GetObject(), L"seconds");
+    for (auto v : all.GetNamedArray(L"daily")) { auto o = v.GetObject(); w.days.push_back({day(word(o, L"day"), L"ddd"), number(o, L"seconds"), number(o, L"games")}); }
+    for (auto v : all.GetNamedArray(L"changed")) {
+      auto o = v.GetObject();
+      w.lines.push_back((o.GetNamedBoolean(L"slower", false) ? L"!" : L"") + word(o, L"title") + L": " + whole(number(o, L"fps")) + L" fps since " + word(o, L"since") + L", was " + whole(number(o, L"was")));
+    }
+    if (int n = int(number(all, L"power_losses")); n > 0) w.lines.push_back(n == 1 ? L"!The PC went off once without shutting down" : L"!The PC went off " + std::to_wstring(n) + L" times without shutting down");
+    if (int n = int(number(all, L"crashes")); n > 0) w.lines.push_back(n == 1 ? L"!1 crash" : L"!" + std::to_wstring(n) + L" crashes");
+    for (auto v : all.GetNamedArray(L"games")) {
+      auto o = v.GetObject();
+      double fps = number(o, L"fps"), usual = number(o, L"usual");
+      w.lines.push_back(word(o, L"title") + L": " + spell(number(o, L"seconds")) + (fps >= 0 ? L", " + whole(fps) + L" fps" : L"") + (fps >= 0 && usual >= 0 && std::abs(fps - usual) >= 3 ? L", usually " + whole(usual) : L""));
+    }
+    for (auto v : all.GetNamedArray(L"apps")) { auto o = v.GetObject(); w.lines.push_back(word(o, L"title") + L": " + spell(number(o, L"seconds"))); }
+    for (auto v : JsonArray::Parse(winrt::to_hstring(events))) {
+      auto o = v.GetObject();
+      auto t = clock(number(o, L"at"), 0);
+      w.events.push_back({word(o, L"title"), word(o, L"text"), t.day + L", " + t.hour, word(o, L"kind")});
+    }
+    w.ready = true;
   }
   static void read_past(Past& p, std::string const& text) {
     using namespace winrt::Windows::Data::Json;
@@ -264,8 +312,8 @@ inline bool allow_frame_rates() {
 
 // ---- Drawing
 
-inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : a.tab == 2 ? 9 : a.tab == 4 ? 8 : 1; }
-inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.tab == 2 ? a.games.size() : a.tab == 4 ? a.past.apps.size() : 0); }
+inline int Painter::activity_rows(Activity const& a) { return a.tab == 0 ? (a.live.title.empty() ? 13 : 8) : a.tab == 1 ? 8 : a.tab == 2 ? 9 : a.tab == 4 ? 8 : a.tab == 5 ? 5 : 1; }
+inline int Painter::activity_length(Activity const& a) { return int(a.tab == 0 ? a.now.size() : a.tab == 1 ? a.apps.size() : a.tab == 2 ? a.games.size() : a.tab == 4 ? a.past.apps.size() : a.tab == 5 ? a.week.events.size() : 0); }
 
 // Lines over time on one scale. Returns the place that is pointed at, or -1. Below zero: nothing measured, a gap.
 inline int Painter::plot(std::vector<Curve> const& all, Rect r, float top, float step, float label, wchar_t const* unit) {
@@ -317,21 +365,29 @@ inline void Painter::activity(Model const& m) {
   c.text(L"Activity", {18, 0, 100, 48}, Align::Left, 1, true, 1);
   struct Tab { int id; wchar_t const* name; float width; };
   float left = 104;
-  for (auto [id, name, width] : {Tab{0, L"Now", 70}, {3, L"Performance", 108}, {1, L"Apps", 64}, {2, L"Games", 68}, {4, L"History", 74}}) {
+  for (auto [id, name, width] : {Tab{0, L"Now", 54}, {3, L"Performance", 102}, {1, L"Apps", 56}, {2, L"Games", 62}, {4, L"History", 66}, {5, L"Timeline", 74}}) {
     Rect r{left, 8, left + width, 40};
     control(r, Act::ActivityTab, id, id == a.tab ? .14f : 0);
     c.text(name, r, Align::Center, id == a.tab ? 1 : .6f, id == a.tab, -1);
-    left += width + 4;
+    left += width + 2;
   }
-  if (a.tab) {
+  if (a.tab == 5) {
+    float x = W - 8;
+    for (auto [ago, name] : {std::pair{0, L"This week"}, {1, L"Last week"}}) {
+      Rect r{x - 84, 8, x, 40};
+      control(r, Act::ActivitySpan, ago, ago == a.ago ? .14f : 0);
+      c.text(name, r, Align::Center, ago == a.ago ? 1 : .6f, ago == a.ago, -1);
+      x -= 86;
+    }
+  } else if (a.tab) {
     float x = W - 8;
     int now = a.tab == 4 ? a.span : a.days;
     using Spans = std::array<std::pair<int, wchar_t const*>, 3>;
     for (auto [days, name] : a.tab == 4 ? Spans{{{365, L"Year"}, {90, L"90 days"}, {30, L"30 days"}}} : Spans{{{30, L"30 days"}, {7, L"7 days"}, {1, L"Today"}}}) {
-      Rect r{x - 68, 8, x, 40};
+      Rect r{x - 62, 8, x, 40};
       control(r, Act::ActivitySpan, days, days == now ? .14f : 0);
       c.text(name, r, Align::Center, days == now ? 1 : .6f, days == now, -1);
-      x -= 72;
+      x -= 64;
     }
   }
   if (!a.online) {
@@ -340,7 +396,7 @@ inline void Painter::activity(Model const& m) {
     if (a.asked) c.text(L"It measures and keeps the activity, and starts with Windows.", {0, 296, W, 316}, Align::Center, .6f, false, -1);
     return;
   }
-  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else if (a.tab == 2) activity_games(a); else if (a.tab == 4) activity_history(a); else activity_performance(a);
+  if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else if (a.tab == 2) activity_games(a); else if (a.tab == 4) activity_history(a); else if (a.tab == 5) activity_week(a); else activity_performance(a);
 }
 inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time) {
   float x = r.right - 18, step = 32, y = r.top + 34;
@@ -511,6 +567,50 @@ inline void Painter::workdays(std::vector<Workday> const& all, Rect r, int every
   }
 }
 // What Luma Server keeps: longer spans than this PC does, against the span before, and what has changed for good.
+inline void Painter::activity_week(Activity const& a) {
+  constexpr float W = ActivityWidth, H = ActivityHeight, L = 366, R = 374;
+  auto& w = a.week;
+  if (!w.ready) {
+    plate({0, 56, W, H});
+    return c.text(w.failed ? L"Luma Core has no answer" : L"Loading", {0, 280, W, 304}, Align::Center, .9f, true);
+  }
+  plate({0, 56, W, 250});
+  c.text(L"Time at the PC", {18, 62, 180, 88}, Align::Left, .6f, false, -1);
+  c.text(spell(w.seconds), {18, 84, 200, 114}, Align::Left, 1, true, 7);
+  if (w.before > 0) { long d = std::lround((w.seconds / w.before - 1) * 100); c.text((d > 0 ? L"+" : d < 0 ? L"\u2212" : L"") + std::to_wstring(std::labs(d)) + L"% on the week before", {18, 112, 216, 132}, Align::Left, .6f, false, -2); }
+  c.dot(24, 172, 4, SeriesOne); c.text(L"Games " + spell(w.games), {36, 162, 200, 182}, Align::Left, .8f, false, -1);
+  c.dot(24, 194, 4, c.theme.text, .4f); c.text(L"Other apps " + spell(w.seconds - w.games), {36, 184, 206, 204}, Align::Left, .8f, false, -1);
+  workdays(w.days, {270, 80, W - 18, 222}, 1);
+
+  plate({0, 258, L, H});
+  c.text(a.ago ? L"Last week" : L"This week", {18, 264, L - 18, 292}, Align::Left, 1, true, -1);
+  if (w.lines.empty()) c.text(L"Nothing recorded", {0, 390, L, 412}, Align::Center, .5f, false, -1);
+  float y = 298;
+  for (size_t i = 0; i < w.lines.size() && i < 9; i++, y += 28) {
+    bool bad = w.lines[i][0] == L'!';
+    c.dot(22, y + 12, 4, bad ? Warning : c.theme.text, bad ? 1 : .35f);
+    c.text(bad ? w.lines[i].substr(1) : w.lines[i], {34, y, L - 10, y + 24}, Align::Left, bad ? 1 : .8f, false, -1);
+  }
+
+  plate({R, 258, W, H});
+  c.text(L"What happened", {R + 18, 264, W - 120, 292}, Align::Left, 1, true, -1);
+  constexpr wchar_t const* Names[] = {L"Everything", L"Games", L"Updates", L"Crashes", L"Unusual"};
+  Rect pick{W - 112, 264, W - 12, 292};
+  control(pick, Act::ActivitySort, 0, .08f);
+  c.text(Names[a.sort], pick, Align::Center, .8f, false, -1);
+  if (w.events.empty()) c.text(L"Nothing so far", {R, 390, W, 412}, Align::Center, .5f, false, -1);
+  int rows = activity_rows(a);
+  y = 298;
+  for (int i = scrolled; i < (std::min)(int(w.events.size()), scrolled + rows); i++, y += 50) {
+    auto& e = w.events[i];
+    bool bad = e.kind == L"crash" || e.kind == L"hang" || e.kind == L"power_loss" || e.kind == L"unusual";
+    c.dot(R + 22, y + 11, 4, bad ? Warning : e.kind == L"game" ? SeriesOne : c.theme.text, bad || e.kind == L"game" ? 1 : .5f);
+    c.text(e.title, {R + 34, y, W - 128, y + 22}, Align::Left, 1, true, -1);
+    c.text(e.when, {W - 128, y, W - 14, y + 22}, Align::Right, .5f, false, -2);
+    c.text(e.text, {R + 34, y + 20, W - 12, y + 40}, Align::Left, .7f, false, -2);
+  }
+  track(W - 6, 298, H - 8, rows, int(w.events.size()), scrolled);
+}
 inline void Painter::activity_history(Activity const& a) {
   constexpr float W = ActivityWidth, H = ActivityHeight, L = 366, R = 374;
   auto& p = a.past;

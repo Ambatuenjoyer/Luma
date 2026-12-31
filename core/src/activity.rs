@@ -20,13 +20,13 @@ pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, at INTEGER, until INTEGER, app TEXT, kind TEXT, value REAL, usual REAL);
     DROP TABLE IF EXISTS samples;
 ";
-const MINUTE: i64 = 60_000;
-const HOUR: i64 = 60 * MINUTE;
-const DAY: i64 = 24 * HOUR;
+pub const MINUTE: i64 = 60_000;
+pub const HOUR: i64 = 60 * MINUTE;
+pub const DAY: i64 = 24 * HOUR;
 const GIB: f64 = 1_073_741_824.0;
 
 pub fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
-    for (table, column, days) in [("usage", "at", 30), ("load", "at", 90), ("frames", "at", 90), ("alerts", "until", 90), ("plays", "end", 730)] {
+    for (table, column, days) in [("usage", "at", 30), ("load", "at", 90), ("frames", "at", 90), ("alerts", "until", 90), ("plays", "end", 730), ("events", "at", 730)] {
         db.execute(&format!("DELETE FROM {table} WHERE {column}<?"), [now - days * DAY])?;
     }
     Ok(())
@@ -486,7 +486,7 @@ fn raise_for(db: &Connection, app: &str, kind: &str, value: f64, usual: f64, at:
     Ok(Some(db.last_insert_rowid()))
 }
 
-fn wording(kind: &str, value: f64, usual: f64) -> String {
+pub fn wording(kind: &str, value: f64, usual: f64) -> String {
     let whole = |v: f64| format!("{:.0}", v);
     let size = |v: f64| if v >= GIB { format!("{:.1} GB", v / GIB) } else { format!("{:.0} MB", v / 1_048_576.0) };
     match kind {
@@ -819,10 +819,11 @@ pub async fn restore(core: &Core) -> Result<()> {
 }
 
 #[cfg(test)]
-fn empty() -> Connection {
+pub fn empty() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE sessions(kind TEXT, name TEXT, pid INTEGER, start INTEGER, end INTEGER);").unwrap();
     db.execute_batch(TABLES).unwrap();
+    db.execute_batch(journal::TABLES).unwrap();
     db
 }
 

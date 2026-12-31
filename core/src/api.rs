@@ -318,6 +318,7 @@ pub fn router(core: Core) -> Router {
         .merge(activity::routes())
         .merge(settings::routes())
         .merge(setup::routes())
+        .merge(journal::routes())
         .merge(remote::routes())
         .merge(server::routes())
         .merge(automation::routes())

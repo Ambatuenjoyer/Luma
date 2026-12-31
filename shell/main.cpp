@@ -914,11 +914,17 @@ class Shell {
   bool heard = false; // What was unusual before Luma started is not announced again.
   void ask_activity() {
     if (smoke) return;
-    if (model.activity.tab == 4) ActivityFeed::ask_past(hub, model.activity.span); else ActivityFeed::ask(hub, false, model.activity.days, game);
+    if (model.activity.tab == 5) ActivityFeed::ask_week(hub, model.activity.ago, model.activity.sort); else if (model.activity.tab == 4) ActivityFeed::ask_past(hub, model.activity.span); else ActivityFeed::ask(hub, false, model.activity.days, game);
   }
   void take_activity(ActivityFeed::Reply& r) {
     auto& a = model.activity;
     bool open = flyout && model.page == Page::Activity;
+    if (r.week) {
+      if (r.data.ago != a.ago || r.data.sort != a.sort) return;
+      a.week = std::move(r.data.week);
+      if (open && a.tab == 5) { model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); InvalidateRect(flyout, nullptr, FALSE); }
+      return;
+    }
     if (r.span) {
       if (r.span != a.span) return; // Another span was chosen meanwhile.
       a.past = std::move(r.data.past);
@@ -926,7 +932,7 @@ class Shell {
       return;
     }
     if (!r.brief) {
-      r.data.tab = a.tab; r.data.days = a.days; r.data.span = a.span; r.data.past = std::move(a.past); r.data.granted = a.granted; r.data.across = a.across; r.data.online = r.online; r.data.asked = true;
+      r.data.tab = a.tab; r.data.days = a.days; r.data.span = a.span; r.data.past = std::move(a.past); r.data.ago = a.ago; r.data.sort = a.sort; r.data.week = std::move(a.week); r.data.granted = a.granted; r.data.across = a.across; r.data.online = r.online; r.data.asked = true;
       a = std::move(r.data);
       if (open) { model.scroll = (std::min)(model.scroll, Painter::max_scroll(model)); InvalidateRect(flyout, nullptr, FALSE); }
     }
@@ -1266,7 +1272,8 @@ class Shell {
       case Act::Quick: if (bar) toggle_flyout(*bar); break;
       case Act::Activity: drop(Page::Activity); break;
       case Act::ActivityTab: model.activity.tab = h.arg; model.scroll = 0; view.hover = view.last = -1; ask_activity(); redraw(); break;
-      case Act::ActivitySpan: if (model.activity.tab == 4) { model.activity.span = h.arg; model.activity.past = {}; } else model.activity.days = h.arg; model.scroll = 0; ask_activity(); redraw(); break;
+      case Act::ActivitySort: model.activity.sort = (model.activity.sort + 1) % 5; model.scroll = 0; ask_activity(); redraw(); break;
+      case Act::ActivitySpan: if (model.activity.tab == 5) { model.activity.ago = h.arg; model.activity.week = {}; } else if (model.activity.tab == 4) { model.activity.span = h.arg; model.activity.past = {}; } else model.activity.days = h.arg; model.scroll = 0; ask_activity(); redraw(); break;
       case Act::ActivityGame: if (ok(model.activity.games)) { game = model.activity.games[h.arg].app; ask_activity(); } break;
       case Act::ActivityCourse: model.activity.across = h.arg; redraw(); break;
       case Act::ActivityMark: break;
@@ -2667,6 +2674,13 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
       {L"Terminal", line(L"windowsterminal"), 2.1e5, 9e4}, {L"A program with a rather long name in the list", AnyApp, 8e4, 0}, {L"Spotify", line(L"spotify"), 6e4, 3e4}, {L"Notepad", line(L"windowsnotepad"), 3e4, 1e4}, {L"Photos", line(L"windows.photos"), 2e4, 1e4}};
     a.past.findings = {{L"Graphics card", L"Reaches 77\u00B0C under load, was 67\u00B0C", L"19 Dec 2026", true}, {L"Discord", L"Uses 1.4 GB of memory in the background, was 610 MB", L"2 Nov 2026", true}, {L"Sample game", L"Runs at 71 fps, was 121", L"11 Aug 2026", false}};
     panel(L"activity-history");
+    a.tab = 5; a.week.ready = true; a.week.seconds = 1.31e5; a.week.games = 6.2e4; a.week.before = 1.12e5;
+    wchar_t const* weekdays[] = {L"Mon", L"Tue", L"Wed", L"Thu", L"Fri", L"Sat", L"Sun"};
+    for (int i = 0; i < 7; i++) a.week.days.push_back({weekdays[i], all[i] * 3600, play[i] * 3600});
+    a.week.lines = {L"!Sample game: 81 fps since graphics driver 566.36, was 118", L"!2 crashes", L"Sample game: 14 h 10 min, 84 fps, usually 118", L"Second game: 3 h 2 min, 74 fps", L"Firefox: 9 h 40 min", L"Discord: 4 h 12 min"};
+    a.week.events = {{L"Sample game", L"2 h 5 min, 82 fps", L"Thu 31, 18:20", L"game"}, {L"Sample game", L"Crashed in nvwgf2umx.dll", L"Wed 30, 22:14", L"crash"}, {L"NVIDIA GeForce RTX 4070 Ti", L"Updated to 566.36, was 561.09", L"Tue 29, 19:02", L"driver"},
+      {L"Second game", L"Updated", L"Tue 29, 08:40", L"game_update"}, {L"Drive D:", L"Only 8.2 GB of 931.5 GB free", L"Mon 28, 20:11", L"unusual"}, {L"The PC", L"Went off without shutting down", L"Sun 27, 01:12", L"power_loss"}};
+    panel(L"activity-timeline");
   }
   save(L"notice", Painter::NoticeWidth, Painter::NoticeHeight, 2, [&](Painter p) { p.notice(L"Dinner", L"19:30"); });
 }
