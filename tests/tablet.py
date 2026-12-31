@@ -233,6 +233,7 @@ def main(apk):
     adb('install', '-r', apk)
     adb('shell', 'pm', 'clear', APP)
     adb('logcat', '-c', check=False)
+    adb('shell', 'settings put secure immersive_mode_confirmations confirmed') # Android's own hint about full screen covers everything.
     adb('shell', 'am', 'start', '-W', '-n', f'{APP}/luma.tablet.MainActivity')
     find('Found', 60); find('10.0.2.2') # An emulator's own name server answers at .3 as well.
     ok('finds the PC by itself')
@@ -261,7 +262,7 @@ def main(apk):
     tap('Games')
     find('Gone game')
     time.sleep(6) # The message above covers part of the screen for five seconds.
-    tap('Start Sample game')
+    tap('Sample game')
     wait(lambda: pc.state['game'], 'starts a game')
     tap('Home')
     find('121 fps')
