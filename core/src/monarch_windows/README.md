@@ -4,4 +4,6 @@ Derived from [Ambatuenjoyer/Monarch at 01153c356a3df44c1453bfdea8bd07561c0ed4fe]
 
 Local changes connect the backend's audio methods directly, use Luma's own geometry file, and include the fork's app/session.rs and app/ipc_protocol.rs helpers. Keep these changes when refreshing the backend. Hardware-changing upstream tests remain ignored.
 
+`apply.rs` differs where a comment starts with "Luma:". A refused change (error 31) is tried again with timings Windows may adjust, then by attaching the displays first and setting their modes afterwards; HDR gets a few seconds to appear.
+
 The calibration helper uses the Windows system directory explicitly.

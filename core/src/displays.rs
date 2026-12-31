@@ -88,9 +88,13 @@ async fn forward(name: String) -> Result<Value> {
     Ok(json!({"controller":"standalone","completed":true}))
 }
 
+fn arranged(profile: &Profile, current: &Layout) -> bool {
+    monarch::identity::resolve_layout(&profile.layout, current)
+        .is_ok_and(|layout|monarch::verification::verify_applied_layout(&layout, current).is_ok())
+}
+
 fn matches(profile: &Profile, current: &Layout, sound: &AudioSnapshot) -> bool {
-    let Ok(layout) = monarch::identity::resolve_layout(&profile.layout, current) else {return false;};
-    monarch::verification::verify_applied_layout(&layout, current).is_ok()
+    arranged(profile, current)
         && profile.audio_output.as_ref().is_none_or(|a| {
             sound.unavailable_reason.is_none() && AudioDefaults::playback(&a.id).matches(&sound.defaults)
         })
@@ -121,6 +125,16 @@ pub struct Engine {
 }
 
 fn perform(manager: &mut Manager, name: &str) -> Result<(),ManagerError> {
+    // The manager also compares monitors that are off, and then sends Windows
+    // the layout that is already there, which it may refuse.
+    if let Some(p)=manager.config().profiles.iter().find(|p|p.name==name) {
+        if !manager.has_pending_confirmation() && arranged(p,&manager.get_layout()?) {
+            let Some(output)=&p.audio_output else {return Ok(());};
+            let sound=audio::snapshot()?;
+            if AudioDefaults::playback(&output.id).matches(&sound.defaults) {return Ok(());}
+            return switch_audio(&output.id);
+        }
+    }
     manager.apply_profile(name)?;
     // The fork automatically confirms a verified saved profile when
     // invoked from IPC or a hotkey. Pending recovery survives a crash.

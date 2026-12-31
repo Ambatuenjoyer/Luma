@@ -71,13 +71,7 @@ pub(super) fn build_recovery_paths(
 
     for path in &mut selected {
         path.flags |= PATH_ACTIVE;
-        path.sourceInfo.Anonymous.modeInfoIdx = MODE_INDEX_INVALID;
-        path.targetInfo.Anonymous.modeInfoIdx = MODE_INDEX_INVALID;
-        // No target mode is supplied. Zero/zero asks Windows for its optimal refresh rate;
-        // Windows requires unspecified scan-line ordering in that case.
-        path.targetInfo.refreshRate.Numerator = 0;
-        path.targetInfo.refreshRate.Denominator = 0;
-        path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+        clear_modes(path);
         if path.targetInfo.rotation.0 == 0 {
             path.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
         }
@@ -86,6 +80,16 @@ pub(super) fn build_recovery_paths(
         }
     }
     Ok(selected)
+}
+
+pub(super) fn clear_modes(path: &mut DISPLAYCONFIG_PATH_INFO) {
+    path.sourceInfo.Anonymous.modeInfoIdx = MODE_INDEX_INVALID;
+    path.targetInfo.Anonymous.modeInfoIdx = MODE_INDEX_INVALID;
+    // No target mode is supplied. Zero/zero asks Windows for its optimal refresh rate;
+    // Windows requires unspecified scan-line ordering in that case.
+    path.targetInfo.refreshRate.Numerator = 0;
+    path.targetInfo.refreshRate.Denominator = 0;
+    path.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
 }
 
 fn select_sources(

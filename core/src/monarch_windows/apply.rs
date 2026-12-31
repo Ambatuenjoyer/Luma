@@ -96,7 +96,7 @@ pub(super) fn wait_for_requested_outputs(
     desired: &Layout,
 ) -> Result<TopologySnapshot, ManagerError> {
     // Some drivers publish their new topology a little after SetDisplayConfig succeeds.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let snapshot = super::enumerate::query_active_only_topology()?;
         let result = monarch::identity::resolve_layout(desired, &snapshot.layout)
@@ -117,26 +117,129 @@ pub fn apply_layout_against_snapshot(
     let saved_gamma_ramps = capture_active_gamma_ramps(snapshot);
     let (next_paths, next_modes) = plan_layout(desired, snapshot)?;
     let flags = validate_plan(&next_paths, &next_modes)?;
-    let status = unsafe {
-        SetDisplayConfig(
-            Some(&next_paths),
-            Some(&next_modes),
-            SDC_APPLY | flags | SDC_SAVE_TO_DATABASE | SDC_NO_OPTIMIZATION,
-        )
-    };
-    if status != 0 {
-        return Err(ManagerError::Backend(format!(
-            "SetDisplayConfig failed: {status}"
-        )));
-    }
+    commit(
+        &next_paths,
+        &next_modes,
+        flags,
+        |paths, modes, flags| unsafe {
+            SetDisplayConfig(Some(paths), (!modes.is_empty()).then_some(modes), flags)
+        },
+        std::thread::sleep,
+        || {
+            let attached = wait_for_requested_outputs(desired)?;
+            let resolved = monarch::identity::resolve_layout(desired, &attached.layout)?;
+            if same_modes(&resolved, &attached.layout) {
+                return Ok(None);
+            }
+            let (paths, modes) = plan_layout(&resolved, &attached)?;
+            let flags = validate_plan(&paths, &modes)?;
+            Ok(Some((paths, modes, flags)))
+        },
+    )?;
     // Routing can change when splitting/joining clones; never set DPI on old IDs.
-    let refreshed = wait_for_requested_outputs(desired)?;
+    let refreshed = wait_for_capabilities(desired, wait_for_requested_outputs(desired)?);
     apply_preferences(desired, &refreshed)?;
 
     let next_snapshot = wait_for_verified_layout(desired)?;
     best_effort_reload_color_calibration();
     best_effort_restore_gamma_ramps(&next_snapshot, &saved_gamma_ramps);
     Ok(next_snapshot)
+}
+
+type Plan = (
+    Vec<DISPLAYCONFIG_PATH_INFO>,
+    Vec<DISPLAYCONFIG_MODE_INFO>,
+    SET_DISPLAY_CONFIG_FLAGS,
+);
+
+/// Luma: some drivers accept a plan that swaps every monitor for another one
+/// (validation passes) and then refuse to carry it out with ERROR_GEN_FAILURE,
+/// again and again. Give the new display time to wake and let Windows adjust the
+/// timing; if that fails too, attach it with whatever mode Windows picks and set
+/// the wanted mode afterwards, now with its live timing. The caller still
+/// verifies every property and rolls back otherwise.
+fn commit(
+    paths: &[DISPLAYCONFIG_PATH_INFO],
+    modes: &[DISPLAYCONFIG_MODE_INFO],
+    flags: SET_DISPLAY_CONFIG_FLAGS,
+    mut set: impl FnMut(
+        &[DISPLAYCONFIG_PATH_INFO],
+        &[DISPLAYCONFIG_MODE_INFO],
+        SET_DISPLAY_CONFIG_FLAGS,
+    ) -> i32,
+    mut pause: impl FnMut(Duration),
+    mut correct: impl FnMut() -> Result<Option<Plan>, ManagerError>,
+) -> Result<(), ManagerError> {
+    let apply = SDC_APPLY | SDC_SAVE_TO_DATABASE;
+    let failed = |status| ManagerError::Backend(format!("SetDisplayConfig failed: {status}"));
+    let mut status = set(paths, modes, apply | flags | SDC_NO_OPTIMIZATION);
+    if status == 0 {
+        return Ok(());
+    }
+    log_rejected_plan(status, paths, modes);
+    if status != 31 {
+        return Err(failed(status));
+    }
+    pause(Duration::from_millis(1500));
+    status = set(paths, modes, apply | flags | SDC_ALLOW_CHANGES);
+    diagnostics::log(format!("display_config:apply_adjusted:{status}"));
+    if status != 0 {
+        pause(Duration::from_millis(1500));
+        let mut bare = paths.to_vec();
+        for path in &mut bare {
+            super::recovery::clear_modes(path);
+        }
+        status = set(
+            &bare,
+            &[],
+            apply | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+        );
+        diagnostics::log(format!("display_config:apply_attach_first:{status}"));
+        if status != 0 {
+            return Err(failed(status));
+        }
+    }
+    // Windows may have chosen other modes than the requested ones.
+    if let Some((paths, modes, flags)) = correct()? {
+        status = set(&paths, &modes, apply | flags | SDC_NO_OPTIMIZATION);
+        diagnostics::log(format!("display_config:apply_corrected:{status}"));
+        if status != 0 {
+            return Err(failed(status));
+        }
+    }
+    Ok(())
+}
+
+fn same_modes(desired: &Layout, actual: &Layout) -> bool {
+    desired.outputs.iter().filter(|o| o.enabled).all(|a| {
+        a.resolution.width == 0
+            || actual.outputs.iter().any(|b| {
+                b.enabled
+                    && b.display_id.endpoint() == a.display_id.endpoint()
+                    && b.position == a.position
+                    && b.resolution == a.resolution
+                    && b.refresh_rate_mhz.abs_diff(a.refresh_rate_mhz) <= 2
+                    && a.rotation.is_none_or(|r| b.rotation == Some(r))
+            })
+    })
+}
+
+/// Luma: HDR of a display that has only just come on is reported a little later.
+/// After the time is up the preferences themselves tell what is missing.
+fn wait_for_capabilities(desired: &Layout, mut seen: TopologySnapshot) -> TopologySnapshot {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let ready = monarch::identity::resolve_layout(desired, &seen.layout).and_then(|resolved| {
+            monarch::capabilities::validate(&resolved, &super::capabilities::discover(&seen))
+        });
+        if ready.is_ok() || Instant::now() >= deadline {
+            return seen;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        if let Ok(next) = super::enumerate::query_active_only_topology() {
+            seen = next;
+        }
+    }
 }
 
 pub(super) fn wait_for_verified_layout(desired: &Layout) -> Result<TopologySnapshot, ManagerError> {
@@ -836,6 +939,53 @@ mod tests {
     use super::super::win32_types::RawTopologySnapshot;
     use super::*;
     use monarch::{DisplayId, OutputConfig, Position, Resolution};
+
+    // Runs `commit` against a driver that answers with `answers`, one after the other.
+    fn driver(
+        answers: &[i32],
+        correction: bool,
+    ) -> (Result<(), ManagerError>, Vec<(usize, SET_DISPLAY_CONFIG_FLAGS)>) {
+        let mut calls = Vec::new();
+        let mut path = DISPLAYCONFIG_PATH_INFO::default();
+        path.targetInfo.refreshRate.Numerator = 144_000;
+        let modes = [DISPLAYCONFIG_MODE_INFO::default()];
+        let flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG;
+        let result = commit(
+            &[path],
+            &modes,
+            flags,
+            |paths, modes, flags| {
+                // Without modes the path must not ask for a refresh rate either.
+                assert_eq!(modes.is_empty(), paths[0].targetInfo.refreshRate.Numerator == 0);
+                calls.push((modes.len(), flags));
+                answers[calls.len() - 1]
+            },
+            |_| {},
+            || Ok(correction.then(|| (vec![path], modes.to_vec(), flags))),
+        );
+        (result, calls)
+    }
+
+    #[test]
+    fn a_refused_change_is_adjusted_then_attached_first() {
+        let (result, calls) = driver(&[0], true);
+        assert!(result.is_ok() && calls.len() == 1);
+
+        let (result, calls) = driver(&[31, 0], false);
+        assert!(result.is_ok() && calls.len() == 2);
+        assert!(calls[1].1.contains(SDC_ALLOW_CHANGES) && calls[1].0 == 1);
+
+        let (result, calls) = driver(&[31, 31, 0, 0], true);
+        assert!(result.is_ok());
+        assert_eq!(calls.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 1, 0, 1]);
+        assert!(!calls[3].1.contains(SDC_ALLOW_CHANGES));
+
+        assert!(driver(&[31, 31, 31], true).0.is_err());
+        assert!(driver(&[31, 0, 87], true).0.is_err());
+        // Only the driver's own refusal is worth another try.
+        let (result, calls) = driver(&[5], true);
+        assert!(result.is_err() && calls.len() == 1);
+    }
 
     fn layout(targets: &[u32]) -> Layout {
         Layout {

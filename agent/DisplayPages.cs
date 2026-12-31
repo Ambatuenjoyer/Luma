@@ -22,7 +22,7 @@ namespace GoveeDreamView
         private Row queued, display, sound, settings;
         private DateTime expires, looked, woken, reported;
         private bool disposed, core = true, wrong;
-        private string report = "", conflicts = "";
+        private string report = "", conflicts = "", unusable = "";
         private readonly System.Windows.Forms.Timer expiry = new System.Windows.Forms.Timer { Interval=1000 };
         private bool pending => ticket != null;
 
@@ -132,6 +132,7 @@ namespace GoveeDreamView
                     case "WIN":case "SUPER":case "META":mods|=8;break;
                     default:
                         if (key!=0) return false;
+                        if (value.StartsWith("ARROW")) value=value.Substring(5);
                         if (value.StartsWith("DIGIT")) value=value.Substring(5);
                         if (value.StartsWith("KEY") && value.Length==4) value=value.Substring(3);
                         if (value.Length==1 && char.IsLetterOrDigit(value[0]) && value[0]<128) key=value[0];
@@ -140,7 +141,8 @@ namespace GoveeDreamView
                         break;
                 }
             }
-            return key!=0 && mods!=0x4000;
+            // Alone, only keys that type nothing: a letter would be lost to every other program. Monarch's profiles use Page Up and Page Down.
+            return key!=0 && (mods!=0x4000 || key==0x13 || key>=0x21 && key<=0x24 || key==0x2D || key>=0x60 && key<=0x87 || key==0x91);
         }
 
         private void UpdateKeys()
@@ -149,13 +151,13 @@ namespace GoveeDreamView
             var enabled=Flag(settings,"profile_hotkeys") && !Flag(display,"standalone") && TextOf(display,"quality")=="confirmed";
             string signature=enabled ? string.Join("\n",definitions.Select(p=>TextOf(p,"name")+"\t"+TextOf(p,"shortcut"))) : "";
             if (signature==keySignature && conflicts=="") return;
-            ClearKeys(); conflicts=""; keySignature=signature;
+            ClearKeys(); conflicts=""; unusable=""; keySignature=signature;
             if (!enabled) return;
             int id=100;
             foreach (var p in definitions) {
                 string binding=TextOf(p,"shortcut");
-                if (Parse(binding,out var mods,out var key) && RegisterHotKey(Handle,id,mods,key))
-                    keys[id++]=TextOf(p,"name");
+                if (!Parse(binding,out var mods,out var key)) unusable+=" "+binding;
+                else if (RegisterHotKey(Handle,id,mods,key)) keys[id++]=TextOf(p,"name");
                 else conflicts+=" "+binding;
             }
         }
@@ -243,11 +245,14 @@ namespace GoveeDreamView
             if (External) return "Monarch is running. Profiles are applied through it; close it to change them here.";
             if (id=="displays.restore") return "This brings back the monitor layout from before the last change, with its sound output.";
             if (id.StartsWith(DeletePage)) return "This deletes the profile from Luma. The original Monarch file stays as it is.";
-            if (id!="displays") return "";
-            return conflicts!="" ? "Shortcuts used by another program:"+conflicts :
+            if (id=="displays.save") return "This saves which monitors are on, where they stand, and their resolution.";
+            if (id=="displays.profiles" && !Rows(display,"profiles").Any()) return "Save how your monitors are set up now to make the first profile.";
+            if (id=="displays.shortcuts" && !Flag(settings,"profile_hotkeys")) return "The shortcuts are turned off in Luma Core.";
+            if (id!="displays" && id!="displays.shortcuts") return "";
+            return unusable!="" ? "Shortcuts that need Ctrl, Alt, Shift or Win as well:"+unusable :
+                conflicts!="" ? "Shortcuts used by another program:"+conflicts :
                 Flag(display,"recovery_pending") ? "The last change was not finished. Restore the previous layout to try again." :
-                TextOf(display,"last_error")!="" ? TextOf(display,"last_error") :
-                Rows(display,"profiles").Any() ? "" : "Save how your monitors are set up now to make the first profile.";
+                id=="displays" ? TextOf(display,"last_error") : "";
         }
 
         private static Row Item(string type,string key,string label,object value=null,string hint="") => new Row {
@@ -260,23 +265,41 @@ namespace GoveeDreamView
         {
             var rows=new List<Row>();
             string now=Active(), requested=TextOf(display,"requested"), current=TextOf(Child(sound,"defaults"),"multimedia");
+            var profiles=Rows(display,"profiles").ToArray();
             if (id=="displays") {
                 title="Displays";
-                rows.Add(Item("text","","Now",!Known ? "Unknown" : now=="" ? "No profile" : now));
-                foreach (var p in Rows(display,"profiles")) {
+                var monitors=Rows(display,"monitors").ToArray();
+                int on=monitors.Count(m=>Flag(m,"active")), shortcuts=profiles.Count(p=>TextOf(p,"shortcut")!="");
+                rows.Add(Item("page","displays.profiles","Profiles",null,!Known ? "Not known now" : now!="" ? now+" in use" : profiles.Length==0 ? "None yet" : "None in use"));
+                rows.Add(Item("page","displays.save","Save current layout",null,"As a new profile"));
+                rows.Add(Item("page","displays.monitors","Monitors",null,on+" of "+monitors.Length+" on"));
+                rows.Add(Item("page","displays.sound","Sound output",null,Rows(sound,"devices").Where(d=>TextOf(d,"id")==current).Select(d=>TextOf(d,"name")).FirstOrDefault() ?? "None"));
+                rows.Add(Item("page","displays.shortcuts","Shortcuts",null,unusable!="" ? "Some do not work" : conflicts!="" ? "Some are taken by another program" : !Flag(settings,"profile_hotkeys") ? "Off" : shortcuts==0 ? "None" : shortcuts==1 ? "For 1 profile" : "For "+shortcuts+" profiles"));
+                rows.Add(Item("page","displays.restore","Previous layout",null,"Undo the last change"));
+                return rows;
+            }
+            if (id=="displays.profiles") {
+                title="Profiles";
+                foreach (var p in profiles) {
                     var parts=new[] { TextOf(p,"name")==TextOf(display,"active") ? "In use" : "", TextOf(Child(p,"audio"),"name"), TextOf(p,"shortcut") }.Where(x=>x!="").ToArray();
                     rows.Add(Item("page",ProfilePage+TextOf(p,"name"),TextOf(p,"name"),null,parts.Length==0 ? "Use, change or delete" : string.Join(", ",parts)));
                 }
-                if (Live) rows.Add(Item("entry","save","Save current layout as"));
-                var monitors=Rows(display,"monitors").ToArray();
-                int on=monitors.Count(m=>Flag(m,"active"));
-                rows.Add(Item("page","displays.monitors","Monitors",null,on+" of "+monitors.Length+" on"));
-                rows.Add(Item("page","displays.sound","Sound output",null,Rows(sound,"devices").Where(d=>TextOf(d,"id")==current).Select(d=>TextOf(d,"name")).FirstOrDefault() ?? "None"));
-                if (Live) rows.Add(Item("page","displays.restore","Restore the previous layout",null,"Undo the last change"));
+                if (rows.Count==0) rows.Add(Item("text","",Known ? "None yet" : "Not known now"));
                 if (requested!="" && !pending) {
                     rows.Add(Item("text","","Applied again by itself",requested));
                     rows.Add(Item("button","release","Stop applying it again"));
                 }
+                return rows;
+            }
+            if (id=="displays.save") {
+                title="Save current layout";
+                rows.Add(Live ? Item("entry","save","Name of the profile") : Item("text","","Not possible now"));
+                return rows;
+            }
+            if (id=="displays.shortcuts") {
+                title="Shortcuts";
+                rows.AddRange(profiles.Select(p=>Item("text","",TextOf(p,"name"),TextOf(p,"shortcut")=="" ? "None" : TextOf(p,"shortcut"))));
+                if (rows.Count==0) rows.Add(Item("text","",Known ? "No profiles yet" : "Not known now"));
                 return rows;
             }
             if (id=="displays.monitors") {
@@ -299,7 +322,7 @@ namespace GoveeDreamView
             string prefix=new[] { ProfilePage, BindPage, DeletePage }.FirstOrDefault(id.StartsWith) ?? throw new ArgumentException("Unknown page.");
             title=id.Substring(prefix.Length);
             var name=title;
-            var profile=Rows(display,"profiles").FirstOrDefault(p=>TextOf(p,"name")==name);
+            var profile=profiles.FirstOrDefault(p=>TextOf(p,"name")==name);
             if (profile==null) { rows.Add(Item("text","",display==null ? "Not known yet" : "This profile is not there")); return rows; }
             var audio=Child(profile,"audio");
             if (prefix==ProfilePage) {
