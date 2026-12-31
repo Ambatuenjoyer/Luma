@@ -1,5 +1,9 @@
 # Luma architecture
 
+## Core and Agent
+
+[Core and Agent](CORE.md) describes the Rust workspace, local authentication, session IPC, embedded lighting, activity storage and lifecycle. The legacy lighting project remains available for development.
+
 ## Folders
 
 | Folder | What is in it |
@@ -42,7 +46,7 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
 | Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. The LibreWolf one can copy a `userChrome.css` theme into the LibreWolf profile; `luma.css` there repeats the colours of `themes/graphite.json`. |
 | Games menu (`Games` in `panels.hpp`) | Own panel, games from Nexus | Nexus is a separate program. See "Games" below. |
-| `lightcontrol/` | Light Control 1.2 (MIT) plus `LightHub.cs`, `LumaPipe.cs` | Installed on the main PC by `install/light-control.ps1` (elevated, `-Undo` restores the old program). |
+| `lightcontrol/` | Light Control 1.2 (MIT) plus `LightHub.cs`, `LumaPipe.cs` | Compiled into Luma Agent. The old standalone installer is for legacy use only. |
 
 ## Shell structure
 
@@ -73,7 +77,7 @@ Nexus writes its own path to `HKCU\Software\Nexus` (`Path`), which is how Luma o
 
 ## Start
 
-`install.ps1` registers one scheduled task per part ("Luma", "Luma menu") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
+`install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma Core", "Luma Agent") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
 
 ## Setup
 
@@ -81,13 +85,15 @@ Nexus writes its own path to `HKCU\Software\Nexus` (`Path`), which is how Luma o
 
 ## Updates
 
-`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma-Setup.exe`, `Luma.zip` and `version.json` (build number, branch, SHA-256 of the zip) as a release: `build-N` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
+`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma-Setup.exe`, `Luma.zip` and `version.json` (build number, version, branch, SHA-256 of the zip) as a release: `v1.1.3` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
+
+Versions have three numbers. The first two are in `VERSION` and are changed by hand in the pull request that deserves it: the second for something new, such as 1.1 for Luma Core, the first for a Luma that works differently. The third counts the changes merged to `main` since then (`install/version.ps1`). Nightly builds are called `1.1-nightly.92`, with the build number at the end, because the branches count differently. Releases before 1.1 were called `build-N`. The updater compares only build numbers, so a version can be named freely.
 
 The task "Luma update" runs `install/update.ps1` every half hour, outside the shell, so a broken shell can still be replaced. It compares build numbers, checks the hash and waits for a quiet moment. Then it runs the new version's own `install.ps1 -Update`, which keeps the old files in `Luma.old`. `--exit --updating` closes the shell with exit code 7: the Windows taskbar stays hidden and the guard does not step in. If the same shell process is not up and answering 20 seconds later, `install.ps1 -Back` returns the old files and that build is skipped. The log is `%LOCALAPPDATA%\Luma\update\log.txt`.
 
 Only administrators can write to Program Files, so for a copy there the task runs with administrator rights. The download then lies in `Luma.new` beside it, where other programs cannot swap it before it runs. Luma's own tasks stay without those rights, and may start the update task but not change it.
 
-The builds are not signed. The hash catches a damaged download, not someone with write access to the repository: whatever is merged to `main` runs on every installed copy. The key helper is left out, because it is installed separately, and so is Light Control.
+The builds are not signed. The hash catches a damaged download, not someone with write access to the repository: whatever is merged to `main` runs on every installed copy. The key helper is left out, because it is installed separately, while Luma Agent includes the lighting engine.
 
 ## Look
 
@@ -97,8 +103,10 @@ The last sentence holds when the icon fonts are missing. With them, an app gets 
 
 ## Lighting
 
-Luma never talks to lights directly. It asks Light Control over the message-mode pipe `\\.\pipe\LightControl.v1`, which only the signed-in user on this PC can open. Every reply is the whole state, or `{"error"}`:
+Luma never talks to lights directly. It asks the lighting engine inside Luma Agent over the message-mode pipe `\\.\pipe\LightControl.v1`, which only the signed-in user on this PC can open. Every reply is the whole state, or `{"error"}`:
 
+    {"op":"remove","id":"..."}   stop controlling a device, remove scene membership and suppress rediscovery
+    {"op":"restore","id":"..."}  return one device from the removed list without taking over USB lighting
     {"op":"list"}  {"op":"scan"}  {"op":"all","on":true}
     {"op":"set","id":"...", any of LOOK, "name" "icon" "area":"all|left|right|top|bottom" "split" "flip"}
     {"op":"scene.save","name"}  {"op":"scene.apply|update|delete|open","id"}  {"op":"scene.rename","id","name"}

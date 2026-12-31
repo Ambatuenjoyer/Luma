@@ -17,7 +17,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Start and search** | On the Windows key and Alt+Space: apps, recent files, power buttons |
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
-| **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
+| **Lighting** | Search for **Luma Lighting** for advanced controls. Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
 | **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
 
 ### Calendar, notifications, downloads and tray
@@ -43,7 +43,7 @@ You need Windows 11.
 
 Luma is installed in Program Files, so Windows asks for administrator rights once. Luma itself runs without them. It starts the moment you sign in and keeps the Windows taskbar hidden until you close or remove Luma. After closing it, "Luma" in the Start menu brings it back. A copy installed earlier is replaced.
 
-**Updates come by themselves.** Luma looks for a new version every half hour and installs it once you have been away from mouse and keyboard for three minutes and nothing is in fullscreen. If the new version does not run, the one before comes back. To update right away, search for "Update Luma". The key helper below, Light Control and its lights are not updated this way.
+**Updates come by themselves.** Luma looks for a new version every half hour and installs it once you have been away from mouse and keyboard for three minutes and nothing is in fullscreen. If the new version does not run, the one before comes back. To update right away, search for "Update Luma", which also shows the version you have. Core, Agent and the built-in lighting engine update together. The optional key helper stays separate.
 
 Windows hides keys from ordinary programs while a program run as administrator, such as Task Manager, is in front, so there the Windows key still opens the old Start for a moment. An optional small helper prevents that. It runs with administrator rights, only acts on the Windows key, Luma's shortcuts with it and Ctrl+Esc, and keeps nothing:
 
@@ -57,9 +57,10 @@ To remove Luma and get the Windows taskbar back, open Settings > Apps > Installe
 
 ### Build it yourself
 
-You need [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) with the C++ workload. In PowerShell, in this folder:
+See [Core and Agent](docs/CORE.md) for the Rust, .NET and Python prerequisites, the local API and activity history. You need [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/) with the C++ workload. In PowerShell, in this folder:
 
 ```powershell
+install\build-services.ps1 -Test
 shell\build.cmd
 menu\build.cmd
 powershell -ExecutionPolicy Bypass -File install\install.ps1
@@ -67,7 +68,13 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 
 The key helper needs `keys\build.cmd` first. A copy you built yourself does not update itself, so your changes stay. It goes to `%LOCALAPPDATA%\Programs\Luma` without administrator rights, or replaces the one in Program Files if there is one. `install\install.ps1 -Remove` removes it.
 
-Lighting needs the bundled Light Control app and "LAN Control" switched on for each light in the Govee Home app. Building that app is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Lighting runs in Luma Agent and needs "LAN Control" switched on for each light in the Govee Home app. Building that app is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+To remove a light, open **Lighting**, select the device, and press **Remove from Luma** twice. This stops Luma control and removes its saved scene assignments. To bring back an individual device, open **Lighting → Removed lights → Restore**. Automatic discovery will skip removed devices. Your hardware stays paired with its manufacturer.
+
+## Background services
+
+Core and Agent start at sign-in and stay active when you close the shell. They store foreground app and game session history locally along with process CPU and memory samples. See [Core and Agent](docs/CORE.md) for what is recorded, storage, limitations and the authenticated loopback API.
 
 ## Good to know
 

@@ -16,6 +16,11 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # The version counts commits.
+      - name: Build and test Luma services
+        shell: powershell
+        run: install\build-services.ps1 -Test
       - name: Build
         shell: cmd
         run: |
@@ -25,12 +30,23 @@ jobs:
       - name: Switch the screen to other sizes
         shell: powershell
         run: tests\display.ps1
+      - name: Remove and restore a light in the Desktop panel
+        shell: powershell
+        run: |
+          $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
+          python tests\lights_ui.py --removal
       - name: Icons in the taskbar
         shell: powershell
         run: tests\icons.ps1
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Pictures
+          path: local/shots/
+          if-no-files-found: ignore
       - name: LibreWolf's look, on and off
         shell: powershell
         run: tests\librewolf.ps1
@@ -46,7 +62,10 @@ jobs:
         run: tests\stalls.ps1
       - name: Pack
         shell: powershell
-        run: install\package.ps1 -Build ${{ github.run_number }} -Channel ${{ github.ref_name == 'nightly' && 'nightly' || 'main' }} -Setup
+        run: |
+          $nightly = '${{ github.ref_name }}' -eq 'nightly'
+          $version = if ($nightly) { install\version.ps1 -Nightly ${{ github.run_number }} } else { install\version.ps1 }
+          install\package.ps1 -Build ${{ github.run_number }} -Version $version -Channel $(if ($nightly) { 'nightly' } else { 'main' }) -Setup
       - uses: actions/upload-artifact@v5
         with:
           name: Luma
@@ -78,9 +97,12 @@ jobs:
           name: Luma
       - name: Publish main
         if: github.ref_name == 'main'
-        run: gh release create "build-$GITHUB_RUN_NUMBER" Luma-Setup.exe Luma.zip version.json --target "$GITHUB_SHA" --latest --title "Luma $GITHUB_RUN_NUMBER" --generate-notes
+        run: |
+          version=$(sed 's/^\xEF\xBB\xBF//' version.json | jq -r .version)
+          gh release create "v$version" Luma-Setup.exe Luma.zip version.json --target "$GITHUB_SHA" --latest --title "Luma $version" --generate-notes
       - name: Publish nightly
         if: github.ref_name == 'nightly'
         run: |
+          version=$(sed 's/^\xEF\xBB\xBF//' version.json | jq -r .version)
           gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly Luma-Setup.exe Luma.zip version.json --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma nightly $GITHUB_RUN_NUMBER" --notes "The newest build of the nightly branch."
+          gh release create nightly Luma-Setup.exe Luma.zip version.json --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma ${version/-nightly./ nightly }" --notes "The newest build of the nightly branch."

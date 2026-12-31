@@ -1,0 +1,159 @@
+//! Installed Steam games, read from Steam's own library files. Launching goes
+//! through steam.exe with a number that has to be in that list.
+use super::*;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Game {
+    pub id: String,
+    pub name: String,
+    pub source: &'static str,
+}
+
+// Steam's text format: quoted strings, one pair per line. Enough for flat values.
+fn pairs(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    text.lines().filter_map(|line| {
+        let mut parts = vec![];
+        let mut current: Option<String> = None;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (c, current.as_mut()) {
+                ('"', None) => current = Some(String::new()),
+                ('"', Some(_)) => parts.push(current.take().unwrap()),
+                ('\\', Some(s)) => s.extend(chars.next()),
+                (c, Some(s)) => s.push(c),
+                _ => {}
+            }
+        }
+        match <[String; 2]>::try_from(parts) {
+            Ok([key, value]) => Some((key.to_lowercase(), value)),
+            Err(_) => None,
+        }
+    })
+}
+
+fn manifest(text: &str) -> Option<Game> {
+    let (mut id, mut name, mut flags) = (None, None, 0u32);
+    for (key, value) in pairs(text) {
+        match key.as_str() {
+            "appid" if id.is_none() => id = value.parse::<u32>().ok(),
+            "name" if name.is_none() => name = Some(value),
+            "stateflags" => flags = value.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let (id, name) = (id?, name?);
+    // 4 is fully installed. 228980 holds shared redistributables, not a game.
+    let tool = id == 228980 || name.starts_with("Proton ") || name.starts_with("Steam Linux Runtime");
+    (flags & 4 != 0 && !tool).then(|| Game {
+        id: format!("steam-{id}"),
+        name,
+        source: "steam",
+    })
+}
+
+fn installed(root: &Path) -> Vec<Game> {
+    let mut libraries = vec![root.to_path_buf()];
+    if let Ok(text) = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
+        libraries.extend(pairs(&text).filter(|(k, _)| k == "path").map(|(_, v)| PathBuf::from(v)));
+    }
+    let mut seen = HashSet::new();
+    let mut games = vec![];
+    for library in libraries {
+        let Ok(files) = std::fs::read_dir(library.join("steamapps")) else {
+            continue; // A drive that is not plugged in.
+        };
+        for file in files.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("appmanifest_") || !name.ends_with(".acf") {
+                continue;
+            }
+            // Names can hold bytes of an older code page. One of those must not hide a game.
+            let Ok(bytes) = std::fs::read(file.path()) else {
+                continue;
+            };
+            if let Some(game) = manifest(&String::from_utf8_lossy(&bytes)) {
+                if seen.insert(game.id.clone()) {
+                    games.push(game);
+                }
+            }
+        }
+    }
+    games.sort_by_key(|g| g.name.to_lowercase());
+    games
+}
+
+fn steam(value: &str) -> Option<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let mut buffer = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    // Windows writes at most `size` bytes and ends the text with a zero.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(r"Software\Valve\Steam"),
+            &HSTRING::from(value),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let end = buffer.iter().position(|c| *c == 0)?;
+    (result.is_ok() && end > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..end]).replace('/', "\\")))
+}
+
+pub fn list() -> Vec<Game> {
+    steam("SteamPath").map(|root| installed(&root)).unwrap_or_default()
+}
+
+pub fn launch(id: &str) -> Value {
+    let Some(number) = id.strip_prefix("steam-").and_then(|n| n.parse::<u32>().ok()) else {
+        return json!({"error":"unknown_game"});
+    };
+    if !list().iter().any(|g| g.id == id) {
+        return json!({"error":"unknown_game"});
+    }
+    let Some(program) = steam("SteamExe").filter(|p| p.is_absolute() && p.is_file()) else {
+        return json!({"error":"steam_missing"});
+    };
+    match std::process::Command::new(&program)
+        .args(["-applaunch", &number.to_string()])
+        .current_dir(program.parent().unwrap())
+        .spawn()
+    {
+        // Steam decides from here. The game.started event tells when it really runs.
+        Ok(_) => json!({"requested":true}),
+        Err(_) => json!({"error":"steam_failed"}),
+    }
+}
+
+#[test]
+fn reads_steam_libraries() {
+    let root = std::env::temp_dir().join(format!("luma-steam-{}", db::secret().unwrap()));
+    let other = root.join("other");
+    std::fs::create_dir_all(root.join("steamapps")).unwrap();
+    std::fs::create_dir_all(other.join("steamapps")).unwrap();
+    let escaped = other.to_string_lossy().replace('\\', "\\\\");
+    std::fs::write(
+        root.join("steamapps/libraryfolders.vdf"),
+        format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\t\t\"label\"\t\"\"\n\t}}\n}}"),
+    )
+    .unwrap();
+    let app = |id: u32, name: &str, flags: u32| {
+        format!("\"AppState\"\n{{\n\t\"appid\"\t\"{id}\"\n\t\"name\"\t\"{name}\"\n\t\"StateFlags\"\t\"{flags}\"\n}}")
+    };
+    for (folder, id, name, flags) in [
+        (&root, 10, "Zed \\\"Quoted\\\"", 4),
+        (&other, 20, "alpha", 6),
+        (&other, 30, "Half downloaded", 1026),
+        (&root, 228980, "Steamworks Common Redistributables", 4),
+    ] {
+        std::fs::write(folder.join(format!("steamapps/appmanifest_{id}.acf")), app(id, name, flags)).unwrap();
+    }
+    let names: Vec<_> = installed(&root).into_iter().map(|g| (g.id, g.name)).collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(names, [("steam-20".into(), "alpha".into()), ("steam-10".to_string(), "Zed \"Quoted\"".to_string())]);
+}

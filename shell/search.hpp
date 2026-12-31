@@ -3,6 +3,8 @@
 #pragma once
 #include "apps.hpp"
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -11,6 +13,9 @@
 #pragma warning(pop)
 namespace luma {
 constexpr UINT WM_FOUND = WM_APP + 30;
+constexpr wchar_t DisplayProfiles[] = L"luma:displays";
+constexpr wchar_t PairedDevices[] = L"luma:devices";
+constexpr wchar_t LightingSettings[] = L"luma:lighting";
 constexpr wchar_t UpdateLuma[] = L"luma:update"; // Not an address: Search::open knows it.
 class Finder {
   struct Item { std::wstring name, key, target; };
@@ -35,6 +40,9 @@ class Finder {
     {L"Accounts", L"user sign in", L"ms-settings:yourinfo"}, {L"Windows Update", L"updates", L"ms-settings:windowsupdate"},
     {L"Privacy", L"camera location permissions", L"ms-settings:privacy"}, {L"Accessibility", L"contrast magnifier narrator", L"ms-settings:easeofaccess"},
     {L"Gaming", L"game mode bar", L"ms-settings:gaming-gamemode"}, {L"About this PC", L"system version specs", L"ms-settings:about"},
+    {L"Luma Displays", L"monarch monitor profiles tv gaming audio output", DisplayProfiles},
+    {L"Luma Devices", L"tablet phone pair pairing code remote network stream deck approved apps", PairedDevices},
+    {L"Luma Lighting", L"govee ambient lights calibration settings", LightingSettings},
     {L"Update Luma", L"luma updates version", UpdateLuma}};
 
   // 0 = no match. A name that starts with the text beats a later word, which beats the middle of a word.
@@ -44,6 +52,17 @@ class Finder {
     if (!i) return key.size() == q.size() ? 4 : 3;
     for (; i != std::wstring::npos; i = key.find(q, i + 1)) if (!iswalnum(key[i - 1])) return 2;
     return 1;
+  }
+  // "Luma 1.1.3", from the file the installer leaves beside the program's folder. A copy built here has none.
+  static std::wstring version() {
+    wchar_t path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::ifstream file(std::filesystem::path(path).parent_path().parent_path() / L"version.json");
+    std::string text{std::istreambuf_iterator<char>(file), {}};
+    auto at = text.find("\"version\"");
+    if (at == std::string::npos || (at = text.find('"', text.find(':', at))) == std::string::npos) return L"Luma";
+    auto end = text.find('"', ++at);
+    return end == std::string::npos ? L"Luma" : L"Luma " + std::wstring(text.begin() + at, text.begin() + end);
   }
  public:
   // Reads the same list the Start menu shows. Takes a few milliseconds per hundred apps.
@@ -159,7 +178,7 @@ class Finder {
     std::vector<Found> out;
     for (auto& [s, f] : hits) { dress(f); out.push_back(f); }
     int pages = 0;
-    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma; out.push_back({p.name, own ? L"Luma" : L"Settings", p.uri, own ? icon::Down : icon::Gear}); pages++; }
+    if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma || p.uri == LightingSettings || p.uri == DisplayProfiles || p.uri == PairedDevices; out.push_back({p.name, p.uri == UpdateLuma ? version() : own ? L"Luma" : L"Settings", p.uri, p.uri == UpdateLuma ? icon::Down : icon::Gear}); pages++; }
     return out;
   }
   // Replies with WM_FOUND: wParam is the request number, lParam an owned vector.

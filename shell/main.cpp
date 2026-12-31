@@ -1201,7 +1201,7 @@ class Shell {
         if (flyout && model.weather.place.empty()) { type(); redraw(); }
         break;
       case Act::Settings: open(L"ms-settings:"); break;
-      case Act::Back: go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
+      case Act::Back: go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes || model.page == Page::Removed ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
       case Act::LightOpen: if (light_ok) open_device(h.arg); break;
       case Act::LightToggle: if (light_ok) { auto& l = set[h.arg]; l.on = !l.on; if (!l.on) l.follow = false; light(h.arg, L"on", Lights::flag(l.on)); redraw(); } break;
@@ -1274,6 +1274,19 @@ class Shell {
         o.lpstrFilter = L"HTML effects\0*.html;*.htm\0"; o.lpstrFile = file; o.nMaxFile = MAX_PATH; o.lpstrTitle = L"Add an HTML effect"; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
         if (GetOpenFileNameW(&o)) Lights::send(w, Lights::make(L"effect.import", L"", L"path", Lights::text(file)));
       }).detach(); break;
+      case Act::LightRemove:
+        if (here && !model.in_scene && confirmed()) {
+          ask(Lights::make(L"remove", set[model.device].id));
+          go(Page::Lights, false);
+        }
+        break;
+      case Act::RemovedPage: go(Page::Removed, false); break;
+      case Act::LightRestore:
+        if (ok(model.removed)) {
+          ask(Lights::make(L"restore", model.removed[h.arg].id));
+          go(Page::Lights, false);
+        }
+        break;
       case Act::LightRelease: if (here) { auto& l = set[model.device]; l.own = l.on = l.follow = false; l.effect.clear(); l.effect_name.clear(); ask(Lights::make(L"release", l.id)); redraw(); } break;
       case Act::LightPalette: if (here) {
         auto& p = set[model.device].palette;
@@ -1576,6 +1589,8 @@ class Shell {
         bool named = s.naming_new && r->online;
         s.naming_new = false;
         auto& d = s.model;
+        d.removed = std::move(r->removed);
+        if (d.page == Page::Removed && d.removed.empty()) d.page = Page::Lights;
         d.lightsOnline = r->online; d.lights = std::move(r->lights); if (d.page == Page::SceneEdit || d.in_scene) d.open = std::move(r->open); d.scenes = std::move(r->scenes); d.scene = r->scene; d.dirty = r->dirty; d.gaming = r->gaming; d.game = r->game;
         d.scroll = (std::min)(d.scroll, Painter::max_scroll(d));
         d.match = r->match;
@@ -1902,6 +1917,22 @@ void Search::open(int i, bool folder) {
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   close();
+  if (f.target == DisplayProfiles || f.target == PairedDevices) {
+    bool displays = f.target == DisplayProfiles;
+    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, displays ? L"Local\\Luma.Agent.v1.Displays" : L"Local\\Luma.Agent.v1.Devices");
+    if (signal) { SetEvent(signal); CloseHandle(signal); }
+    else shell.notice(displays ? L"Displays unavailable" : L"Devices unavailable", L"Start Luma Agent and try again");
+    return;
+  }
+  if (f.target == LightingSettings) {
+    // Core dispatches this single action to Agent. Older installations
+    // can still open the existing panel while Core is restarting.
+    HANDLE signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\Luma.Core.v1.LightingSettings");
+    if (!signal) signal = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"LightControl_ShowWindow");
+    if (signal) { SetEvent(signal); CloseHandle(signal); }
+    else shell.notice(L"Lighting unavailable", L"Start Luma Agent and try again");
+    return;
+  }
   if (f.target == UpdateLuma) { shell.update(); return; }
   if (folder && f.file) luma::start(L"explorer.exe", L"/select,\"" + f.target + L"\"");
   else luma::start(f.target);

@@ -387,7 +387,7 @@ inline void ask_bluetooth(HWND w) { std::thread([w] { PostMessageW(w, WM_RADIO, 
 // request at a time over a local pipe and gets the whole state back. See lightcontrol/LightHub.cs.
 class Lights {
  public:
-  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes; std::wstring scene; int about = 0; std::wstring match; bool gaming = false; std::wstring game; std::vector<Fx> effects; FxPage fx; }; // about: 0 the lights, 1 the effects, 2 one effect
+  struct Reply { bool online = false, refused = false, dirty = false; std::vector<Light> lights, open; std::vector<Scene> scenes, removed; std::wstring scene; int about = 0; std::wstring match; bool gaming = false; std::wstring game; std::vector<Fx> effects; FxPage fx; }; // about: 0 the lights, 1 the effects, 2 one effect
   static inline std::wstring pipe = L"\\\\.\\pipe\\LightControl.v1";
   using Json = winrt::Windows::Data::Json::JsonValue;
   static void send(HWND w, std::wstring request) {
@@ -491,6 +491,8 @@ class Lights {
         look(l, o.GetNamedObject(L"look"));
         r.lights.push_back(l);
       }
+      if (all.HasKey(L"removed")) for (auto v : all.GetNamedArray(L"removed"))
+        r.removed.push_back({std::wstring(v.GetObject().GetNamedString(L"id")), std::wstring(v.GetObject().GetNamedString(L"name"))});
       for (auto v : all.GetNamedArray(L"scenes")) r.scenes.push_back({std::wstring(v.GetObject().GetNamedString(L"id")), std::wstring(v.GetObject().GetNamedString(L"name"))});
       auto open = all.GetNamedObject(L"open", JsonObject());
       for (auto l : r.lights) {
