@@ -137,6 +137,49 @@ class ScreensTest {
         rule.onNodeWithText("2 of 3 running", substring = true).assertExists()
         rule.onNodeWithText("Has not answered for", substring = true).assertExists()
     }
+    private val shelf = """{"id":"1F:80:C5:32:32:36:72:4E","name":"Schranklampe","online":true,"usb":false,"own":true,"busy":"","on":true,"brightness":70,"color":"#FF8000","kelvin":0,"ambient":false,"effect":"","effect_name":""}"""
+    private val ceiling = """{"id":"2A:11:C5:32:32:36:72:4F","name":"Deckenlicht","online":true,"usb":false,"own":true,"busy":"","on":true,"brightness":55,"color":"#FFFFFF","kelvin":0,"ambient":false,"effect":"html:a","effect_name":"Aurora"}"""
+    private val keys = """{"id":"usb:apex","name":"Apex Pro TKL","online":true,"usb":true,"own":true,"busy":"SignalRGB","on":true,"brightness":100,"color":"#0000FF","kelvin":0,"ambient":true,"effect":"","effect_name":""}"""
+    private val hass = Json.parseToJsonElement("""{"at":$now,"scenes":[{"id":"scene.night","name":"Good night"}],"lights":[
+        {"id":"light.h61b5","name":"H61B5","names":["2A:11:C5:32:32:36:72:4F"],"online":true,"on":true,"brightness":55,"color":"#FFFFFF","kelvin":null,"dims":true,"colors":true,"whites":[2000,9000]},
+        {"id":"light.h61c3","name":"H61C3","names":["gv2mqtt-1f80c5323236724e"],"online":true,"on":true,"brightness":69,"color":"#FF8000","kelvin":null,"dims":true,"colors":true,"whites":[2000,9000]},
+        {"id":"light.hall","name":"Hall","names":[],"online":true,"on":false,"brightness":null,"color":null,"kelvin":null,"dims":false,"colors":false,"whites":null}]}""")
+    private fun lit(status: Status = Status.Online) = paired(status).also {
+        it.seen = Seen(status, JsonObject(state.jsonObject + ("lighting" to JsonObject(state["lighting"]!!.jsonObject + ("lights" to Json.parseToJsonElement("[$shelf,$ceiling,$keys]"))))))
+        it.lights.effects = listOf(Triple("html:a", "Aurora", true), Triple("html:b", "Deep sea", false), Triple("breathe", "Breathe", false), Triple("candle", "Candle", false))
+        it.lights.take(hass)
+    }
+    @Test fun lights() {
+        picture("lights") { LightsScreen(lit()) }
+        rule.onNodeWithText("H61C3").assertDoesNotExist(); rule.onNodeWithText("Hall").assertExists()
+        rule.onNodeWithText("Left to SignalRGB").assertExists(); rule.onNodeWithText("Good night").assertExists()
+        rule.onNodeWithText("Deckenlicht").performClick(); rule.mainClock.advanceTimeBy(500); snap("lights-effects")
+        rule.onNodeWithText("White").performClick(); rule.mainClock.advanceTimeBy(500); snap("lights-white")
+    }
+    @Test fun lightsWithoutThePc() {
+        picture("lights-away") { LightsScreen(lit(Status.Offline)) }
+        rule.onNodeWithText("H61C3").assertExists(); rule.onNodeWithText("Effects").assertDoesNotExist(); rule.onNodeWithText("Movie night").assertDoesNotExist()
+    }
+    @Test @Config(qualifiers = "w712dp-h1138dp-port-360dpi") fun lightsUpright() = picture("lights-upright") { LightsScreen(lit()) }
+    @Test fun wayToALamp() {
+        fun of(text: String) = Json.parseToJsonElement("[$text]").items
+        val home = hass["lights"].items
+        val (one, two) = lamps(of("$shelf,$ceiling"), home)
+        assertEquals("a plain lamp goes through Home Assistant", Way.Home, way(one, Look(color = "#FF0000")))
+        assertEquals("an effect is made by the PC", Way.Pc, way(one, Look(effect = "html:a")))
+        assertEquals("and ended by it", Way.Pc, way(two, Look(color = "#FF0000")))
+        assertEquals("without Home Assistant the PC does it", Way.Pc, way(lamps(of(shelf), emptyList())[0], Look(on = false)))
+        val away = lamps(null, home)
+        assertEquals(3, away.size); assertEquals(Way.Home, way(away[0], Look(on = false))); assertNull(way(away[0], Look(effect = "html:a")))
+        assertEquals("a keyboard is only the PC's", null, lamps(of(keys), home)[0].home)
+    }
+    @Test fun changesInARow() {
+        assertEquals(Look(brightness = 40, color = "#FF0000"), Lights.merge(Look(color = "#FF0000"), Look(brightness = 40)).copy(on = null))
+        assertEquals(Look(on = false), Lights.merge(Look(color = "#FF0000"), Look(on = false)))
+        assertEquals("a white ends a colour", Look(kelvin = 2700), Lights.merge(Look(color = "#FF0000"), Look(kelvin = 2700)).copy(on = null))
+        assertEquals("a colour ends an effect", false, Look(on = true, effect = "html:a").then(Look(color = "#00FF00")).moving)
+        assertEquals("a brightness does not", true, Look(on = true, effect = "html:a").then(Look(brightness = 5)).moving)
+    }
     @Test fun activityHistory() = picture("activity-history") { ActivityScreen(paired(), history, 3) }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {

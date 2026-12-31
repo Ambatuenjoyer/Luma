@@ -11,11 +11,41 @@ pub struct Command {
     pub audio_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<Light>,
     #[serde(default)]
     pub confirm: bool,
     /// Set by Core alone: the owner gave this device the right, so Agent does not ask again.
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
+}
+
+/// What to change about a lamp. The rest stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Light {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kelvin: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient: Option<bool>,
+}
+
+impl Light {
+    fn valid(&self) -> bool {
+        *self != Self::default()
+            && self.brightness.is_none_or(|v| (1..=100).contains(&v))
+            && self.kelvin.is_none_or(|v| (2000..=9000).contains(&v))
+            && self.color.as_deref().is_none_or(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+            && self.effect.as_deref().is_none_or(|e| e.len() <= 256 && !e.chars().any(char::is_control))
+    }
 }
 
 macro_rules! registry {
@@ -31,7 +61,7 @@ macro_rules! registry {
         }
         pub fn catalog() -> Vec<Value> {
             vec![$(json!({"op":$name,"scope":$scope,"requires_id":$argument,
-                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"timeout_ms":Op::$kind.timeout_ms()})),+]
+                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"requires_light":Op::$kind==Op::Light,"timeout_ms":Op::$kind.timeout_ms()})),+]
         }
     };
 }
@@ -48,6 +78,7 @@ registry! {
     Launch => ("app.launch","apps",true,false),
     Close => ("app.close","apps",true,true),
     Scene => ("lighting.apply","lighting",true,false),
+    Light => ("lighting.set","lighting",true,false),
     Settings => ("lighting.settings","lighting",false,false),
     Play => ("media.toggle","media",false,false),
     Next => ("media.next","media",false,false),
@@ -101,9 +132,13 @@ impl Command {
             && self.audio_id.is_some()==(self.op==Op::Bind)
             && self.value.is_some()==(self.op==Op::Volume)
             && self.value.is_none_or(|v| v<=100)
+            && self.light.is_some()==(self.op==Op::Light)
+            && self.light.as_ref().is_none_or(|l| l.valid())
             && self.audio_id.as_deref().is_none_or(|id|!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control))
             && self.id.as_deref().is_none_or(|id|match self.op {
                 Op::Audio=>!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control),
+                // A lamp's own name for itself, such as "1F:80:C5:32:32:36:72:4E" or "usb:apex".
+                Op::Light=>(1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()),
                 Op::Display|Op::Bind|Op::Clear|Op::Save|Op::Delete=>valid_profile(id),
                 _=>valid_id(id)
             })
@@ -185,6 +220,19 @@ fn rejects_shell_paths_and_unconfirmed_power() {
         let op: Op = serde_json::from_value(entry["op"].clone()).unwrap();
         assert_eq!(entry["scope"], op.info().1);
     }
+}
+
+#[test]
+fn a_lamp_takes_known_changes_only() {
+    let set = |id: &str, light: Value| serde_json::from_value::<Command>(json!({"op":"lighting.set","id":id,"light":light})).is_ok_and(|c| c.valid());
+    for light in [json!({"on":false}), json!({"brightness":1}), json!({"color":"#ff8000"}), json!({"kelvin":2700}), json!({"effect":"html:Rain & fog.html"}), json!({"ambient":true})] {
+        assert!(set("1F:80:C5:32:32:36:72:4E", light));
+    }
+    for light in [json!({}), json!({"brightness":0}), json!({"color":"#ff80é"}), json!({"color":"red"}), json!({"kelvin":100}), json!({"own":false}), Value::Null] {
+        assert!(!set("usb:apex", light));
+    }
+    assert!(!set("", json!({"on":true})));
+    assert!(!serde_json::from_value::<Command>(json!({"op":"media.next","light":{"on":true}})).unwrap().valid());
 }
 
 #[test]
