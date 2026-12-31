@@ -73,6 +73,7 @@ struct Counters {
     query: PDH_HQUERY,
     engines: PDH_HCOUNTER,
     memory: PDH_HCOUNTER,
+    owned: PDH_HCOUNTER, // Graphics memory per program. Not there on every Windows.
 }
 
 impl Counters {
@@ -82,6 +83,7 @@ impl Counters {
             query: Default::default(),
             engines: Default::default(),
             memory: Default::default(),
+            owned: Default::default(),
         };
         unsafe {
             if PdhOpenQueryW(PCWSTR::null(), 0, &mut c.query) != 0 {
@@ -94,6 +96,8 @@ impl Counters {
             {
                 return None; // Drop closes the query.
             }
+            let owned = wide(r"\GPU Process Memory(*)\Dedicated Usage");
+            PdhAddEnglishCounterW(c.query, PCWSTR(owned.as_ptr()), 0, &mut c.owned);
             PdhCollectQueryData(c.query);
         }
         Some(c)
@@ -147,6 +151,8 @@ struct Sampler {
     card: Option<Card>,
     counters: Option<Counters>,
     times: Option<(u64, u64)>,
+    engines: activity::Rows,
+    owned: activity::Rows,
 }
 
 impl Sampler {
@@ -155,6 +161,8 @@ impl Sampler {
             card: card(),
             counters: Counters::new(),
             times: None,
+            engines: vec![],
+            owned: vec![],
         }
     }
 
@@ -184,7 +192,9 @@ impl Sampler {
             let (mut percent, mut used) = (None, None);
             if let Some(c) = &self.counters {
                 unsafe { PdhCollectQueryData(c.query) };
-                percent = busiest(&c.read(c.engines), &name);
+                self.engines = c.read(c.engines);
+                self.owned = c.read(c.owned);
+                percent = busiest(&self.engines, &name);
                 used = c
                     .read(c.memory)
                     .into_iter()
@@ -250,13 +260,14 @@ fn publish_volume(core: &Core, level: Option<Value>) {
     }
 }
 
-/// Every three seconds while someone listens to events, otherwise twice a minute.
+/// Every three seconds while someone listens to events, every ten during a game, otherwise twice a minute.
 pub async fn watch(core: Core) -> Result<()> {
     let thread = core.clone();
     modules::on_thread("hardware", move |alive| {
         let mut sampler = Sampler::new();
         let _ = sampler.processor();
         std::thread::sleep(Duration::from_millis(300));
+        let mut recorder = activity::Recorder::new();
         while alive() {
             let sample = sampler.read();
             thread.change("hardware.updated", Value::Null, |s| {
@@ -264,7 +275,10 @@ pub async fn watch(core: Core) -> Result<()> {
                 s["hardware"] = sample;
             });
             publish_volume(&thread, volume());
-            thread.pause(&thread.wake.0, 3, 30);
+            let card = sampler.card.as_ref().filter(|_| sampler.counters.is_some()).map(|c| luid_name(c.luid));
+            recorder.sample(&thread, card.as_deref().map(|c| (c, &sampler.engines, &sampler.owned)));
+            let game = thread.snapshot()["state"]["game"].is_string();
+            thread.pause(&thread.wake.0, 3, if game { 10 } else { 30 });
         }
     })
     .await
