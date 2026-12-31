@@ -90,7 +90,7 @@ device: luma-pair-device-v1, F, nonce, name
 Core:   luma-pair-core-v1, F, nonce, token
 ```
 
-Somebody between the two shows the device another certificate, so neither proof fits. From then on the device accepts only the certificate `F`, on whatever address the PC has. For checking an implementation: code `0123456789AB`, F `aa`, nonce `bb` and name `Tablet` give the device proof `5912fc7c981e714f5ab870570feff60781737d53fe3b963d8e65d218e3b599db`. `tests/remote.py` is a complete client using only Python.
+Somebody between the two shows the device another certificate, so neither proof fits. From then on the device accepts only the certificate `F`, on whatever address the PC has. For checking an implementation: code `0123456789AB`, F `aa`, nonce `bb` and name `Tablet` give the device proof `5912fc7c981e714f5ab870570feff60781737d53fe3b963d8e65d218e3b599db`. `tests/remote.py` is a complete client using only Python. The tablet app is described in [TABLET.md](TABLET.md).
 
 `state.host` has the PC's name, the API version and, while access is on, `wake` with the hardware and broadcast addresses for Wake-on-LAN. A device keeps those for when Core is not there.
 
@@ -182,4 +182,4 @@ Load per minute is kept for 30 days, frame rates, findings and time in front for
 
 ## Not there yet
 
-The original Nexus pipe remains optional for legacy Games menu users. Activity does not need Nexus. Never infer success from a requested display profile or clear a missing monitor preference. Unraid sync, album pictures, volume per program, games outside Steam and the Android app do not exist yet.
+The original Nexus pipe remains optional for legacy Games menu users. Activity does not need Nexus. Never infer success from a requested display profile or clear a missing monitor preference. Unraid sync, album pictures, volume per program, and games outside Steam do not exist yet.

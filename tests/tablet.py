@@ -1,0 +1,321 @@
+"""Tries the tablet app on an Android emulator or device, against a stand-in for Core.
+
+  tablet.py Luma-Tablet.apk    installs the app, pairs, presses buttons, and turns "the PC" off
+  tablet.py --serve CODE       only the stand-in, for example for the tests of android/link
+
+The stand-in speaks the protocol in docs/CORE.md with sample data. It needs Python, openssl and adb.
+Do not run it against a tablet in use: it clears the app's data."""
+import base64, hashlib, hmac, json, os, re, secrets, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+import xml.etree.ElementTree as XML
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT, APP = 17644, 'io.github.ambatuenjoyer.luma'
+now = lambda: int(time.time() * 1000)
+
+
+class Pc:
+    def __init__(self, code):
+        self.code, self.tokens, self.commands, self.lock, self.streams = code, set(), [], threading.Condition(), []
+        self.revision, start = 1, now()
+        self.state = {
+            'host': {'name': 'Sample PC', 'api': 1, 'wake': {'mac': '0123456789ab', 'broadcast': '10.0.2.255'}}, 'uptime': 15000, 'outputs_at': start,
+            'modules': {'agent': 'ready', 'frames': 'ready'}, 'game': None, 'play': None, 'allowed': ['editor'],
+            'hardware': {'at': start, 'cpu': {'percent': 34, 'temperature': None}, 'memory': {'used': 15400000000, 'total': 34000000000},
+                         'gpu': {'percent': 91, 'temperature': 68, 'memory_used': 7900000000, 'memory_total': 12800000000}},
+            'volume': {'level': 66, 'muted': False}, 'display': {'active': 'Desk Gaming', 'profiles': [{'name': 'Desk Gaming'}, {'name': 'TV Gaming'}]},
+            'audio': {'defaults': {'multimedia': 'a'}, 'devices': []}, 'lighting': {'scene': 's1', 'dirty': False, 'scenes': [{'id': 's1', 'name': 'Movie night'}, {'id': 's2', 'name': 'Focus'}]},
+            'media': {'title': 'Sample song', 'artist': 'Sample artist', 'album': None, 'playing': True, 'position_ms': 61000, 'duration_ms': 215000, 'position_at': start, 'can_next': True, 'can_previous': True}}
+
+    def change(self, event, **new):
+        with self.lock:
+            self.state.update(new)
+            self.revision += 1
+            self.frame = json.dumps({'event': event, 'revision': self.revision, 'data': None, 'state': self.state})
+            self.lock.notify_all()
+
+    def run(self, c):
+        self.commands.append(c)
+        op, id = c['op'], c.get('id')
+        if op == 'media.toggle':
+            self.change('media.changed', media=dict(self.state['media'], playing=not self.state['media']['playing']))
+        elif op == 'lighting.apply':
+            self.change('lighting.changed', lighting=dict(self.state['lighting'], scene=id))
+        elif op == 'volume.set':
+            self.change('volume.changed', volume={'level': c['value'], 'muted': False})
+        elif op == 'display.apply':
+            return {'status': 'failed', 'error': 'output_command_failed'}
+        elif op == 'game.launch':
+            if id != 'steam-440':
+                return {'status': 'failed', 'error': 'unknown_game'}
+            recent = [{'at': now(), 'fps': 120 + i % 7, 'low': 80 + i % 5} for i in range(30)]
+            self.change('game.started', game='sample.exe', play={'name': 'Sample game', 'since': now(), 'fps': 121, 'average': 118, 'low': 84, 'recent': recent})
+        return {'status': 'ok', 'result': {}, 'execution': len(self.commands)}
+
+    def report(self):
+        return {'now': {'apps': [{'title': 'Sample app', 'cpu': 3, 'gpu': 1, 'memory': 2100000000}]}, 'unusual': [], 'apps': [], 'games': [], 'game': None,
+                'plays': [], 'frames': [], 'fps': 'ready', 'daily': [{'day': '2026-12-%d' % d, 'seconds': 3600, 'games': 600} for d in range(25, 32)]}
+
+
+def serve(pc):
+    folder = tempfile.mkdtemp()
+    files = folder + '/cert.pem', folder + '/key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '30', '-subj', '/CN=Luma Core',
+                    '-out', files[0], '-keyout', files[1]], check=True, capture_output=True)
+    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(files[0]).read())).hexdigest()
+    prove = lambda *parts: hmac.new(pc.code.encode(), '\n'.join(parts).encode(), hashlib.sha256).hexdigest()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def log_message(self, *_): pass
+
+        def reply(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def known(self):
+            if 'Origin' in self.headers:
+                self.reply(403, {'error': 'browser_origin'})
+            elif self.headers.get('Authorization', '').removeprefix('Bearer ') not in pc.tokens:
+                self.reply(401, {'error': 'unauthorized'})
+            else:
+                return True
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/v1/pair':
+                if not hmac.compare_digest(body['proof'], prove('luma-pair-device-v1', pin, body['nonce'], body['name'])):
+                    return self.reply(403, {'status': 'failed', 'error': 'wrong_or_expired_code'})
+                token = secrets.token_hex(32)
+                pc.tokens.add(token)
+                self.reply(200, {'id': 'tablet-1', 'token': token, 'proof': prove('luma-pair-core-v1', pin, body['nonce'], token), 'scopes': ['read', 'apps', 'media', 'lighting', 'display', 'audio']})
+            elif self.known():
+                self.reply(200, pc.run(body))
+
+        def do_GET(self):
+            if not self.known():
+                return
+            path = self.path.split('?')[0]
+            if path == '/v1/events':
+                return self.events()
+            answer = {'/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
+                      '/v1/games': lambda: [{'id': 'steam-440', 'name': 'Sample game', 'source': 'steam'}, {'id': 'steam-1', 'name': 'Gone game', 'source': 'steam'}]}.get(path)
+            self.reply(200, answer()) if answer else self.reply(404, {'error': 'unknown'})
+
+        def events(self):
+            accept = base64.b64encode(hashlib.sha1((self.headers['Sec-WebSocket-Key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+            self.wfile.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n'.encode())
+            sending = threading.Lock()
+            def send(kind, data):
+                head = bytes([0x80 | kind]) + (bytes([len(data)]) if len(data) < 126 else b'\x7e' + struct.pack('>H', len(data)))
+                with sending:
+                    self.connection.sendall(head + data)
+            def listen():
+                try:
+                    while len(head := self.rfile.read(2)) == 2:
+                        size, mask = head[1] & 127, self.rfile.read(4)
+                        data = bytes(b ^ mask[i % 4] for i, b in enumerate(self.rfile.read(size)))
+                        if head[0] & 15 == 9:
+                            send(10, data)
+                except (OSError, ValueError):
+                    pass
+            threading.Thread(target=listen, daemon=True).start()
+            self.close_connection = True
+            try:
+                send(1, json.dumps({'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}).encode())
+                while True:
+                    with pc.lock:
+                        pc.lock.wait()
+                        frame = pc.frame
+                    send(1, frame.encode())
+            except OSError:
+                pass
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        def handle_error(self, *_): pass # A refused certificate, or somebody who only looked if the port is open.
+        def finish_request(self, request, address):
+            tls = context.wrap_socket(request, server_side=True)
+            pc.streams.append(tls) # All of them: a connection kept from an earlier request would go on working.
+            try:
+                self.RequestHandlerClass(tls, address, self)
+            finally:
+                tls.close()
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*files)
+    server = Server(('0.0.0.0', PORT), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    def measure():
+        while True:
+            time.sleep(3)
+            pc.change('hardware.updated', hardware=dict(pc.state['hardware'], at=now()))
+    threading.Thread(target=measure, daemon=True).start()
+    return server
+
+
+def adb(*args, check=True):
+    return subprocess.run(['adb', *args], check=check, capture_output=True, timeout=120).stdout
+
+
+def screen():
+    """Everything on the screen as (texts, middle, enabled)."""
+    for _ in range(8):
+        adb('shell', 'rm -f /sdcard/w.xml; uiautomator dump /sdcard/w.xml', check=False)
+        raw = adb('exec-out', 'cat /sdcard/w.xml', check=False)
+        if raw.startswith(b'<?xml'):
+            found = []
+            for n in XML.fromstring(raw).iter('node'):
+                a, b, c, d = map(int, re.findall(r'\d+', n.get('bounds')))
+                found.append(({n.get('text'), n.get('content-desc')} - {''}, ((a + c) // 2, (b + d) // 2), n.get('enabled') == 'true'))
+            return found
+        time.sleep(1)
+    raise SystemExit('FAILED the screen cannot be read')
+
+
+def find(text, seconds=30):
+    end = time.time() + seconds
+    while True:
+        seen = screen()
+        # The sidebar comes first, so a tab wins over a word on the page.
+        hits = [n for n in seen if text in n[0]] or [n for n in seen if any(text in t for t in n[0])]
+        if hits:
+            return hits[0]
+        if time.time() > end:
+            shot('failed')
+            print(sorted({t for n in seen for t in n[0]}))
+            print(adb('logcat', '-d', '-t', '80', '*:E', check=False).decode(errors='replace'))
+            raise SystemExit(f'FAILED "{text}" does not appear')
+        time.sleep(.5)
+
+
+def tap(text, seconds=30):
+    x, y = find(text, seconds)[1]
+    adb('shell', f'input tap {x} {y}')
+
+
+def shot(name):
+    os.makedirs('local/tablet', exist_ok=True)
+    open(f'local/tablet/{name}.png', 'wb').write(adb('exec-out', 'screencap', '-p', check=False))
+
+
+def wait(want, what, seconds=20):
+    end = time.time() + seconds
+    while not want():
+        if time.time() > end:
+            shot('failed')
+            raise SystemExit('FAILED ' + what)
+        time.sleep(.2)
+    print('ok   ', what, flush=True)
+
+
+def write(field, text):
+    """Types like a slow person. A simulated tablet loses keys while its keyboard is still opening."""
+    for _ in range(4):
+        tap(field)
+        time.sleep(2)
+        adb('shell', 'input keyevent MOVE_END ' + ' '.join(['DEL'] * 20))
+        for part in re.findall('.{1,3}', text):
+            adb('shell', 'input text ' + part)
+        if any(text in n[0] for n in screen()):
+            return adb('shell', 'input keyevent ENTER')
+    raise SystemExit(f'FAILED cannot type into "{field}"')
+
+
+def ok(what): print('ok   ', what, flush=True)
+
+
+def main(apk):
+    pc = Pc('7K3MQ2ZD81VX')
+    server = serve(pc)
+    adb('install', '-r', apk)
+    adb('shell', 'pm', 'clear', APP)
+    adb('logcat', '-c', check=False)
+    adb('shell', 'settings put secure immersive_mode_confirmations confirmed') # Android's own hint about full screen covers everything.
+    adb('shell', 'am', 'start', '-W', '-n', f'{APP}/luma.tablet.MainActivity')
+    find('Found', 60); find('10.0.2.2') # An emulator's own name server answers at .3 as well.
+    ok('finds the PC by itself')
+    write('Code, such as', '0000-0000-0000')
+    find('That code is wrong')
+    ok('a wrong code is refused')
+    write('Code, such as', '7k3m-q2zd-8lvx')
+    find('Sample PC')
+    find('34%')
+    ok('paired, and shows what the PC measures')
+    find('Sample song'); find('66%')
+    ok('shows what is playing')
+    shot('home')
+    tap('Pause')
+    wait(lambda: not pc.state['media']['playing'], 'pauses the music on the PC')
+    find('Movie night')
+    ok('a first deck was made from what the PC has')
+    tap('Deck')
+    find('Edit')
+    tap('Focus')
+    wait(lambda: pc.state['lighting']['scene'] == 's2', 'a deck button switches the lights')
+    tap('TV Gaming')
+    find('could not switch')
+    ok("a refused switch is shown with the PC's reason")
+    shot('deck')
+    tap('Games')
+    find('Gone game')
+    time.sleep(6) # The message above covers part of the screen for five seconds.
+    tap('Sample game')
+    wait(lambda: pc.state['game'], 'starts a game')
+    tap('Home')
+    find('121 fps')
+    ok('shows the running game with its frame rate')
+    shot('game')
+    tap('Activity')
+    find('Sample app')
+    ok('shows activity')
+    tap('Apps')
+    find('Apps on this tablet'); find('Settings')
+    ok("opens the way to the tablet's own apps")
+    count = len(pc.commands)
+    adb('shell', 'am', 'force-stop', APP)
+    adb('shell', 'cmd', 'package', 'set-home-activity', f'{APP}/luma.tablet.MainActivity')
+    adb('shell', 'input keyevent HOME')
+    find('34%')
+    ok('works as the home screen and still knows the PC')
+    server.shutdown(); server.server_close()
+    for s in pc.streams:
+        try: s.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+    find('Off, asleep', 60)
+    if any('34%' in t for n in screen() for t in n[0]):
+        raise SystemExit('FAILED old readings stay on the screen')
+    ok('sees that the PC is gone, and shows no old readings')
+    tap('Wake PC')
+    find('Waking up')
+    shot('waking')
+    ok('sends the wake-up call without Core')
+    if len(pc.commands) != count:
+        raise SystemExit('FAILED a command was sent twice')
+    server = serve(pc)
+    find('Another device answers', 60)
+    ok('refuses a PC with another certificate')
+    tap('Settings')
+    tap('1 min')
+    print('--    waiting until it dims and rests', flush=True)
+    time.sleep(125)
+    seen = {t for n in screen() for t in n[0]}
+    shot('rest')
+    if 'Settings' in seen or not any(re.fullmatch(r'\d\d:\d\d', t) for t in seen):
+        raise SystemExit(f'FAILED only the clock should be left: {seen}')
+    ok('only a clock is left after a while')
+    x, y = 100, 100 # Where the sidebar's Home is.
+    adb('shell', f'input tap {x} {y}')
+    find('Stay on while charging', 10)
+    ok('the first touch only wakes the screen')
+    if b'FATAL EXCEPTION' in adb('logcat', '-d', check=False):
+        raise SystemExit('FAILED the app crashed on the way')
+    print('Tablet checks passed')
+
+
+if sys.argv[1] == '--serve':
+    serve(Pc(sys.argv[2]))
+    threading.Event().wait()
+main(sys.argv[1])

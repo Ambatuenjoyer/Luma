@@ -19,6 +19,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
 | **Lighting** | Search for **Luma Lighting** or open it from the quick settings. Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs. Plays a GIF of your choice on the screen of an Apex Pro TKL keyboard |
 | **Activity** | Click processor and memory in the bar, or search for **Activity**. What programs use now, where your time went, frame rates of your games, and a note when an app or game behaves differently from its own past. Everything stays on this PC. Frame rates need a right that you give once with **Allow** |
+| **Tablet** | Optional: an Android app that makes a tablet a stream deck for this PC, with what is playing, the running game, your games to start and a button that wakes the PC. See [Tablet](docs/TABLET.md) |
 | **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
 
 ### Calendar, notifications, downloads and tray
