@@ -85,7 +85,9 @@ Nexus writes its own path to `HKCU\Software\Nexus` (`Path`), which is how Luma o
 
 ## Updates
 
-`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma-Setup.exe`, `Luma.zip` and `version.json` (build number, branch, SHA-256 of the zip) as a release: `build-N` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
+`.github/workflows/build.yml` builds every change to `main` or `nightly`, tries installing, updating and rolling back with `tests/update.ps1`, and publishes `Luma-Setup.exe`, `Luma.zip` and `version.json` (build number, version, branch, SHA-256 of the zip) as a release: `v1.1.3` for `main`, one that is replaced each time for `nightly`. A copy follows the branch it was built from.
+
+Versions have three numbers. The first two are in `VERSION` and are changed by hand in the pull request that deserves it: the second for something new, such as 1.1 for Luma Core, the first for a Luma that works differently. The third counts the changes merged to `main` since then (`install/version.ps1`). Nightly builds are called `1.1-nightly.92`, with the build number at the end, because the branches count differently. Releases before 1.1 were called `build-N`. The updater compares only build numbers, so a version can be named freely.
 
 The task "Luma update" runs `install/update.ps1` every half hour, outside the shell, so a broken shell can still be replaced. It compares build numbers, checks the hash and waits for a quiet moment. Then it runs the new version's own `install.ps1 -Update`, which keeps the old files in `Luma.old`. `--exit --updating` closes the shell with exit code 7: the Windows taskbar stays hidden and the guard does not step in. If the same shell process is not up and answering 20 seconds later, `install.ps1 -Back` returns the old files and that build is skipped. The log is `%LOCALAPPDATA%\Luma\update\log.txt`.
 

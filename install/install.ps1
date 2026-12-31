@@ -40,7 +40,10 @@ function Copy-Luma($from,$into){New-Item -ItemType Directory -Force $into|Out-Nu
 # The version Windows shows under Installed apps, once setup has made the entry.
 function Show-Version{
  $entry='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Luma_is1'
- if($ProgramFiles -and (Test-Path $entry) -and (Test-Path "$to\version.json")){Set-ItemProperty $entry DisplayVersion "$((Get-Content "$to\version.json" -Raw|ConvertFrom-Json).build)"}
+ if($ProgramFiles -and (Test-Path $entry) -and (Test-Path "$to\version.json")){
+  $v=Get-Content "$to\version.json" -Raw|ConvertFrom-Json
+  Set-ItemProperty $entry DisplayVersion $(if($v.version){$v.version}else{"$($v.build)"})
+ }
 }
 function Find-Start($n){Get-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -ErrorAction SilentlyContinue}
 function Remove-Start($n){
