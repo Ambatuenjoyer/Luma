@@ -67,10 +67,13 @@ Check 'and is not tried again' ((Get-Content "$env:LOCALAPPDATA\Luma\update\skip
 
 # Through the task, as on a real PC. It asks GitHub, where build 2 may or may not be the newest, so only that it ran counts.
 $lines=@(Get-Content $log).Count
+# Asked for, as from the search: otherwise it waits for a quiet moment and may install in the middle of the setup below.
+New-Item "$env:LOCALAPPDATA\Luma\update\now" -Force|Out-Null
 Start-ScheduledTask 'Luma update'
 for($i=0;$i -lt 30 -and (Get-ScheduledTask 'Luma update').State -ne 'Running';$i++){Start-Sleep -Milliseconds 200}
-for($i=0;$i -lt 60 -and (Get-ScheduledTask 'Luma update').State -eq 'Running';$i++){Start-Sleep 1}
+for($i=0;$i -lt 180 -and (Get-ScheduledTask 'Luma update').State -eq 'Running';$i++){Start-Sleep 1}
 $r=(Get-ScheduledTaskInfo 'Luma update').LastTaskResult
+Check 'the update task has ended' ((Get-ScheduledTask 'Luma update').State -ne 'Running')
 "The task ended with $r";Get-Content $log|Select-Object -Skip $lines|Out-Host
 
 # Luma-Setup.exe over the copy in the person's own folder.
