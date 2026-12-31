@@ -178,6 +178,7 @@ Remove-Item "$homeDir\apps.json"
 # A program that draws, in a folder where games lie: found as a game, with its frame rate, and shown by the panel.
 $play="$env:TEMP\luma-play\steamapps\common\Test"
 New-Item -ItemType Directory -Force $play | Out-Null
+Set-Content "$env:TEMP\luma-play\steamapps\appmanifest_999999.acf" "`"AppState`"`n{`n`t`"appid`"`t`"999999`"`n`t`"name`"`t`"Luma: Test Game`"`n`t`"installdir`"`t`"Test`"`n}"
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /MT /EHsc /DUNICODE /D_UNICODE `"$PSScriptRoot\present.cpp`" /Fo`"$play\present.obj`" /Fe`"$play\LumaTestGame.exe`"" | Out-Host
 if ($LASTEXITCODE) { throw 'The test game was not built' }
@@ -190,6 +191,8 @@ try {
     }
     "frames: $($state.modules.frames), play: $($state.play | ConvertTo-Json -Compress -Depth 4)"
     Assert-True ($state.game -eq 'LumaTestGame') 'the running game'
+    "playing: $($state.playing | ConvertTo-Json -Compress), front: $($state.front | ConvertTo-Json -Compress)"
+    Assert-True ($state.playing.title -eq 'Luma: Test Game' -and $state.playing.id -eq 'steam-999999') 'the game by its name in Steam'
     if(!$state.play.average){ # What the reader itself says, for the log.
         "in front: $($state.foreground) $($state.foreground_pid), the game: $($game.Id), ended: $($game.HasExited)"
         Get-Content "$homeDir\core.log" -Tail 10 -ErrorAction SilentlyContinue
@@ -220,6 +223,48 @@ Assert-True ($i -lt 20) 'the reader ends with the game'
 $report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
 "$($report.fps), games: $($report.games | ConvertTo-Json -Compress), frames: $(@($report.frames).Count)"
 Assert-True ($report.fps -eq 'ready' -and @($report.games)[0].app -eq 'lumatestgame' -and $report.games[0].fps -gt 15 -and @($report.frames).Count -ge 3) 'the session is kept'
+# A tool from a shop's folder is no game. A second game in front takes over, here one that only Windows knows as a game.
+# When it closes, the first one is the game again.
+function Wait-Game($name) {
+    for($i=0;$i -lt 20;$i++){
+        $now=(Invoke-RestMethod "$base/state" -Headers $owner).state
+        if("$($now.game)" -eq $name){break}
+        Start-Sleep 1
+    }
+    "game: $($now.game), playing: $($now.playing | ConvertTo-Json -Compress), front: $($now.front | ConvertTo-Json -Compress)" | Out-Host
+    $now
+}
+function Start-Copy($path) {
+    New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+    Copy-Item "$play\LumaTestGame.exe" $path
+    Start-Process $path -PassThru
+}
+$listed="HKCU:\System\GameConfigStore\Children\luma-test"
+$open=@()
+try {
+    $open+=Start-Copy "$env:TEMP\luma-play\Epic Games\Some Game\LumaFirst.exe"
+    $now=Wait-Game 'LumaFirst'
+    Assert-True ($now.playing.title -eq 'Some Game' -and $null -eq $now.playing.id) 'a game from another shop'
+    $open+=Start-Copy "$env:TEMP\luma-play\steamapps\common\Lossless Scaling\LumaTool.exe"
+    Start-Sleep 5
+    $now=Wait-Game 'LumaFirst'
+    Assert-True ($now.game -eq 'LumaFirst' -and $now.front.app -eq 'lumatool') 'a tool in front is no game'
+    New-Item $listed -Force | Out-Null
+    Set-ItemProperty $listed MatchedExeFullPath "$env:USERPROFILE\luma-elsewhere\LumaSecond.exe"
+    $open+=Start-Copy "$env:USERPROFILE\luma-elsewhere\LumaSecond.exe"
+    $now=Wait-Game 'LumaSecond'
+    Assert-True ($now.game -eq 'LumaSecond') 'another game in front takes over'
+    Stop-Process $open[2]
+    $now=Wait-Game 'LumaFirst'
+    Assert-True ($now.game -eq 'LumaFirst') 'the first game again'
+} finally {
+    $open | Stop-Process -ErrorAction SilentlyContinue
+    Remove-Item $listed -ErrorAction SilentlyContinue
+    Start-Sleep 1
+    Remove-Item -Recurse "$env:USERPROFILE\luma-elsewhere" -ErrorAction SilentlyContinue
+}
+$now=Wait-Game ''
+Assert-True ($null -eq $now.game -and $null -eq $now.playing) 'no game any more'
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id
 Stop-ScheduledTask -TaskName 'Luma Agent'

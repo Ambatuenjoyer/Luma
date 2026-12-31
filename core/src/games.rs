@@ -84,11 +84,12 @@ fn installed(root: &Path) -> Vec<Game> {
     games
 }
 
-/// What a person calls the game at this path: Steam's name for it, else its folder in a shop's library.
-pub fn title(path: &str) -> Option<String> {
+/// What a person calls the game at this path: Steam's name for it with its id, else its folder in a shop's library.
+pub fn find(path: &str) -> Option<(String, Option<String>)> {
     let flat = path.replace('/', "\\");
     let small = flat.to_ascii_lowercase();
-    for library in [r"\steamapps\common\", r"\gog galaxy\games\", r"\gog games\", r"\epic games\", r"\xboxgames\", r"\ea games\"] {
+    for library in [r"\steamapps\common\", r"\gog galaxy\games\", r"\gog games\", r"\epic games\", r"\xboxgames\", r"\ea games\",
+        r"\origin games\", r"\riot games\", r"\rockstar games\", r"\ubisoft game launcher\games\", r"\amazon games\library\", r"\itch\apps\"] {
         let Some(at) = small.find(library) else { continue };
         let folder = flat[at + library.len()..].split('\\').next().filter(|f| !f.is_empty() && !f.to_lowercase().ends_with(".exe"))?;
         if library.starts_with(r"\steamapps") {
@@ -100,13 +101,17 @@ pub fn title(path: &str) -> Option<String> {
                 let text = String::from_utf8_lossy(&std::fs::read(file.path()).unwrap_or_default()).into_owned();
                 let value = |key: &str| pairs(&text).find(|(k, _)| k == key).map(|(_, v)| v);
                 if value("installdir").is_some_and(|dir| dir.eq_ignore_ascii_case(folder)) {
-                    return value("name");
+                    let id = value("appid").and_then(|id| id.parse::<u32>().ok()).map(|id| format!("steam-{id}"));
+                    return value("name").map(|name| (name, id));
                 }
             }
         }
-        return Some(folder.to_string());
+        return Some((folder.to_string(), None));
     }
-    None
+    // Minecraft is a program for Java, which would give its own name.
+    let java = small.ends_with(r"\javaw.exe") || small.ends_with(r"\java.exe");
+    let minecraft = [r"\.minecraft\", r"\minecraft launcher\", r"\microsoft.4297127d64ec6"].iter().any(|p| small.contains(p));
+    (java && minecraft).then(|| ("Minecraft".into(), None))
 }
 
 fn steam(value: &str) -> Option<PathBuf> {
@@ -188,11 +193,12 @@ fn names_a_game_by_its_folder() {
     let root = std::env::temp_dir().join(format!("luma-title-{}", db::secret().unwrap()));
     let apps = root.join("steamapps");
     std::fs::create_dir_all(&apps).unwrap();
-    std::fs::write(apps.join("appmanifest_5.acf"), "\"AppState\"\n{\n\t\"name\"\t\"Half: The Game\"\n\t\"installdir\"\t\"halfgame\"\n}").unwrap();
-    let at = |folder: &str| title(&format!("{}\\steamapps\\common\\{folder}\\bin\\win64.exe", root.display()));
+    std::fs::write(apps.join("appmanifest_5.acf"), "\"AppState\"\n{\n\t\"appid\"\t\"5\"\n\t\"name\"\t\"Half: The Game\"\n\t\"installdir\"\t\"halfgame\"\n}").unwrap();
+    let at = |folder: &str| find(&format!("{}\\steamapps\\common\\{folder}\\bin\\win64.exe", root.display()));
     let found = (at("HalfGame"), at("Other"));
     std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(found, (Some("Half: The Game".into()), Some("Other".into())));
-    assert_eq!(title(r"D:\XboxGames\Some Game\Content\game.exe"), Some("Some Game".into()));
-    assert_eq!(title(r"C:\Windows\notepad.exe"), None);
+    assert_eq!(found, (Some(("Half: The Game".into(), Some("steam-5".into()))), Some(("Other".into(), None))));
+    assert_eq!(find(r"D:\XboxGames\Some Game\Content\game.exe"), Some(("Some Game".into(), None)));
+    assert_eq!(find(r"C:\Users\a\.minecraft\runtime\bin\javaw.exe").unwrap().0, "Minecraft");
+    assert_eq!(find(r"C:\Windows\notepad.exe"), None);
 }
