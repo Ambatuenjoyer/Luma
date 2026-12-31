@@ -79,7 +79,7 @@ namespace GoveeDreamView
         private readonly RoomStream _stream;
         private readonly UsbLights _usb;
         private readonly ScriptHost _scripts;
-        private readonly Timer _later;
+        private readonly Timer _later, _look;
         private readonly Dictionary<string, LightLook> _again = new Dictionary<string, LightLook>(); // what moved when the program closed
         private string _open = ""; // scene whose lights are part of the answers, while it is being edited
         private bool _dirty;
@@ -95,6 +95,11 @@ namespace GoveeDreamView
             _usb = usb; _scripts = scripts;
             _later = new Timer(_ => { lock (_gate) Save(); });
             _file = file; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
+            _look = new Timer(_ =>
+            {
+                if (!Monitor.TryEnter(_gate, 200)) return;
+                try { if (_store.Devices.Any(d => !d.Usb && Moving(d))) Refresh(false); } finally { Monitor.Exit(_gate); }
+            }, null, Timeout.Infinite, Timeout.Infinite);
             _store = Load(file);
             _store.Removed ??= new List<LightDevice>();
             _store.Removed.RemoveAll(d => d.Sku == "H6047"); // the bars Luma no longer has anything for
@@ -118,6 +123,7 @@ namespace GoveeDreamView
                 if (d.Own) _stream?.Set(d, d.Look); // these keep nothing themselves, so they go on where they were
             }
             _store.Before = null;
+            _look.Change(5000, 5000);
         }
 
         private static Store Load(string file)
@@ -363,6 +369,7 @@ namespace GoveeDreamView
         private void Apply(LightDevice d, LightLook want)
         {
             var now = d.Look;
+            _watch.Remove(d.Id);
             if (d.Usb)
             {
                 if (!want.On) want.Ambient = false;
@@ -440,11 +447,11 @@ namespace GoveeDreamView
 
         private bool Following(LightDevice d) => Moving(d) && d.Look.Ambient;
 
-        private void Refresh()
+        private void Refresh(bool mayScan = true)
         {
             if (Interlocked.Exchange(ref _refreshing, 1) == 1) return;
             _lastRefresh = DateTime.UtcNow;
-            bool scan = _scan && DateTime.UtcNow - _lastScan > TimeSpan.FromSeconds(60);
+            bool scan = mayScan && _scan && DateTime.UtcNow - _lastScan > TimeSpan.FromSeconds(60);
             if (scan) _lastScan = DateTime.UtcNow;
             ThreadPool.QueueUserWorkItem(_ =>
             {
@@ -483,10 +490,10 @@ namespace GoveeDreamView
                         }
                     }
                 }
-                List<string> ips;
+                List<string> ips; HashSet<string> moving;
                 if (!Monitor.TryEnter(_gate, 200)) return;
-                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); } finally { Monitor.Exit(_gate); }
-                foreach (var ip in ips) Ask(sock, ip);
+                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); moving = new HashSet<string>(_store.Devices.Where(d => !d.Usb && d.Split && Moving(d)).Select(d => d.Ip)); } finally { Monitor.Exit(_gate); }
+                foreach (var ip in ips) { Ask(sock, ip); if (moving.Contains(ip)) Ask(sock, ip, "status"); }
                 var buf = new byte[8192];
                 var end = DateTime.UtcNow.AddMilliseconds(scan ? 1500 : 700);
                 while (true)
@@ -503,9 +510,9 @@ namespace GoveeDreamView
                 }
             }
         }
-        private void Ask(Socket s, string ip)
+        private void Ask(Socket s, string ip, string what = "devStatus")
         {
-            try { s.SendTo(Encoding.UTF8.GetBytes("{\"msg\":{\"cmd\":\"devStatus\",\"data\":{}}}"), new IPEndPoint(IPAddress.Parse(ip), _controlPort)); } catch (SocketException) { }
+            try { s.SendTo(Encoding.UTF8.GetBytes("{\"msg\":{\"cmd\":\"" + what + "\",\"data\":{}}}"), new IPEndPoint(IPAddress.Parse(ip), _controlPort)); } catch (SocketException) { }
         }
 
         // Returns true for a device that should be asked for its state.
@@ -539,12 +546,14 @@ namespace GoveeDreamView
                     else if (d.Ip != ip) { d.Ip = ip; if (Moving(d)) _stream.Set(d, d.Look); Save(); }
                     return true;
                 }
-                if (Str(msg, "cmd") != "devStatus") return false;
+                bool mode = Str(msg, "cmd") == "status";
+                if (!mode && Str(msg, "cmd") != "devStatus") return false;
                 var light = _store.Devices.FirstOrDefault(x => x.Ip == ip);
                 if (light == null) return false;
                 light.Seen = DateTime.UtcNow;
+                if (mode) { if (Moving(light)) Streams(light, Str(data, "pt")); return false; }
                 // Lights report a new state a moment late; do not let the slider jump back.
-                if (light.Touched.AddSeconds(1.5) > asked || Moving(light)) return false;
+                if (light.Touched.AddSeconds(1.5) > asked) return false;
                 var look = light.Look.Copy();
                 look.Ambient = false;
                 look.On = Convert.ToInt32(data["onOff"]) == 1;
@@ -552,10 +561,48 @@ namespace GoveeDreamView
                 var c = (Dictionary<string, object>)data["color"];
                 look.Color = "#" + string.Concat(new[] { "r", "g", "b" }.Select(k => ((byte)Math.Max(0, Math.Min(255, Convert.ToInt32(c[k])))).ToString("X2")));
                 look.Kelvin = data.TryGetValue("colorTemInKelvin", out var kelvin) ? Convert.ToInt32(kelvin) : 0;
+                if (Moving(light)) { Compare(light, look); return false; }
+                if (look.On) look.Effect = ""; // switched on by somebody else: no effect runs
                 light.Look = look;
                 return false;
             }
             finally { Monitor.Exit(_gate); }
+        }
+
+        // ---- somebody else at the lights --------------------------------------------------
+        // Alexa, Home Assistant or the Govee app may take a light that shows an effect here. It then belongs to them until an
+        // effect is started again. While it streams, a light still reports its last plain colour, and whether it takes the stream.
+
+        private sealed class Watch { public LightLook First, Last; public int Off, Color, Left; }
+        private readonly Dictionary<string, Watch> _watch = new Dictionary<string, Watch>();
+        private Watch Watching(LightDevice d)
+        {
+            // Not while it starts, or after a break: its answers lag behind, and it may have dropped the stream by itself.
+            if (_stream.Steady(d.Id) < 8000) { _watch.Remove(d.Id); return null; }
+            return _watch.TryGetValue(d.Id, out var w) ? w : _watch[d.Id] = new Watch();
+        }
+        private void Compare(LightDevice d, LightLook now)
+        {
+            var w = Watching(d); if (w == null) return;
+            w.Last = now; w.First = w.First ?? now;
+            w.Off = now.On ? 0 : w.Off + 1;
+            // Without segments the effect itself is made of plain colours.
+            w.Color = d.Split && (now.Color != w.First.Color || now.Kelvin != w.First.Kelvin) ? w.Color + 1 : 0;
+            if (w.Off > 1 || w.Color > 1) Yield(d, now);
+        }
+        private void Streams(LightDevice d, string pt)
+        {
+            if (pt != "uwABsgEJ" && pt != "uwABsgAI") return; // BB 00 01 B2 01 09: takes the stream; 00 08: does not
+            var w = Watching(d); if (w == null) return;
+            w.Left = pt == "uwABsgAI" ? w.Left + 1 : 0;
+            if (w.Left > 1 && w.Last != null) Yield(d, w.Last);
+        }
+        private void Yield(LightDevice d, LightLook now)
+        {
+            Log.Write(d.Sku + ": somebody else took over (" + (now.On ? now.Color : "off") + "), the effect ends");
+            _watch.Remove(d.Id); _stream.Remove(d.Id);
+            now.Effect = ""; now.Ambient = false; d.Look = now; _dirty = true;
+            Save();
         }
 
         // ---- input checks -----------------------------------------------------------------
@@ -580,6 +627,6 @@ namespace GoveeDreamView
             if (s.Length == 0) return fallback ?? throw new ArgumentException("A name is needed.");
             return s.Length > 32 ? s.Substring(0, 32) : s;
         }
-        public void Dispose() { _later.Dispose(); lock (_gate) if (_store.Devices.Any(d => d.Own)) Save(); _send.Dispose(); }
+        public void Dispose() { _look.Dispose(); _later.Dispose(); lock (_gate) if (_store.Devices.Any(d => d.Own)) Save(); _send.Dispose(); }
     }
 }

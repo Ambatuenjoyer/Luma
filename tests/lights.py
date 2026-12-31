@@ -1,6 +1,6 @@
 """Drives Light Control's hub over its real pipe against two fake Govee lights on loopback.
 Never touches real lights, the tray app or its settings. Run: python tests/lights.py"""
-import sys, time
+import json, sys, time
 from fake_lights import *
 p = start(); n = 0
 def check(what, ok):
@@ -45,6 +45,24 @@ try:
     check('off stops the stream', a.on == 0 and not a.stream and len(a.log) == n0)
     ask(op='scene.apply', id=film); time.sleep(.8)
     check('scene brings DreamView back', a.on and a.stream and a.seg[0][0] > 150 and b.rgb[2] > 150)
+    # Somebody else at a light that shows an effect: Alexa, Home Assistant, the Govee app.
+    def other(light, cmd, data): light.s.sendto(json.dumps({'msg': {'cmd': cmd, 'data': data}}).encode(), (light.ip, CONTROL))
+    def look(id): return next(x['look'] for x in ask(op='list')['devices'] if x['id'] == id)
+    def soon(f, wait=20):
+        end = time.time() + wait
+        while time.time() < end:
+            if f(): return True
+            time.sleep(1)
+        return False
+    ask(op='set', id=A, effect='wave', palette=['#FF0000', '#0000FF']); ask(op='set', id=B, effect='wave', palette=['#FF0000', '#0000FF']); time.sleep(25)
+    check('left alone, an effect goes on', a.stream and look(A)['effect'] == look(B)['effect'] == 'wave')
+    other(a, 'colorwc', {'color': {'r': 9, 'g': 200, 'b': 9}, 'colorTemInKelvin': 0}); other(b, 'turn', {'value': 0})
+    check('a color from elsewhere ends the effect', soon(lambda: look(A)['effect'] == '') and look(A)['color'] == '#09C809' and look(A)['on'] and not a.stream)
+    n0 = a.log.count('razer'); time.sleep(3); check('and is not painted over', a.rgb == (9, 200, 9) and a.log.count('razer') == n0)
+    check('switched off elsewhere stays off', soon(lambda: not look(B)['on']) and b.on == 0)
+    ask(op='set', id=A, effect='wave'); time.sleep(.6); check('until an effect is started again', a.stream and look(A)['effect'] == 'wave')
+    time.sleep(12); a.stream = False; check('a scene from the Govee app counts too', soon(lambda: look(A)['effect'] == ''))
+    ask(op='scene.apply', id=film); time.sleep(.8)
     # Editing one light inside a scene.
     ask(op='scene.open', id=film); r = ask(op='scene.light', id=film, light=A, color='#123456'); time.sleep(.4)
     check('edit in the active scene shows in the room', r['open'][A]['color'] == '#123456' and a.rgb == (0x12, 0x34, 0x56))

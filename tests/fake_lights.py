@@ -16,11 +16,12 @@ class Fake:
             m = json.loads(data)['msg']; c, d = m['cmd'], m['data']
             if c == 'turn': self.on = d['value']
             elif c == 'brightness': self.bri = d['value']
-            elif c == 'colorwc': self.rgb, self.k = tuple(d['color'][x] for x in 'rgb'), d['colorTemInKelvin']
+            elif c == 'colorwc': self.rgb, self.k = tuple(d['color'][x] for x in 'rgb'), d['colorTemInKelvin']; self.stream = False # as measured on an H61B5
             elif c == 'razer':
                 p = base64.b64decode(d['pt'])
                 if p[3] == 0xB1: self.stream = p[4] == 1
                 elif p[3] == 0xB0: self.seg = [tuple(p[6 + i * 3:9 + i * 3]) for i in range(p[5])]
+            elif c == 'status': self.s.sendto(json.dumps({'msg': {'cmd': 'status', 'data': {'onOff': self.on, 'brightness': self.bri, 'pt': 'uwABsgEJ' if self.stream else 'uwABsgAI'}}}).encode(), ('127.0.0.1', REPLY)); continue
             if c != 'devStatus': self.log.append(c); continue
             r = {'msg': {'cmd': 'devStatus', 'data': {'onOff': self.on, 'brightness': self.bri, 'color': dict(zip('rgb', self.rgb)), 'colorTemInKelvin': self.k}}}
             self.s.sendto(json.dumps(r).encode(), ('127.0.0.1', REPLY))
