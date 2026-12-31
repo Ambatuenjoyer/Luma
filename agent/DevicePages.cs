@@ -7,9 +7,13 @@ using System.Linq;
 using System.Management;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 using Row = System.Collections.Generic.Dictionary<string, object>;
 
 namespace GoveeDreamView
@@ -196,6 +200,7 @@ namespace GoveeDreamView
                 else rows.Add(Item("text", "", "Not in the list"));
                 return rows;
             }
+            if (id == "server") { title = "Analytics server"; ServerPage(rows); return rows; }
             if (id != "devices" && id != "devices.paired" && !id.StartsWith("devices.one:")) throw new ArgumentException("Unknown page.");
 
             var now = Ask("GET", "remote");
@@ -259,6 +264,47 @@ namespace GoveeDreamView
             return rows;
         }
 
+        // Luma Server, which keeps the activity for good. See docs/CORE.md.
+        private void ServerPage(List<Row> rows)
+        {
+            var now = Ask("GET", "server");
+            if (now == null || now.ContainsKey("error") && !now.ContainsKey("connected")) { rows.Add(Item("text", "", "Luma Core", "does not answer")); return; }
+            if (!Flag(now, "connected"))
+            {
+                Warning = "Copy the line that begins with luma-server from the log of the server, then:";
+                rows.Add(Item("button", "connect", "Connect with the copied line"));
+                return;
+            }
+            string error = TextOf(now, "error"), last = TextOf(now, "last"), waiting = TextOf(now, "waiting");
+            rows.Add(Item("text", "", "Address", TextOf(now, "address")));
+            rows.Add(Item("text", "", "Server", error == "access_ended" ? "ended the access" : error != "" ? "not reachable" : last == "" ? "connecting" : "connected"));
+            rows.Add(Item("text", "", "Last sent", last == "" ? "not since the start" : DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(now["last"])).ToLocalTime().ToString("t")));
+            rows.Add(Item("text", "", "Still to send", waiting == "0" ? "nothing" : waiting == "1" ? "1 entry" : waiting + " entries"));
+            if (error == "access_ended") Warning = "Disconnect, then connect again with a new line from its log.";
+            else rows.Add(Item("button", "send", "Send now"));
+            rows.Add(Item("button", "part", "Disconnect"));
+        }
+
+        private void Connect()
+        {
+            string text = "";
+            // The clipboard answers only a thread of this kind.
+            var look = new Thread(() => { try { text = Clipboard.GetText(); } catch (ExternalException) { } }) { IsBackground = true };
+            look.SetApartmentState(ApartmentState.STA);
+            look.Start();
+            if (!look.Join(1000)) { Tell("Another program keeps the clipboard busy. Try again."); return; }
+            var line = Regex.Match(text ?? "", @"\bluma-server\s+([A-Za-z0-9.-]{1,253}(?::\d{1,5})?)\s+([0-9A-Za-z]{5}(?:-[0-9A-Za-z]{5}){3})\b");
+            if (!line.Success) { Tell("The clipboard does not have that line."); return; }
+            if (line.Groups[1].Value.StartsWith("ADDRESS-OF")) { Tell("The server does not know its address. Put it in place of ADDRESS-OF-THIS-SERVER first."); return; }
+            var reply = Ask("PUT", "server", new { address = line.Groups[1].Value, code = line.Groups[2].Value });
+            switch (TextOf(reply, "error"))
+            {
+                case "wrong_or_used_code": Tell("The code is used up. The newest line in the log has another one."); break;
+                case "server_unreachable": Tell("No answer from " + line.Groups[1].Value + "."); break;
+                default: Did(reply, "Connected. The first upload takes a moment."); break;
+            }
+        }
+
         private static string Since(Row device) => DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(device["paired_at"])).ToLocalTime().ToString("d");
         private Row Chosen(Row now, Row[] adapters) =>
             adapters.FirstOrDefault(a => TextOf(a, "id") == adapter) ?? adapters.FirstOrDefault(a => TextOf(a, "id") == TextOf(now, "adapter")) ?? adapters.FirstOrDefault();
@@ -298,6 +344,9 @@ namespace GoveeDreamView
                 until = DateTime.UtcNow.AddSeconds(Convert.ToInt32(reply["expires_in"]));
                 note = "";
             }
+            else if (id == "server" && key == "connect") Connect();
+            else if (id == "server" && key == "send") Did(Ask("POST", "server/send"), "Sending.");
+            else if (id == "server" && key == "part") Did(Ask("DELETE", "server"), "Disconnected. What the server has stays there.");
             else if (id == "devices" && key == "network") Process.Start("ms-settings:network-status")?.Dispose();
             else if (id == "devices" && key == "withdraw") { if (Did(Ask("DELETE", "remote/pairing"), "The code is withdrawn.")) code = ""; }
             else if (id.StartsWith("devices.one:") && key == "unpair")
