@@ -17,3 +17,27 @@ subtle = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_System_RemoteDesktop","Win32_System_Threading","Win32_Security_Cryptography"] }
+monarch = { git = "https://github.com/Ambatuenjoyer/Monarch.git", rev = "01153c356a3df44c1453bfdea8bd07561c0ed4fe" }
+windows = { version = "0.60", features = [
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Devices_Display",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+  "Win32_UI_ColorSystem",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging"
+] }

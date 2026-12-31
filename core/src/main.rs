@@ -45,6 +45,14 @@ mod commands;
 mod db;
 mod desktop;
 mod modules;
+mod displays;
+mod monarch_windows;
+
+mod diagnostics {
+    pub fn log(message: impl AsRef<str>) {
+        tracing::debug!(target:"monarch", "{}",message.as_ref());
+    }
+}
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

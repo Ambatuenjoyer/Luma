@@ -4,9 +4,15 @@ Push-Location (Split-Path $PSScriptRoot)
 try {
     dotnet build agent\Luma.Agent.csproj -c Release -o local\agent
     if ($LASTEXITCODE) { throw 'Luma Agent build failed' }
+    cargo metadata --format-version 1 | Out-Null
+    if ($LASTEXITCODE) { throw 'Cargo resolution failed' }
+    Write-Output 'LOCK-BEGIN'
+    Get-Content Cargo.lock
+    Write-Output 'LOCK-END'
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Luma Core build failed' }
     New-Item -ItemType Directory -Force local\core | Out-Null
+    Copy-Item core\src\monarch_windows\LICENSE local\core\Monarch-LICENSE.txt -Force
     Copy-Item target\release\luma-core.exe local\core -Force
     if ($Test) {
         cargo test --release --locked
