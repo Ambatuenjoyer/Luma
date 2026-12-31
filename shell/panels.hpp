@@ -32,6 +32,7 @@ inline void store(std::wstring const& path, std::string const& text) {
   { std::ofstream f((path + L".tmp").c_str(), std::ios::binary); f << text; if (!f) return; }
   MoveFileExW((path + L".tmp").c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
+inline std::wstring known_powershell() { return known(FOLDERID_System) + L"\\WindowsPowerShell\\v1.0\\powershell.exe"; }
 // Luma's own files: pinned apps, calendar entries, plugins.
 inline std::wstring own_folder() {
   auto dir = known(FOLDERID_LocalAppData) + L"\\Luma";

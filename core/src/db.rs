@@ -22,13 +22,13 @@ impl Store {
             CREATE TABLE IF NOT EXISTS network_clients(id TEXT PRIMARY KEY, name TEXT NOT NULL, paired_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sessions(kind TEXT, name TEXT, pid INTEGER, start INTEGER, end INTEGER);
-            CREATE TABLE IF NOT EXISTS samples(at INTEGER, name TEXT, cpu REAL, bytes INTEGER);
-            CREATE INDEX IF NOT EXISTS by_sample ON samples(at);
             CREATE TABLE IF NOT EXISTS routines(id TEXT PRIMARY KEY, spec TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS executions(at INTEGER, routine TEXT, status TEXT);
-            DELETE FROM samples WHERE at < (unixepoch()-604800)*1000;
             DELETE FROM sessions WHERE end < (unixepoch()-7776000)*1000;
+            CREATE INDEX IF NOT EXISTS sessions_by_end ON sessions(end);
         ")?;
+        db.execute_batch(crate::activity::TABLES)?;
+        crate::activity::prune(&db, crate::now())?;
         Ok(())
     }
 
@@ -47,9 +47,9 @@ impl Store {
                 "kind":r.get::<_,String>(0)?, "name":r.get::<_,String>(1)?, "pid":r.get::<_,i64>(2)?,
                 "start":r.get::<_,i64>(3)?, "end":r.get::<_,i64>(4)?
             })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut samples = db.prepare("SELECT at,name,cpu,bytes FROM samples ORDER BY at DESC LIMIT 100")?;
+            let mut samples = db.prepare("SELECT at,app,cpu,memory,gpu FROM usage ORDER BY at DESC LIMIT 100")?;
             let recent = samples.query_map([], |r| Ok(json!({"at":r.get::<_,i64>(0)?, "name":r.get::<_,String>(1)?,
-                "cpu":r.get::<_,Option<f64>>(2)?, "bytes":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                "cpu":r.get::<_,Option<f64>>(2)?, "bytes":r.get::<_,i64>(3)?, "gpu":r.get::<_,Option<f64>>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!({"sessions":rows,"samples":recent}))
         }).await
     }
@@ -69,12 +69,6 @@ pub fn record(db: &mut Connection, activity: Value, mut cursor: Value, now: i64)
         let at = event["at"].as_i64().unwrap_or(now);
         let name = event["name"].as_str();
         match event["kind"].as_str().unwrap_or("") {
-            "sample" => {
-                tx.execute(
-                    "INSERT INTO samples VALUES(?,?,?,?)",
-                    params![at, name, event["cpu"].as_f64(), event["bytes"].as_i64()],
-                )?;
-            }
             kind @ ("foreground" | "game") => {
                 if let Some(row) = cursor[kind].as_i64() {
                     tx.execute(

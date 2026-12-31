@@ -27,6 +27,9 @@ def type_(t):
 def height():
     r = (ctypes.c_long * 4)(); u.GetClientRect(panel(), r); return round(r[3] * 96 / u.GetDpiForWindow(panel())) - 20
 def near_(p, q): return all(abs(x - y) < 12 for x, y in zip(p, q))
+def wait_for(what, seconds):
+    end = time.time() + seconds
+    while not what() and time.time() < end: time.sleep(.1)
 n = 0
 def check(what, ok, got=''):
     global n; print(('ok   ' if ok else 'FAIL ') + what, '' if ok else got); n += not ok
@@ -36,7 +39,10 @@ os.makedirs(os.path.join(tmp, 'effects')); open(os.path.join(tmp, 'effects', 'fl
 hub = start(); ask(op='list'); time.sleep(1); ask(op='list')
 shell = subprocess.Popen([luma, '--smoke', '55', '--lights', name, '--theme', root + r'\themes\graphite.json'])
 try:
-    time.sleep(2.5); u.PostMessageW(own('LumaHub'), 0x8000 + 21, 1, 0); time.sleep(1)
+    # A busy machine takes longer to start Luma, to answer with the lights and to finish the opening animation.
+    wait_for(lambda: own('LumaHub'), 20); time.sleep(2.5)
+    u.PostMessageW(own('LumaHub'), 0x8000 + 21, 1, 0)
+    wait_for(lambda: own('LumaFlyout') and height() == 56 + 120 + 102, 10)
     check('panel opens on the lights page', panel() and height() == 56 + 120 + 102, height() if panel() else 'no window')
     if '--removal' in sys.argv:
         original = ask(op='list')['devices'][0]['id']
