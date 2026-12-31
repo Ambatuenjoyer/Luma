@@ -141,6 +141,7 @@ fun words(error: String) = when (error) {
     "recovery_pending" -> "The PC is still undoing the last switch."
     "no_audio_output" -> "The PC has no sound output right now."
     "server_unreachable" -> "Luma Server does not answer."
+    "server_too_old" -> "Luma Server is too old for this. It needs an update."
     "no_server" -> "This PC has no Luma Server."
     "no_network" -> "The tablet is not connected to your network."
     "no_address" -> "The PC has not told its network address yet. Connect once while it is on."

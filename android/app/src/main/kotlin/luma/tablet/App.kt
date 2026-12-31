@@ -7,6 +7,8 @@ import android.provider.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -62,6 +64,10 @@ class Hub(val context: Application, val store: Store) {
     private var server: Server? = store.pass?.let(::Server)
     var hasServer by mutableStateOf(server != null); private set
     var past by mutableStateOf<Past?>(null)
+    /** Why the tablet has no access to the server, or got nothing from it. Null while all is well. */
+    var serverTrouble by mutableStateOf<String?>(null)
+    /** The number of a newer build of this app, once there is one. */
+    var newer by mutableStateOf<Int?>(null)
 
     val scopes get() = pairing?.scopes.orEmpty()
     val covers = Covers(context)
@@ -105,6 +111,12 @@ class Hub(val context: Application, val store: Store) {
             launch(Dispatchers.Default) { own.run() }
             launch { away() }
             launch { snapshotFlow { hasServer }.collect { if (it) look() } }
+            launch { while (true) { newer = newerBuild() ?: newer; delay(6 * 3_600_000L) } }
+            // Also when the PC gets its server while the tablet is already connected.
+            launch {
+                snapshotFlow { if (seen.status == Status.Online) seen.state["server"].let { it["pin"].text to it["address"].text } else null }
+                    .distinctUntilChanged().collectLatest { if (it != null) settle(it.first) }
+            }
             var before = Status.Connecting
             own.seen.collect {
                 seen = it
@@ -121,9 +133,27 @@ class Hub(val context: Application, val store: Store) {
 
     private fun arrived() {
         waking = 0
-        scope.launch {
-            val ready = launch { runCatching { load() } }
-            runCatching { meet(); ready.join(); mirror() }
+        scope.launch { runCatching { load() } }
+    }
+
+    /** Tries until this tablet has its access. One attempt is not enough: the PC may have woken up before its network did. */
+    private suspend fun settle(pin: String?) {
+        // Core says so for a moment after its start as well.
+        if (pin == null) { delay(60_000); serverTrouble = null; return take(null) }
+        var pause = 5_000L
+        while (true) {
+            try {
+                meet()
+                serverTrouble = null
+                withTimeoutOrNull(30_000) { snapshotFlow { deck != null }.first { it } }
+                return mirror()
+            } catch (e: LinkError) {
+                // The server was made anew, or the access was ended there. The next round asks the PC for another one.
+                if (e.status == 401 && seen.status == Status.Online) take(null)
+                serverTrouble = if (e.code == "unreachable") "server_unreachable" else e.code
+            }
+            delay(pause)
+            pause = (pause * 2).coerceAtMost(300_000)
         }
     }
 
@@ -136,11 +166,11 @@ class Hub(val context: Application, val store: Store) {
         if (pass == null) { past = null; kept = null; house = null }
     }
 
-    /** Keeps the access to the server the PC is connected to. A PC without one ends it here as well. */
+    /** Keeps the access to the server the PC is connected to. */
     private suspend fun meet() {
         val core = link?.core ?: return
         val theirs = seen.state["server"]
-        val pin = theirs["pin"].text ?: return take(null)
+        val pin = theirs["pin"].text ?: return
         val own = server?.pass
         if (own?.pin != pin) take(core.pass())
         else theirs["address"].text?.let { take(own.copy(address = it)) }
@@ -162,7 +192,9 @@ class Hub(val context: Application, val store: Store) {
             try {
                 val last = server?.last()
                 past = Past(last["at"].long ?: 0, last["can_wake"].flag, last["body"]["state"], last["body"]["reports"])
+                serverTrouble = null
             } catch (e: LinkError) {
+                serverTrouble = if (e.code == "unreachable") "server_unreachable" else e.code
                 // Removed on the PC, or the server was made anew. The PC gives a new access when it is back.
                 if (e.status == 401) take(null)
             }
@@ -248,10 +280,11 @@ class Hub(val context: Application, val store: Store) {
         waking = System.currentTimeMillis()
         note = null
         scope.launch {
+            var helped = false
             // The first packets can be lost while the network itself wakes up.
             repeat(6) {
                 // From two places: this Wi-Fi may keep such packets to itself, the server is wired as a rule.
-                server?.let { launch { runCatching { it.wake() } } }
+                server?.let { launch { runCatching { it.wake(); helped = true } } }
                 try { wake(mac, pair.broadcast) } catch (e: LinkError) { if (past?.canWake != true) { note = Note(words(e.code), false); waking = 0; return@launch } }
                 delay(5000)
                 if (seen.status == Status.Online || waking == 0L) return@launch
@@ -260,7 +293,7 @@ class Hub(val context: Application, val store: Store) {
             delay(60_000)
             if (seen.status != Status.Online && waking != 0L) {
                 waking = 0
-                note = Note("The PC did not wake up. Is Wake-on-LAN switched on in its BIOS and network card?", false)
+                note = Note((if (helped) "The tablet and Luma Server both called the PC" else "The tablet called the PC") + ", but it did not wake up. Is Wake-on-LAN switched on in its BIOS and network card?", false)
             }
         }
     }
@@ -313,7 +346,7 @@ class Hub(val context: Application, val store: Store) {
         // The PC should not keep a device that nobody uses. If it is not there, it can be removed on the PC.
         link?.let { old -> scope.launch { runCatching { old.core.leave() }; old.close() } }
         server?.let { old -> scope.launch { runCatching { old.leave() }; old.close() } }
-        server = null; store.pass = null; hasServer = false; past = null
+        server = null; store.pass = null; hasServer = false; past = null; serverTrouble = null
         link = null; icon = null; sleepy = false
         store.pairing = null; pairing = null
         seen = Seen(); games = null; scripts = emptyList(); waking = 0
