@@ -72,4 +72,21 @@ Assert-True ((Invoke-RestMethod "$base/routines" -Headers $owner)[0].id -eq 'ci'
 Send-Json routines/ci/run @{}
 Invoke-RestMethod "$base/routines/ci" -Method Delete -Headers $owner
 Invoke-RestMethod "$base/activity" -Headers $owner | Out-Null
+# Reconnect to a real Agent after an outage, with Desktop and Core still up.
+$coreId = (Get-Process luma-core).Id
+Stop-ScheduledTask -TaskName 'Luma Agent'
+try {
+    for ($i=0; $i -lt 12; $i++) {
+        $state = (Invoke-RestMethod "$base/state" -Headers $owner).state
+        if ($state.quality -eq 'stale') { break }
+        Start-Sleep 1
+    }
+    Assert-True ($state.quality -eq 'stale') 'disconnected observations become stale'
+} finally { Start-ScheduledTask -TaskName 'Luma Agent' }
+for ($i=0; $i -lt 30; $i++) {
+    $state = (Invoke-RestMethod "$base/state" -Headers $owner).state
+    if ($state.quality -eq 'confirmed') { break }
+    Start-Sleep 1
+}
+Assert-True ($state.quality -eq 'confirmed' -and (Get-Process luma-core).Id -eq $coreId) 'Agent reconnects without a Core restart'
 'Core API checks passed'

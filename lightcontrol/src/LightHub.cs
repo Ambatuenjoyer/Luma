@@ -71,6 +71,7 @@ namespace GoveeDreamView
         private sealed class Store
         {
             public List<LightDevice> Devices { get; set; } = new List<LightDevice>();
+            public List<LightDevice> Removed { get; set; } = new List<LightDevice>();
             public List<RoomScene> Scenes { get; set; } = new List<RoomScene>();
             public string Scene { get; set; } = "";
             public bool Gaming { get; set; } = true;                   // show GameEffect while a game runs
@@ -95,6 +96,13 @@ namespace GoveeDreamView
         private readonly Dictionary<string, LightLook> _again = new Dictionary<string, LightLook>(); // what moved when the program closed
         private string _open = ""; // scene whose lights are part of the answers, while it is being edited
         private bool _dirty;
+        // The calibrated stream may be restarted independently by Windows
+        // display/power events. Never take the hub lock from its UI thread.
+        public volatile bool BlocksAmbient;
+        private void UpdateAmbientBlock()
+        {
+            BlocksAmbient = _ambient != null && _store.Removed.Any(d => !d.Usb && _ambient.Supports(d.Ip, d.Sku));
+        }
         private int _refreshing;
         private DateTime _lastRefresh = DateTime.MinValue, _lastScan = DateTime.MinValue;
 
@@ -104,6 +112,8 @@ namespace GoveeDreamView
             _later = new Timer(_ => { lock (_gate) Save(); });
             _file = file; _ambient = ambient; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
             _store = Load(file);
+            _store.Removed ??= new List<LightDevice>();
+            UpdateAmbientBlock();
             foreach (var d in _store.Devices.Where(d => !d.Usb))
             {
                 var look = _store.Before != null && _store.Before.TryGetValue(d.Id, out var before) ? before : d.Look; // closed during a game
@@ -112,10 +122,11 @@ namespace GoveeDreamView
             // Nothing streams yet, so do not claim that a light still moves.
             foreach (var d in _store.Devices.Where(d => !d.Usb)) { d.Look.Ambient = false; d.Look.Effect = ""; }
             foreach (var ip in fixedIps ?? new string[0])
-                if (_store.Devices.All(d => d.Ip != ip)) _store.Devices.Add(New("ip:" + ip, ip, ""));
+                if (_store.Removed.All(d => d.Id != "ip:" + ip) && _store.Devices.All(d => d.Ip != ip)) _store.Devices.Add(New("ip:" + ip, ip, ""));
             _store.Devices.RemoveAll(d => d.Usb && usb?.Find(d.Id) == null);
             foreach (var u in usb?.All ?? new UsbLight[0])
             {
+                if (_store.Removed.Any(x => x.Id == u.Id)) continue;
                 var d = _store.Devices.FirstOrDefault(x => x.Id == u.Id);
                 if (d == null) _store.Devices.Add(d = new LightDevice { Id = u.Id, Ip = "", Sku = u.Name, Name = u.Name, Icon = u.Icon });
                 d.Look.Effect = d.Look.Effect ?? "";
@@ -176,6 +187,35 @@ namespace GoveeDreamView
                     case "match": // one colour on every moving light, to compare them by eye. It ends by itself.
                         _stream?.Compare(Str(q, "color") == "" ? null : Hex(Str(q, "color")));
                         break;
+                    case "remove":
+                    {
+                        var light = Find(Str(q, "id"));
+                        _store.Devices.Remove(light);
+                        _store.Removed.Add(light);
+                        UpdateAmbientBlock();
+                        if (!light.Usb && _ambient != null &&
+                            (_ambient.ActiveIp == light.Ip || _ambient.Supports(light.Ip, light.Sku)))
+                            _ambient.Stop();
+                        _stream?.Remove(light.Id);
+                        _again.Remove(light.Id);
+                        _store.Before?.Remove(light.Id);
+                        foreach (var scene in _store.Scenes) scene.Lights.Remove(light.Id);
+                        light.Own = false;
+                        light.Look = new LightLook();
+                        Save();
+                        break;
+                    }
+                    case "restore":
+                    {
+                        var light = _store.Removed.FirstOrDefault(x => x.Id == Str(q, "id"))
+                            ?? throw new ArgumentException("Unknown removed light.");
+                        _store.Removed.Remove(light);
+                        _store.Devices.Add(light);
+                        UpdateAmbientBlock();
+                        _lastScan = _lastRefresh = DateTime.MinValue;
+                        Save();
+                        break;
+                    }
                     case "release": // the device goes back to its own lighting
                         var gone = Find(Str(q, "id"));
                         if (!gone.Usb) throw new ArgumentException("Only for lights on USB.");
@@ -404,6 +444,7 @@ namespace GoveeDreamView
 
         private Dictionary<string, object> Describe() => new Dictionary<string, object>
         {
+            ["removed"] = _store.Removed.Select(d => new { id = d.Id, name = d.Name }).ToList(),
             ["devices"] = _store.Devices.Select(d => new Dictionary<string, object>
             {
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
@@ -514,10 +555,16 @@ namespace GoveeDreamView
                     // Only trust the sender's own address, never one named inside the packet.
                     var id = Str(data, "device");
                     if (id.Length == 0 || id.Length > 64) return false;
+                    var removed = _store.Removed.FirstOrDefault(x => x.Id == id);
+                    if (removed != null)
+                    {
+                        if (removed.Ip != ip) { removed.Ip = ip; UpdateAmbientBlock(); Save(); }
+                        return false;
+                    }
                     var d = _store.Devices.FirstOrDefault(x => x.Id == id);
                     if (d == null)
                     {
-                        if (_store.Devices.Count >= 40) return false;
+                        if (_store.Devices.Count + _store.Removed.Count >= 40) return false;
                         var sku = new string(Str(data, "sku").Where(char.IsLetterOrDigit).Take(12).ToArray());
                         _store.Devices.Add(d = New(id, ip, sku));
                         Log.Write("Found light " + sku);

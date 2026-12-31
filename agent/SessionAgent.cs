@@ -75,6 +75,9 @@ namespace GoveeDreamView
             {
                 string op = q["op"] as string;
                 string id = q.TryGetValue("id", out var entry) ? entry as string : null;
+                if ((op == "app.close" || op == "system.restart" || op == "system.shutdown" || op == "system.sleep")
+                    && (!q.TryGetValue("confirm", out var flag) || !(flag is bool yes && yes)))
+                    return new { error = "confirmation_required" };
                 switch (op)
                 {
                     case "snapshot":

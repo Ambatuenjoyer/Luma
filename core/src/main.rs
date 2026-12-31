@@ -8,12 +8,28 @@ use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 fn pipe_name() -> Result<String> {
     let mut session = 0;
     // Windows writes one DWORD to a live local variable.
-    ensure!(unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0, "session lookup failed");
+    ensure!(
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0,
+        "session lookup failed"
+    );
     Ok(format!(r"\\.\pipe\Luma.Agent.v1.{session}"))
 }
 
 async fn agent(request: Value) -> Result<Value> {
-    let mut pipe = ClientOptions::new().open(pipe_name()?)?;
+    let name = pipe_name()?;
+    // Allow a just-finished server instance to accept the next request.
+    // Once bytes are written, never retry (a command could run twice).
+    let mut attempts = 0;
+    let mut pipe = loop {
+        match ClientOptions::new().open(&name) {
+            Ok(p) => break p,
+            Err(e) if e.raw_os_error() == Some(231) && attempts < 5 => {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                attempts += 1;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     let data = serde_json::to_vec(&request)?;
     ensure!(data.len() <= 16384, "oversize request");
     ensure!(pipe.write(&data).await? == data.len(), "short message");
@@ -23,18 +39,22 @@ async fn agent(request: Value) -> Result<Value> {
     Ok(serde_json::from_slice(&buf)?)
 }
 
-
 mod api;
 mod automation;
 mod commands;
 mod db;
+mod desktop;
+mod modules;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, Notify, Semaphore};
 
 fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
 }
 
 #[derive(Clone)]
@@ -53,96 +73,147 @@ impl Core {
         self.state.lock().unwrap().clone()
     }
 
-    fn change(&self, event:&str, data:Value, apply:impl FnOnce(&mut Value)) {
+    fn change(&self, event: &str, data: Value, apply: impl FnOnce(&mut Value)) {
         let mut frame = self.state.lock().unwrap();
         apply(&mut frame["state"]);
-        let next=frame["revision"].as_u64().unwrap()+1;
-        frame["revision"]=json!(next);
-        let _=self.events.send(json!({"event":event,"revision":next,"data":data,"state":frame["state"]}));
+        let next = frame["revision"].as_u64().unwrap() + 1;
+        frame["revision"] = json!(next);
+        let _ = self
+            .events
+            .send(json!({"event":event,"revision":next,"data":data,"state":frame["state"]}));
     }
 
     fn unavailable(&self) {
         let snapshot = self.snapshot();
-        if snapshot["state"]["modules"]["agent"]=="offline" {return;}
-        self.change("agent.disconnected",Value::Null,|s|{
-            for key in ["agent","activity","lighting","media","apps"] { s["modules"][key]=json!("offline"); }
-            s["quality"]=json!(if s["observed_at"].is_null() {"unavailable"} else {"stale"});
+        if snapshot["state"]["modules"]["agent"] == "offline" {
+            return;
+        }
+        self.change("agent.disconnected", Value::Null, |s| {
+            for key in ["agent", "activity", "lighting", "media", "apps"] {
+                s["modules"][key] = json!("offline");
+            }
+            s["quality"] = json!(if s["observed_at"].is_null() {
+                "unavailable"
+            } else {
+                "stale"
+            });
         });
     }
 
-    fn update(&self, reply:Value, observed:i64) {
+    fn update(&self, reply: Value, observed: i64) {
         let snapshot = self.snapshot();
-        let old=&snapshot["state"];
-        let activity=&reply["activity"];
-        let fresh=old["modules"]["agent"]!="ready";
-        let foreground=activity["foreground"].clone();
-        let game=activity["game"].clone();
-        let mut changes=vec![];
-        if fresh { changes.push(("agent.connected",Value::Null)); }
-        if old["lighting"]!=reply["lighting"] {changes.push(("lighting.changed",reply["lighting"].clone()));}
-        if old["apps"]!=reply["apps"] {
-            for (event,from,to) in [("app.started",&reply["apps"],&old["apps"]),("app.stopped",&old["apps"],&reply["apps"])] {
+        let old = &snapshot["state"];
+        let activity = &reply["activity"];
+        let fresh = old["modules"]["agent"] != "ready";
+        let foreground = activity["foreground"].clone();
+        let game = activity["game"].clone();
+        let mut changes = vec![];
+        if fresh {
+            changes.push(("agent.connected", Value::Null));
+        }
+        if old["lighting"] != reply["lighting"] {
+            changes.push(("lighting.changed", reply["lighting"].clone()));
+        }
+        if old["apps"] != reply["apps"] {
+            for (event, from, to) in [
+                ("app.started", &reply["apps"], &old["apps"]),
+                ("app.stopped", &old["apps"], &reply["apps"]),
+            ] {
                 for app in from.as_array().into_iter().flatten() {
-                    if !to.as_array().is_some_and(|apps|apps.contains(app)) && !fresh {
-                        changes.push((event,app.clone()));
+                    if !to.as_array().is_some_and(|apps| apps.contains(app)) && !fresh {
+                        changes.push((event, app.clone()));
                     }
                 }
             }
         }
         for r in activity["records"].as_array().into_iter().flatten() {
             match r["kind"].as_str() {
-                Some("resume")=>changes.push(("system.resume",r.clone())),
-                Some("sleep")=>changes.push(("system.sleep",r.clone())),
-                _=>{}
+                Some("resume") => changes.push(("system.resume", r.clone())),
+                Some("sleep") => changes.push(("system.sleep", r.clone())),
+                _ => {}
             }
         }
-        if old["game"]!=game || old["game_pid"]!=activity["game_pid"] {
-            if old["game"].is_string() {changes.push(("game.ended",old["game"].clone()));}
-            if game.is_string() && !fresh {changes.push(("game.started",game.clone()));}
+        if old["game"] != game || old["game_pid"] != activity["game_pid"] {
+            if old["game"].is_string() {
+                changes.push(("game.ended", old["game"].clone()));
+            }
+            if game.is_string() && !fresh {
+                changes.push(("game.started", game.clone()));
+            }
         }
-        if !fresh && old["foreground"]==foreground && old["allowed"]==reply["allowed"] &&
-            changes.is_empty() && observed-old["observed_at"].as_i64().unwrap_or(0)<15000 {
+        if !fresh
+            && old["foreground"] == foreground
+            && old["allowed"] == reply["allowed"]
+            && changes.is_empty()
+            && observed - old["observed_at"].as_i64().unwrap_or(0) < 15000
+        {
             return;
         }
-        self.change("state.updated",Value::Null,|s|{
-            for key in ["agent","activity","lighting","media","apps"] {s["modules"][key]=json!("ready");}
-            s["quality"]=json!("confirmed");
-            s["observed_at"]=json!(observed);
-            for key in ["apps","uptime","allowed","lighting"] {s[key]=reply[key].clone();}
-            s["foreground"]=foreground;
-            s["game"]=game;
-            s["game_pid"]=activity["game_pid"].clone();
+        self.change("state.updated", Value::Null, |s| {
+            for key in ["agent", "activity", "lighting", "media", "apps"] {
+                s["modules"][key] = json!("ready");
+            }
+            s["quality"] = json!("confirmed");
+            s["observed_at"] = json!(observed);
+            for key in ["apps", "uptime", "allowed", "lighting"] {
+                s[key] = reply[key].clone();
+            }
+            s["foreground"] = foreground;
+            s["game"] = game;
+            s["game_pid"] = activity["game_pid"].clone();
         });
-        for (event,payload) in changes {self.change(event,payload,|_|{});}
+        for (event, payload) in changes {
+            self.change(event, payload, |_| {});
+        }
     }
 
     async fn observe(&self) -> Result<()> {
-        let mut cursor:Value=self.store.run(|db|{
-            use rusqlite::OptionalExtension;
-            let raw:Option<String>=db.query_row("SELECT value FROM settings WHERE key='cursor'",[],|r|r.get(0)).optional()?;
-            Ok(serde_json::from_str(&raw.unwrap_or_else(||"{}".into()))?)
-        }).await?;
-        let mut last_write=0;
-        let mut delay=2u64;
+        let mut cursor: Value = self
+            .store
+            .run(|db| {
+                use rusqlite::OptionalExtension;
+                let raw: Option<String> = db
+                    .query_row("SELECT value FROM settings WHERE key='cursor'", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                Ok(serde_json::from_str(&raw.unwrap_or_else(|| "{}".into()))?)
+            })
+            .await?;
+        let mut last_write = 0;
+        let mut delay = 2u64;
         loop {
-            let request=json!({"op":"snapshot","epoch":cursor["epoch"].as_str().unwrap_or_default(),
+            let request = json!({"op":"snapshot","epoch":cursor["epoch"].as_str().unwrap_or_default(),
                 "after":cursor["sequence"].as_i64().unwrap_or(0)});
-            match tokio::time::timeout(Duration::from_secs(3),agent(request)).await {
+            match tokio::time::timeout(Duration::from_secs(3), agent(request)).await {
                 Ok(Ok(reply)) if reply["activity"]["epoch"].is_string() => {
-                    let at=now();
-                    let a=&reply["activity"];
-                    if cursor["epoch"]!=a["epoch"] || cursor["sequence"]!=a["sequence"] || at-last_write>=30000 {
-                        let batch=a.clone();
-                        let previous=cursor.clone();
-                        match self.store.run(move |db|db::record(db,batch,previous,at)).await {
-                            Ok(saved)=>{cursor=saved;last_write=at;}
-                            Err(e)=>tracing::warn!(error=%e,"activity storage unavailable"),
+                    let at = now();
+                    let a = &reply["activity"];
+                    if cursor["epoch"] != a["epoch"]
+                        || cursor["sequence"] != a["sequence"]
+                        || at - last_write >= 30000
+                    {
+                        let batch = a.clone();
+                        let previous = cursor.clone();
+                        match self
+                            .store
+                            .run(move |db| db::record(db, batch, previous, at))
+                            .await
+                        {
+                            Ok(saved) => {
+                                cursor = saved;
+                                last_write = at;
+                            }
+                            Err(e) => tracing::warn!(error=%e,"activity storage unavailable"),
                         }
                     }
-                    self.update(reply,at);
-                    delay=3;
+                    self.update(reply, at);
+                    delay = 3;
                 }
-                _=>{self.unavailable();delay=(delay*2).min(30);}
+                _ => {
+                    self.unavailable();
+                    delay = (delay * 2).min(30);
+                }
             }
             tokio::select! {
                 _=tokio::time::sleep(Duration::from_secs(delay))=>{},
@@ -152,30 +223,52 @@ impl Core {
     }
 }
 
-#[tokio::main(worker_threads=2)]
+#[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
-    use std::{fs,os::windows::fs::OpenOptionsExt};
-    let root=std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(||anyhow::anyhow!("no user profile"))?).join("Luma/core");
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    let root = std::path::PathBuf::from(
+        std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no user profile"))?,
+    )
+    .join("Luma/core");
     fs::create_dir_all(&root)?;
-    let _instance=fs::OpenOptions::new().create(true).write(true).truncate(false).share_mode(0).open(root.join("instance.lock"))?;
-    let path=root.join("core.log");
-    if path.metadata().is_ok_and(|m|m.len()>2_000_000) {fs::rename(&path,root.join("previous.log"))?;}
-    let log=fs::OpenOptions::new().create(true).append(true).open(path)?;
-    tracing_subscriber::fmt().json().with_writer(Mutex::new(log)).init();
-    let result=run(root).await;
-    if let Err(e)=&result {tracing::error!(error=%e,"service stopped");}
+    let _instance = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(root.join("instance.lock"))?;
+    let path = root.join("core.log");
+    if path.metadata().is_ok_and(|m| m.len() > 2_000_000) {
+        fs::rename(&path, root.join("previous.log"))?;
+    }
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    tracing_subscriber::fmt()
+        .json()
+        .with_writer(Mutex::new(log))
+        .init();
+    let result = run(root).await;
+    if let Err(e) = &result {
+        tracing::error!(error=%e,"service stopped");
+    }
     result
 }
 
-async fn run(root:std::path::PathBuf) -> Result<()> {
-    let store=db::Store(root.join("core.sqlite"));
+async fn run(root: std::path::PathBuf) -> Result<()> {
+    let store = db::Store(root.join("core.sqlite"));
     store.init()?;
-    let owner=Arc::new(db::owner(root.join("owner.dpapi"))?);
-    let listener=tokio::net::TcpListener::bind(("127.0.0.1",17643)).await?;
-    let core=Core {
-        owner,store,events:broadcast::channel(128).0,dispatch:Arc::new(Semaphore::new(1)),
-        refresh:Arc::new(Notify::new()),jobs:Default::default(),
-        state:Arc::new(Mutex::new(json!({"event":"snapshot","revision":0,"state":{
+    let owner = Arc::new(db::owner(root.join("owner.dpapi"))?);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 17643)).await?;
+    let core = Core {
+        owner,
+        store,
+        events: broadcast::channel(128).0,
+        dispatch: Arc::new(Semaphore::new(1)),
+        refresh: Arc::new(Notify::new()),
+        jobs: Default::default(),
+        state: Arc::new(Mutex::new(json!({"event":"snapshot","revision":0,"state":{
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
             "requested":null,"observed_at":null,"apps":[],"game":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
@@ -183,19 +276,13 @@ async fn run(root:std::path::PathBuf) -> Result<()> {
                 "audio":"unavailable","hardware":"unavailable","unraid":"unavailable"}
         }}))),
     };
-    let observer=core.clone();
-    tokio::spawn(async move {
-        loop {
-            let current=observer.clone();
-            let result=tokio::spawn(async move {current.observe().await}).await;
-            observer.unavailable();
-            tracing::warn!(?result,"restarting session observer");
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-    });
-    automation::start(core.clone());
+    let _providers = modules::Providers::start(&core);
+    core.change("core.started", json!({"version":env!("CARGO_PKG_VERSION")}), |_| {});
+    if let Err(e) = desktop::connect(core.clone()) {
+        tracing::warn!(error=%e, "Desktop shortcut unavailable");
+    }
     tracing::info!("listening on loopback");
-    axum::serve(listener,api::router(core)).await?;
+    axum::serve(listener, api::router(core)).await?;
     Ok(())
 }
 

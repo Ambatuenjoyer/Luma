@@ -5,7 +5,9 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use windows_sys::Win32::{
     Foundation::LocalFree,
-    Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN},
+    Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    },
 };
 
 #[derive(Clone)]
@@ -29,7 +31,10 @@ impl Store {
         Ok(())
     }
 
-    pub async fn run<T: Send + 'static>(&self, work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static) -> Result<T> {
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let path = self.0.clone();
         tokio::task::spawn_blocking(move || work(&mut Connection::open(path)?)).await?
     }
@@ -54,7 +59,8 @@ impl Store {
 pub fn record(db: &mut Connection, activity: Value, mut cursor: Value, now: i64) -> Result<Value> {
     let tx = db.transaction()?;
     let same = cursor["epoch"] == activity["epoch"];
-    let gap = !same || cursor["sequence"].as_i64().unwrap_or(0) < activity["first"].as_i64().unwrap_or(0);
+    let gap =
+        !same || cursor["sequence"].as_i64().unwrap_or(0) < activity["first"].as_i64().unwrap_or(0);
     if gap {
         cursor = json!({});
     }
@@ -63,59 +69,107 @@ pub fn record(db: &mut Connection, activity: Value, mut cursor: Value, now: i64)
         let name = event["name"].as_str();
         match event["kind"].as_str().unwrap_or("") {
             "sample" => {
-                tx.execute("INSERT INTO samples VALUES(?,?,?,?)", params![at,name,event["cpu"].as_f64(),event["bytes"].as_i64()])?;
+                tx.execute(
+                    "INSERT INTO samples VALUES(?,?,?,?)",
+                    params![at, name, event["cpu"].as_f64(), event["bytes"].as_i64()],
+                )?;
             }
             kind @ ("foreground" | "game") => {
                 if let Some(row) = cursor[kind].as_i64() {
-                    tx.execute("UPDATE sessions SET end=max(start,?) WHERE rowid=?", (at,row))?;
+                    tx.execute(
+                        "UPDATE sessions SET end=max(start,?) WHERE rowid=?",
+                        (at, row),
+                    )?;
                 }
                 cursor[kind] = Value::Null;
                 if let Some(name) = name {
-                    tx.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",params![kind,name,event["pid"].as_i64(),at,at])?;
+                    tx.execute(
+                        "INSERT INTO sessions VALUES(?,?,?,?,?)",
+                        params![kind, name, event["pid"].as_i64(), at, at],
+                    )?;
                     cursor[kind] = json!(tx.last_insert_rowid());
                 }
             }
             _ => {}
         }
     }
-    for kind in ["foreground","game"] {
+    for kind in ["foreground", "game"] {
         if let Some(row) = cursor[kind].as_i64() {
-            tx.execute("UPDATE sessions SET end=max(start,?) WHERE rowid=?", (now,row))?;
+            tx.execute(
+                "UPDATE sessions SET end=max(start,?) WHERE rowid=?",
+                (now, row),
+            )?;
         } else if let Some(name) = activity[kind].as_str() {
-            tx.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",params![kind,name,activity[format!("{kind}_pid")].as_i64(),now,now])?;
+            tx.execute(
+                "INSERT INTO sessions VALUES(?,?,?,?,?)",
+                params![
+                    kind,
+                    name,
+                    activity[format!("{kind}_pid")].as_i64(),
+                    now,
+                    now
+                ],
+            )?;
             cursor[kind] = json!(tx.last_insert_rowid());
         }
     }
     cursor["epoch"] = activity["epoch"].clone();
     cursor["sequence"] = activity["sequence"].clone();
-    tx.execute("INSERT OR REPLACE INTO settings VALUES('cursor',?)",[cursor.to_string()])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO settings VALUES('cursor',?)",
+        [cursor.to_string()],
+    )?;
     tx.commit()?;
     Ok(cursor)
 }
 
 pub fn secret() -> Result<String> {
-    let mut bytes = [0u8;32];
+    let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub fn digest(text: &str) -> Vec<u8> { Sha256::digest(text.as_bytes()).to_vec() }
+pub fn digest(text: &str) -> Vec<u8> {
+    Sha256::digest(text.as_bytes()).to_vec()
+}
 
 fn dpapi(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
     use std::ptr::{null, null_mut};
     ensure!(data.len() < 16384);
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_mut_ptr() };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_mut_ptr(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
     // Input stays alive for the synchronous DPAPI call. Windows owns the
     // output buffer until LocalFree, so copy it before releasing it.
     unsafe {
         let ok = if encrypt {
-            CryptProtectData(&input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         } else {
-            CryptUnprotectData(&input, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         };
         ensure!(ok != 0 && !output.pbData.is_null(), "DPAPI failed");
-        let copy = std::slice::from_raw_parts(output.pbData,output.cbData as usize).to_vec();
+        let copy = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData.cast());
         Ok(copy)
     }
@@ -124,20 +178,20 @@ fn dpapi(mut data: Vec<u8>, encrypt: bool) -> Result<Vec<u8>> {
 pub fn owner(path: PathBuf) -> Result<Vec<u8>> {
     if !path.try_exists()? {
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp,dpapi(secret()?.into_bytes(),true)?)?;
-        std::fs::rename(tmp,&path)?;
+        std::fs::write(&tmp, dpapi(secret()?.into_bytes(), true)?)?;
+        std::fs::rename(tmp, &path)?;
     }
-    let raw = String::from_utf8(dpapi(std::fs::read(path)?,false)?)?;
-    ensure!(raw.len()==64);
+    let raw = String::from_utf8(dpapi(std::fs::read(path)?, false)?)?;
+    ensure!(raw.len() == 64);
     Ok(digest(&raw))
 }
 
 #[test]
 fn protected_credentials_roundtrip() {
     let token = secret().unwrap();
-    let enc = dpapi(token.as_bytes().to_vec(),true).unwrap();
-    assert_ne!(enc,token.as_bytes());
-    assert_eq!(dpapi(enc,false).unwrap(),token.as_bytes());
+    let enc = dpapi(token.as_bytes().to_vec(), true).unwrap();
+    assert_ne!(enc, token.as_bytes());
+    assert_eq!(dpapi(enc, false).unwrap(), token.as_bytes());
 }
 
 #[test]

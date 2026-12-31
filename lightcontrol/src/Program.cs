@@ -215,7 +215,9 @@ namespace GoveeDreamView
             menu.Items.Add("Kill Govee Desktop", null, (s, e) => { KillGoveeDesktop(); if (!_running) Start(); });
             menu.Items.Add("Calibrate colours", null, (s, e) => Calibrate());
             menu.Items.Add(new ToolStripSeparator());
+#if !LUMA_AGENT
             menu.Items.Add("Exit", null, (s, e) => ExitApp());
+#endif
 
             _trayLogo = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
@@ -523,7 +525,7 @@ namespace GoveeDreamView
         // quiet = log failures only, no balloon (a retry follows).
         private void Start(bool auto = false, bool quiet = false)
         {
-            if (_running) return;
+            if (_running || _hub.BlocksAmbient) return;
 
             if (_cfg.KillGoveeDesktop) KillGoveeDesktop();
 
@@ -988,11 +990,14 @@ namespace GoveeDreamView
                 Action update = () => ambient.Text = _running ? "Stop ambient lights" : "Start ambient lights";
                 ambient.Click += (s, e) => { Toggle(); update(); };
                 oled.Click += (s, e) => StartOled(true);
-                hide.Click += (s, e) => _controlWindow.Close();
 #if LUMA_AGENT
+                _controlWindow.Text = "Luma Lighting";
+                hide.Text = "Advanced settings and calibration";
+                hide.Click += (s, e) => _tray.ContextMenuStrip.Show(hide, 0, hide.Height);
                 quit.Text = "Close settings";
                 quit.Click += (s, e) => _controlWindow.Close();
 #else
+                hide.Click += (s, e) => _controlWindow.Close();
                 quit.Click += (s, e) => ExitApp();
 #endif
                 refresh.Tick += (s, e) => update();

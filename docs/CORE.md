@@ -4,6 +4,8 @@
 
 The installer starts Core and Agent at interactive sign-in under the installing user's limited token. They stay up when the shell closes. They stop at logout. There is no pre-login service in Session 0. One Windows account and one active session per machine are supported. Core owns the loopback socket, command policy, event stream, routines and SQLite database. Agent owns Win32, foreground observation, application handles, power prompts and lighting hardware. No additional launcher is needed.
 
+Search for **Luma Lighting** on Desktop to open the advanced lighting panel. Search signals one fixed action using an auto-reset Windows event. Core dispatches lighting.settings through its registry. An older lighting instance or Agent can still answer directly while Core restarts. Session and automation workers run under separate supervisors. A failed worker is restarted after five seconds.
+
 The shell, menu, key helper and wallpaper stay native C++. Luma Agent targets .NET Framework 4.8 and compiles the MIT lighting sources directly. The old LightControl.v1 pipe now terminates in Agent. The shell's existing worker thread, scene editor, effects and settings format stay compatible. Core reads the same hub and applies scenes through Agent. The separate Light Control project remains buildable for compatibility. Avoid running its old installer alongside Luma. Setup pauses the recognized Light Control Autostart task and restores it on removal. Unrecognized third-party startup mechanisms can still compete for the lighting mutex. Existing optional OmniLED and SteelSeries protection dependencies are not installed by Luma.
 
 ## Build and verification

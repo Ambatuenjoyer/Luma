@@ -97,6 +97,8 @@ The last sentence holds when the icon fonts are missing. With them, an app gets 
 
 Luma never talks to lights directly. It asks the lighting engine inside Luma Agent over the message-mode pipe `\\.\pipe\LightControl.v1`, which only the signed-in user on this PC can open. Every reply is the whole state, or `{"error"}`:
 
+    {"op":"remove","id":"..."}   stop controlling a device, remove scene membership and suppress rediscovery
+    {"op":"restore","id":"..."}  return one device from the removed list without taking over USB lighting
     {"op":"list"}  {"op":"scan"}  {"op":"all","on":true}
     {"op":"set","id":"...", any of LOOK, "name" "icon" "area":"all|left|right|top|bottom" "split" "flip"}
     {"op":"scene.save","name"}  {"op":"scene.apply|update|delete|open","id"}  {"op":"scene.rename","id","name"}

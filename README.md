@@ -17,7 +17,7 @@ It is for people who like how Linux desktops such as KDE Plasma, GNOME or Hyprla
 | **Start and search** | On the Windows key and Alt+Space: apps, recent files, power buttons |
 | **Panels** | Calendar with reminders, notifications, downloads, and tray icons you can drag onto the bar |
 | **Right-click menu** | For the desktop, files and folders, with the real entries of Windows and your programs. Shift + right-click opens the Windows one |
-| **Lighting** | Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
+| **Lighting** | Search for **Luma Lighting** for advanced controls. Govee lights over your own network: colours, effects, room scenes, and lights that follow the screen. Runs HTML effects made for SignalRGB and can switch to one while a game runs |
 | **LibreWolf** | Optional: a plugin gives the browser the same look. See [plugins](plugins/README.md#librewolf) |
 | **Wallpaper depth** | Optional: your wallpaper moves slightly with the pointer, near parts more than far ones |
 
@@ -70,6 +70,12 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 The key helper needs `keys\build.cmd` first. A copy you built yourself does not update itself, so your changes stay. It goes to `%LOCALAPPDATA%\Programs\Luma` without administrator rights, or replaces the one in Program Files if there is one. `install\install.ps1 -Remove` removes it.
 
 Lighting runs in Luma Agent and needs "LAN Control" switched on for each light in the Govee Home app. Building that app and the wallpaper part is described in [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+To remove a light, open **Lighting**, select the device, and press **Remove from Luma** twice. This stops Luma control and removes its saved scene assignments. To bring back an individual device, open **Lighting → Removed lights → Restore**. Automatic discovery will skip removed devices. Your hardware stays paired with its manufacturer.
+
+## Background services
+
+Core and Agent start at sign-in and stay active when you close the shell. They store foreground app and game session history locally along with process CPU and memory samples. See [Core and Agent](docs/CORE.md) for what is recorded, storage, limitations and the authenticated loopback API.
 
 ## Good to know
 
