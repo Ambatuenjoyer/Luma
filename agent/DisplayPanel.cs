@@ -81,7 +81,7 @@ namespace GoveeDreamView
             var result=Child(data,"result");
             var message=TextOf(result,"detail");
             if (message.Length==0) message=TextOf(result,"error").Replace('_',' ');
-            if (TextOf(result,"status")=="ok") Report("Done. Refreshing Windows output state.");
+            if (TextOf(result,"status")=="ok") Report("Command completed.");
             else { ShowPanel(); Report(message.Length==0 ? "Could not complete the request." : message); }
             Render();
         },null);
@@ -108,7 +108,7 @@ namespace GoveeDreamView
             if (audioId!=null) command["audio_id"]=audioId;
             lock (gate) {
                 ticket=Guid.NewGuid().ToString("N"); queued=command;
-                expires=DateTime.UtcNow.AddSeconds(96);
+                expires=DateTime.UtcNow.AddSeconds(110);
             }
             if (!Wake()) {
                 lock (gate) {ticket=null;queued=null;}
@@ -211,12 +211,14 @@ namespace GoveeDreamView
             if (form==null || form.IsDisposed) return;
             var active=TextOf(display,"active");
             var requested=TextOf(display,"requested");
+            if (active=="" && display!=null && display.TryGetValue("matches",out var matches) && matches is IEnumerable names)
+                active=string.Join(" or ",names.OfType<string>());
             bool external=Flag(display,"standalone");
             bool live=!external && !pending && TextOf(display,"quality")=="confirmed";
-            state.Text=external ? "Standalone Monarch is running. Exit it to switch from Luma." :
+            state.Text=external ? "Monarch is running. Profile changes go through its existing session.\r\nActive   "+(active=="" ? "Custom" : active) :
                 display==null ? "Waiting for Core…" : TextOf(display,"quality")!="confirmed" ?
                 "Display information unavailable. "+TextOf(display,"error") :
-                "Active   "+(active=="" ? "Custom or ambiguous" : active)+"     /     Selected   "+(requested=="" ? "None" : requested);
+                "Active   "+(active=="" ? "Custom" : active)+"     /     Selected   "+(requested=="" ? "None" : requested);
             monitors.Text=string.Join(Environment.NewLine,Rows(display,"monitors").Select(MonitorLine));
             Fill(profiles,Rows(display,"profiles").Select(p=>new Choice { Id=TextOf(p,"name"),
                 Caption=TextOf(p,"name")+(Child(p,"audio")==null ? "" : "   /   "+TextOf(Child(p,"audio"),"name"))+(TextOf(p,"shortcut")=="" ? "" : "     ·     "+TextOf(p,"shortcut")) }),active);
@@ -228,7 +230,8 @@ namespace GoveeDreamView
                 TextOf(display,"last_error")!="" ? TextOf(display,"last_error") :
                 profiles.Items.Count==0 ? "Save your current Windows layout to create a profile." :
                 "Release stops automatic reapplication. Restore returns to the previous layout.";
-            activate.Enabled=delete.Enabled=live && profiles.Items.Count>0;
+            activate.Enabled=(live || (external && !pending)) && profiles.Items.Count>0;
+            delete.Enabled=live && profiles.Items.Count>0;
             save.Enabled=restore.Enabled=live;
             bind.Enabled=live && profiles.Items.Count>0 && outputs.Items.Count>0;
             unbind.Enabled=live && profiles.Items.Count>0;
@@ -293,13 +296,13 @@ namespace GoveeDreamView
                     "Restore layout",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
                     Run("display.restore",null,true);
             });
-            ActionAt("Refresh",445,276,181,()=>{Wake();Report("Refreshing outputs…");});
+            ActionAt("Refresh",445,276,181,()=>{Wake();Report("Reading Windows output state.");});
             shortcut=Line("",320,42);
             Line("AUDIO OUTPUT",372,24,true);
             outputs=ListAt(402,381);
             select=ActionAt("Switch output",417,399,209,()=>Run("audio.select",Selected(outputs)));
             bind=ActionAt("Use output for selected profile",24,443,292,()=>Run("display.bind_audio",Selected(profiles),false,Selected(outputs)));
-            unbind=ActionAt("Leave profile audio unchanged",326,443,300,()=>Run("display.clear_audio",Selected(profiles)));
+            unbind=ActionAt("Remove audio binding",326,443,300,()=>Run("display.clear_audio",Selected(profiles)));
             status=Line("Changes apply to this Windows session.",495,65);
         }
 

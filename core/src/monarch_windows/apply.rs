@@ -274,7 +274,9 @@ pub(super) fn best_effort_reload_color_calibration() {
 
     // Fallback: trigger Windows' built-in calibration loader task (may fail under standard user
     // task permissions on some machines; that's fine).
-    if let Ok(child) = Command::new("schtasks.exe")
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let scheduler = std::path::PathBuf::from(root).join("System32/schtasks.exe");
+    if let Ok(child) = Command::new(scheduler)
         .creation_flags(CREATE_NO_WINDOW)
         .args([
             "/Run",

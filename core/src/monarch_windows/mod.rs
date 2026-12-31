@@ -14,3 +14,4 @@ mod capabilities;
 mod hdr;
 mod scaling;
 pub(crate) mod session;
+pub(crate) mod ipc_protocol;

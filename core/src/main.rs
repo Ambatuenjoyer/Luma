@@ -15,6 +15,22 @@ fn pipe_name() -> Result<String> {
     Ok(format!(r"\\.\pipe\Luma.Agent.v1.{session}"))
 }
 
+// The same account can have multiple interactive sessions. Never hand a
+// request to a server outside the desktop session that owns this Core.
+fn check_peer(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerSessionId;
+    let (mut peer, mut current) = (0, 0);
+    // The client owns the pipe throughout both Windows calls.
+    unsafe {
+        ensure!(GetNamedPipeServerSessionId(pipe.as_raw_handle(), &mut peer) != 0,
+            "server session lookup failed");
+        ensure!(ProcessIdToSessionId(std::process::id(), &mut current) != 0 && current == peer,
+            "wrong server session");
+    }
+    Ok(())
+}
+
 async fn agent(request: Value) -> Result<Value> {
     let name = pipe_name()?;
     // Allow a just-finished server instance to accept the next request.
@@ -30,8 +46,10 @@ async fn agent(request: Value) -> Result<Value> {
             Err(e) => return Err(e.into()),
         }
     };
+    check_peer(&pipe)?;
+    let limit = if request["op"] == "outputs.sync" { 256 * 1024 } else { 16384 };
     let data = serde_json::to_vec(&request)?;
-    ensure!(data.len() <= 16384, "oversize request");
+    ensure!(data.len() <= limit, "oversize request");
     ensure!(pipe.write(&data).await? == data.len(), "short message");
     let mut buf = Vec::new();
     pipe.take(512 * 1024).read_to_end(&mut buf).await?;

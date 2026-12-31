@@ -26,7 +26,7 @@ macro_rules! registry {
         }
         pub fn catalog() -> Vec<Value> {
             vec![$(json!({"op":$name,"scope":$scope,"requires_id":$argument,
-                "confirmation":$confirm,"timeout_ms":Op::$kind.timeout_ms()})),+]
+                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"timeout_ms":Op::$kind.timeout_ms()})),+]
         }
     };
 }
@@ -68,7 +68,7 @@ impl Op {
     }
 
     fn timeout_ms(self)->u64 {
-        if self.output() {90000} else if self.info().3 {18000} else {4500}
+        if self==Self::Display {100000} else if self.output() {90000} else if self.info().3 {18000} else {4500}
     }
 }
 

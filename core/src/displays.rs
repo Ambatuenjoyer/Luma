@@ -71,6 +71,23 @@ fn lease() -> Result<Option<Lease>> {
     }
 }
 
+// Forward only a named profile already owned by the active controller.
+// Once submitted, a missing acknowledgement is never a reason to run it twice.
+async fn forward(name: String) -> Result<Value> {
+    use crate::monarch_windows::ipc_protocol::{
+        await_response, write_frame, IpcRequest, COMPLETION_TIMEOUT, IO_TIMEOUT,
+    };
+    let (sid, session) = session::user_session().map_err(anyhow::Error::msg)?;
+    let address = format!(r"\\.\pipe\Monarch-{sid}-{session}");
+    let mut pipe = ClientOptions::new().open(&address)?;
+    check_peer(&pipe)?;
+    write_frame(&mut pipe, &IpcRequest::ApplyProfile { name })
+        .await.map_err(anyhow::Error::msg)?;
+    await_response(&mut tokio::io::BufReader::new(pipe), IO_TIMEOUT, COMPLETION_TIMEOUT)
+        .await.map_err(anyhow::Error::msg)?;
+    Ok(json!({"controller":"standalone","completed":true}))
+}
+
 fn matches(profile: &Profile, current: &Layout, sound: &AudioSnapshot) -> bool {
     let Ok(layout) = monarch::identity::resolve_layout(&profile.layout, current) else {return false;};
     monarch::verification::verify_applied_layout(&layout, current).is_ok()
@@ -100,6 +117,7 @@ pub struct Engine {
     baseline: Option<Layout>,
     attempt: Option<Instant>,
     failure: Option<String>,
+    waiting_audio: Option<String>,
 }
 
 fn perform(manager: &mut Manager, name: &str) -> Result<(),ManagerError> {
@@ -126,7 +144,17 @@ fn switch_audio(id: &str) -> Result<(),ManagerError> {
     Ok(())
 }
 
+fn endpoint_ready(sound:&AudioSnapshot,id:&str)->bool {
+    sound.unavailable_reason.is_none() && sound.devices.iter().any(|d|d.available && d.output.id==id)
+}
+
 impl Engine {
+    fn retry_due(&self,layout:&Layout,sound:&AudioSnapshot)->bool {
+        let changed=self.baseline.as_ref()!=Some(layout)
+            || self.waiting_audio.as_ref().is_some_and(|id|endpoint_ready(sound,id));
+        self.desired.is_some() && changed && self.attempt.is_some_and(|t|t.elapsed()>=Duration::from_secs(5))
+    }
+
     fn connect(&mut self) -> Result<()> {
         if self.manager.is_none() {
             let backend = WindowsDisplayBackend::new()?;
@@ -139,6 +167,7 @@ impl Engine {
         self.desired=None;
         self.baseline=None;
         self.failure=None;
+        self.waiting_audio=None;
         self.attempt=None;
     }
 
@@ -152,6 +181,15 @@ impl Engine {
         let result=perform(manager,name);
         self.failure=result.as_ref().err().map(ToString::to_string);
         self.baseline=manager.get_layout().ok();
+        self.waiting_audio=None;
+        if result.is_err() {
+            if let Some(output)=manager.config().profiles.iter().find(|p|p.name==name)
+                .and_then(|p|p.audio_output.as_ref()) {
+                if !audio::snapshot().is_ok_and(|s|endpoint_ready(&s,&output.id)) {
+                    self.waiting_audio=Some(output.id.clone());
+                }
+            }
+        }
         result
     }
 
@@ -161,7 +199,13 @@ impl Engine {
         if cmd.op==Release { self.release(); return Ok(json!({"released":true})); }
         let Some(_guard)=lease()? else {
             self.release();
-            return Ok(json!({"error":"monarch_running","detail":"Exit standalone Monarch before switching with Luma."}));
+            if cmd.op==Display {
+                let external=read_config(&FileConfigStore::default_config_path())?;
+                ensure!(external.profiles.iter().any(|p|p.name==id), "Unknown standalone profile");
+                // All engine commands run inside spawn_blocking.
+                return tokio::runtime::Handle::current().block_on(forward(id.to_owned()));
+            }
+            return Ok(json!({"error":"monarch_running","detail":"Exit standalone Monarch to edit Luma profiles or audio."}));
         };
         if cmd.op==Audio {
             switch_audio(id)?;
@@ -197,15 +241,18 @@ impl Engine {
     }
 
     fn observe(&mut self, retry:bool) -> Result<(Value,Value)> {
-        let sound=audio::snapshot().unwrap_or_else(|e|AudioSnapshot::unavailable(e.to_string()));
-        let snapshot=self.display_state(retry,&sound).unwrap_or_else(|e|
+        let mut sound=audio::snapshot().unwrap_or_else(|e|AudioSnapshot::unavailable(e.to_string()));
+        let snapshot=self.display_state(retry,&mut sound).unwrap_or_else(|e|
             json!({"quality":"unavailable","error":e.to_string(),"profiles":[],"monitors":[]}));
         Ok((snapshot,serde_json::to_value(sound)?))
     }
 
-    fn display_state(&mut self,retry:bool,sound:&AudioSnapshot)->Result<Value> {
+    fn display_state(&mut self,retry:bool,sound:&mut AudioSnapshot)->Result<Value> {
         let external=lease()?.is_none();
-        if external {self.release();}
+        let external_config=if external {
+            self.release();
+            Some(read_config(&FileConfigStore::default_config_path())?)
+        } else {None};
         self.connect()?;
         let m=self.manager.as_mut().unwrap();
         if !external && m.has_pending_confirmation() {
@@ -216,17 +263,18 @@ impl Engine {
         let mut seen=m.snapshot()?;
         // Never re-run a failed request in a tight loop. A monitor returning
         // changes the observed layout, including its inactive targets.
-        let drift=self.baseline.as_ref()!=Some(&seen.layout);
-        if retry && drift && self.attempt.is_some_and(|t|t.elapsed()>=Duration::from_secs(5)) {
+        if retry && !m.has_pending_confirmation() && self.retry_due(&seen.layout,sound) {
             if let Some(name)=self.desired.clone() {
                 if let Some(_guard)=lease()? {
                     if let Err(e)=self.apply(&name) {tracing::warn!(error=%e,"profile waiting");}
                     seen=self.manager.as_ref().unwrap().snapshot()?;
+                    *sound=audio::snapshot().unwrap_or_else(|e|AudioSnapshot::unavailable(e.to_string()));
                 }
             }
         }
         let m=self.manager.as_ref().unwrap();
-        let candidates: Vec<_>=m.config().profiles.iter().filter(|p|matches(p,&seen.layout,sound))
+        let config=external_config.as_ref().unwrap_or(m.config());
+        let candidates: Vec<_>=config.profiles.iter().filter(|p|matches(p,&seen.layout,sound))
             .map(|p|&p.name).collect();
         let active=if candidates.len()==1 {Some(candidates[0])} else {None};
         let monitors:Vec<_>=seen.displays.iter().map(|d|{
@@ -236,7 +284,7 @@ impl Engine {
                 "rotation":o.and_then(|m|m.rotation),"hdr":o.and_then(|m|m.hdr_enabled),
                 "scale_percent":o.and_then(|m|m.scale_percent),"position":o.map(|m|&m.position)})
         }).collect();
-        Ok(json!({"quality":"confirmed","standalone":external,"profiles":bindings(m.config()),
+        Ok(json!({"quality":"confirmed","standalone":external,"profiles":bindings(config),
             "monitors":monitors,"active":active,"matches":candidates,"requested":self.desired,
             "last_error":self.failure,"recovery_pending":m.has_pending_confirmation()}))
     }
@@ -326,6 +374,31 @@ mod tests {
                 hdr_enabled:Some(true),scale_percent:None,clone_group:None
             }]}
         }
+    }
+
+    #[test]
+    fn selection_survives_absence_until_reconnect_or_release() {
+        let mut engine=Engine::default();
+        let mut sound=AudioSnapshot::default();
+        let mut absent=sample().layout;
+        absent.outputs.clear();
+        engine.desired=Some("TV Gaming".into());
+        engine.baseline=Some(absent.clone());
+        engine.attempt=Some(Instant::now()-Duration::from_secs(6));
+        assert!(!engine.retry_due(&absent,&sound));
+        assert!(engine.retry_due(&sample().layout,&sound));
+        engine.baseline=Some(sample().layout);
+        engine.waiting_audio=Some("hdmi".into());
+        assert!(!engine.retry_due(&sample().layout,&sound));
+        sound.devices.push(monarch::AudioDevice{
+            available:true,output:monarch::AudioOutput{id:"hdmi".into(),name:"TV".into()}
+        });
+        assert!(engine.retry_due(&sample().layout,&sound));
+        engine.attempt=Some(Instant::now());
+        assert!(!engine.retry_due(&sample().layout,&sound));
+        engine.release();
+        assert_eq!(engine.desired,None);
+        assert!(!engine.retry_due(&sample().layout,&sound));
     }
 
     #[test]

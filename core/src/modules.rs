@@ -1,5 +1,4 @@
-//! Static providers. Desktop features stay inside the Agent process,
-//! so one supervisor covers their transport and lifecycle.
+//! Supervise the Agent link, automation and the embedded display manager independently.
 use super::*;
 
 #[derive(Clone, Copy)]
