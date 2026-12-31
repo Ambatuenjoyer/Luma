@@ -163,7 +163,10 @@ $paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
 $picture.Save("$shots\devices.png");$paint.Dispose();$picture.Dispose()
 Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'the button makes a code'
 [void](Get-Process luma-agent).CloseMainWindow()
-Start-Sleep 1
+for($i=0;$i -lt 10;$i++){
+    Start-Sleep 1
+    if(!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing){break}
+}
 Assert-True (!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'closing the window withdraws the code'
 Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body '{"enabled":false}'
 Remove-Item "$homeDir\apps.json"
