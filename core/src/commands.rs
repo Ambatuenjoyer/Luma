@@ -7,6 +7,10 @@ pub struct Command {
     pub op: Op,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub audio_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<u8>,
     #[serde(default)]
     pub confirm: bool,
 }
@@ -24,12 +28,20 @@ macro_rules! registry {
         }
         pub fn catalog() -> Vec<Value> {
             vec![$(json!({"op":$name,"scope":$scope,"requires_id":$argument,
-                "confirmation":$confirm,"timeout_ms":if $confirm {18000} else {4500}})),+]
+                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"timeout_ms":Op::$kind.timeout_ms()})),+]
         }
     };
 }
 
 registry! {
+    Display => ("display.apply","display",true,false),
+    Bind => ("display.bind_audio","owner",true,false),
+    Clear => ("display.clear_audio","owner",true,false),
+    Save => ("display.save","owner",true,false),
+    Delete => ("display.delete","owner",true,true),
+    Restore => ("display.restore","display",false,true),
+    Release => ("display.release","display",false,false),
+    Audio => ("audio.select","audio",true,false),
     Launch => ("app.launch","apps",true,false),
     Close => ("app.close","apps",true,true),
     Scene => ("lighting.apply","lighting",true,false),
@@ -37,6 +49,12 @@ registry! {
     Play => ("media.toggle","media",false,false),
     Next => ("media.next","media",false,false),
     Previous => ("media.previous","media",false,false),
+    Louder => ("volume.up","audio",false,false),
+    Quieter => ("volume.down","audio",false,false),
+    Mute => ("volume.mute","audio",false,false),
+    Volume => ("volume.set","audio",false,false),
+    Game => ("game.launch","apps",true,false),
+    Script => ("script.run","scripts",true,false),
     Sleep => ("system.sleep","power",false,true),
     Restart => ("system.restart","power",false,true),
     Shutdown => ("system.shutdown","power",false,true),
@@ -48,45 +66,98 @@ pub fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+pub fn valid_profile(id:&str)->bool {
+    !id.is_empty() && id.trim()==id && id.len()<=256 && !id.chars().any(char::is_control)
+}
+
+impl Op {
+    pub fn output(self)->bool {
+        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Restore|Self::Release|Self::Audio)
+    }
+
+    /// Commands in different lanes do not wait for each other. A display switch
+    /// takes up to a minute, and "next song" should work meanwhile.
+    fn lane(self)->usize {
+        if self.output() {1} else if self==Self::Script {2} else {0}
+    }
+
+    fn volume(self)->bool {
+        matches!(self,Self::Louder|Self::Quieter|Self::Mute|Self::Volume)
+    }
+
+    fn timeout_ms(self)->u64 {
+        if self==Self::Script {return scripts::LONGEST*1000+5000;}
+        if self==Self::Display {100000} else if self.output() {90000} else if self.info().3 {18000} else {4500}
+    }
+}
+
 impl Command {
     pub fn valid(&self) -> bool {
         let (_, _, needs, danger) = self.op.info();
         self.id.is_some() == needs
-            && self.id.as_deref().is_none_or(valid_id)
+            && self.audio_id.is_some()==(self.op==Op::Bind)
+            && self.value.is_some()==(self.op==Op::Volume)
+            && self.value.is_none_or(|v| v<=100)
+            && self.audio_id.as_deref().is_none_or(|id|!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control))
+            && self.id.as_deref().is_none_or(|id|match self.op {
+                Op::Audio=>!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control),
+                Op::Display|Op::Bind|Op::Clear|Op::Save|Op::Delete=>valid_profile(id),
+                _=>valid_id(id)
+            })
             && (!danger || self.confirm)
     }
 }
 
 pub async fn execute(core: &Core, command: Command) -> Value {
-    let (name, _, _, sensitive) = command.op.info();
+    let (name, _, _, _) = command.op.info();
     if !command.valid() {
         return json!({"status":"failed","error":"invalid_parameters_or_confirmation"});
     }
-    let Ok(_permit) = core.dispatch.try_acquire() else {
+    // Two quick taps on a button run one after the other. A long queue does not build up.
+    let lane = &core.lanes[command.op.lane()];
+    let wait = Duration::from_millis(if command.op.lane() == 0 { 3000 } else { 0 });
+    let Ok(Ok(_permit)) = tokio::time::timeout(wait, lane.acquire()).await else {
         return json!({"status":"failed","error":"busy"});
     };
+    let execution = core.executions.fetch_add(1, Ordering::Relaxed) + 1;
     let request = serde_json::to_value(&command).unwrap();
-    core.change("command.started", request.clone(), |s| {
-        s["requested"] = request.clone()
+    let mut started = request.clone();
+    started["execution"] = json!(execution);
+    core.change("command.started", started.clone(), |s| {
+        s["requested"] = started
     });
-    let result = match tokio::time::timeout(
-        Duration::from_millis(if sensitive { 18000 } else { 4500 }),
-        agent(request),
-    )
+    let deadline=Duration::from_millis(command.op.timeout_ms());
+    let mut result = match tokio::time::timeout(deadline,async {
+        if command.op.output() {displays::execute(core.clone(),command).await}
+        else if command.op.volume() {
+            let core=core.clone();
+            Ok(tokio::task::spawn_blocking(move||hardware::set_volume(&core,&command)).await?)
+        }
+        else if command.op==Op::Game {
+            Ok(tokio::task::spawn_blocking(move||games::launch(command.id.as_deref().unwrap_or(""))).await?)
+        }
+        else if command.op==Op::Script {Ok(scripts::run(core,command.id.as_deref().unwrap_or("")).await)}
+        else {agent(request).await}
+    })
     .await
     {
         Err(_) => json!({"status":"timeout","error":"outcome_unknown"}),
         Ok(Err(_)) => json!({"status":"failed","error":"agent_unreachable"}),
         Ok(Ok(reply)) if reply.get("error").is_some() => {
-            json!({"status":"failed","error":reply["error"]})
+            json!({"status":"failed","error":reply["error"],"detail":reply["detail"]})
         }
         Ok(Ok(reply)) => json!({"status":"ok","result":reply}),
     };
+    result["execution"] = json!(execution);
     tracing::info!(command=name,status=?result["status"],"command finished");
     core.change(
         "command.finished",
         json!({"op":name,"outcome":result}),
-        |s| s["requested"] = Value::Null,
+        |s| {
+            if s["requested"]["execution"] == execution {
+                s["requested"] = Value::Null
+            }
+        },
     );
     core.refresh.notify_one();
     result
@@ -100,11 +171,28 @@ fn rejects_shell_paths_and_unconfirmed_power() {
         json!({"op":"app.launch","id":"../x"}),
         json!({"op":"system.shutdown"}),
         json!({"op":"media.next","id":"x"}),
+        json!({"op":"volume.set"}),
+        json!({"op":"volume.set","value":101}),
+        json!({"op":"volume.up","value":5}),
     ] {
         assert!(!serde_json::from_value::<Command>(v).is_ok_and(|c| c.valid()));
     }
     for entry in catalog() {
         let op: Op = serde_json::from_value(entry["op"].clone()).unwrap();
         assert_eq!(entry["scope"], op.info().1);
+    }
+}
+
+#[test]
+fn accepts_named_profiles_and_opaque_audio_ids_only_in_the_right_context() {
+    for value in [json!({"op":"display.apply","id":"TV Gaming"}),
+                  json!({"op":"audio.select","id":"{0.0.0.00000000}.{device}"})] {
+        assert!(serde_json::from_value::<Command>(value).unwrap().valid());
+    }
+    for value in [json!({"op":"display.delete","id":"TV Gaming"}),
+                  json!({"op":"display.restore"}),
+                  json!({"op":"display.apply","id":" TV "}),
+                  json!({"op":"display.apply","id":"a\nb"})] {
+        assert!(!serde_json::from_value::<Command>(value).unwrap().valid());
     }
 }

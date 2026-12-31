@@ -15,6 +15,22 @@ fn pipe_name() -> Result<String> {
     Ok(format!(r"\\.\pipe\Luma.Agent.v1.{session}"))
 }
 
+// The same account can have multiple interactive sessions. Never hand a
+// request to a server outside the desktop session that owns this Core.
+fn check_peer(pipe: &tokio::net::windows::named_pipe::NamedPipeClient) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerSessionId;
+    let (mut peer, mut current) = (0, 0);
+    // The client owns the pipe throughout both Windows calls.
+    unsafe {
+        ensure!(GetNamedPipeServerSessionId(pipe.as_raw_handle(), &mut peer) != 0,
+            "server session lookup failed");
+        ensure!(ProcessIdToSessionId(std::process::id(), &mut current) != 0 && current == peer,
+            "wrong server session");
+    }
+    Ok(())
+}
+
 async fn agent(request: Value) -> Result<Value> {
     let name = pipe_name()?;
     // Allow a just-finished server instance to accept the next request.
@@ -30,8 +46,10 @@ async fn agent(request: Value) -> Result<Value> {
             Err(e) => return Err(e.into()),
         }
     };
+    check_peer(&pipe)?;
+    let limit = if request["op"] == "outputs.sync" { 256 * 1024 } else { 16384 };
     let data = serde_json::to_vec(&request)?;
-    ensure!(data.len() <= 16384, "oversize request");
+    ensure!(data.len() <= limit, "oversize request");
     ensure!(pipe.write(&data).await? == data.len(), "short message");
     let mut buf = Vec::new();
     pipe.take(512 * 1024).read_to_end(&mut buf).await?;
@@ -44,9 +62,23 @@ mod automation;
 mod commands;
 mod db;
 mod desktop;
+mod games;
+mod hardware;
 mod modules;
+mod playback;
+mod remote;
+mod displays;
+mod scripts;
+mod settings;
+mod monarch_windows;
 
-use std::sync::{Arc, Mutex};
+mod diagnostics {
+    pub fn log(message: impl AsRef<str>) {
+        tracing::debug!(target:"monarch", "{}",message.as_ref());
+    }
+}
+
+use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, Notify, Semaphore};
 
@@ -63,9 +95,18 @@ struct Core {
     owner: Arc<Vec<u8>>,
     state: Arc<Mutex<Value>>,
     events: broadcast::Sender<Value>,
-    dispatch: Arc<Semaphore>,
+    lanes: Arc<[Semaphore; 3]>,
+    executions: Arc<AtomicU64>,
+    root: std::path::PathBuf,
+    runtime: tokio::runtime::Handle,
+    // For hardware and playback, when there is a reason to look now.
+    wake: Arc<(Notify, Notify)>,
     refresh: Arc<Notify>,
     jobs: automation::Jobs,
+    outputs: Arc<Mutex<displays::Engine>>,
+    output_refresh: Arc<Notify>,
+    settings_write: Arc<Mutex<()>>,
+    remote: Arc<remote::Remote>,
 }
 
 impl Core {
@@ -108,6 +149,9 @@ impl Core {
         let foreground = activity["foreground"].clone();
         let game = activity["game"].clone();
         let mut changes = vec![];
+        if fresh || old["display_generation"]!=reply["display_generation"] {
+            self.output_refresh.notify_one();
+        }
         if fresh {
             changes.push(("agent.connected", Value::Null));
         }
@@ -142,6 +186,7 @@ impl Core {
             }
         }
         if !fresh
+            && old["display_generation"]==reply["display_generation"]
             && old["foreground"] == foreground
             && old["allowed"] == reply["allowed"]
             && changes.is_empty()
@@ -158,6 +203,7 @@ impl Core {
             for key in ["apps", "uptime", "allowed", "lighting"] {
                 s[key] = reply[key].clone();
             }
+            s["display_generation"]=reply["display_generation"].clone();
             s["foreground"] = foreground;
             s["game"] = game;
             s["game_pid"] = activity["game_pid"].clone();
@@ -260,20 +306,33 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
     let store = db::Store(root.join("core.sqlite"));
     store.init()?;
     let owner = Arc::new(db::owner(root.join("owner.dpapi"))?);
+    let remote = Arc::new(remote::Remote::load(root.join("network.dpapi"))?);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 17643)).await?;
+    let settings = settings::load(&store).await?;
     let core = Core {
+        outputs: Default::default(),
+        output_refresh: Arc::new(Notify::new()),
+        settings_write: Default::default(),
+        remote,
         owner,
         store,
         events: broadcast::channel(128).0,
-        dispatch: Arc::new(Semaphore::new(1)),
+        lanes: Arc::new([Semaphore::new(1), Semaphore::new(1), Semaphore::new(1)]),
+        executions: Default::default(),
+        root,
+        runtime: tokio::runtime::Handle::current(),
+        wake: Arc::new((Notify::new(), Notify::new())),
         refresh: Arc::new(Notify::new()),
         jobs: Default::default(),
         state: Arc::new(Mutex::new(json!({"event":"snapshot","revision":0,"state":{
+            "settings":settings,"display":{"quality":"unavailable"},"audio":null,
+            "host":{"name":std::env::var("COMPUTERNAME").ok(),"api":1,"core":env!("CARGO_PKG_VERSION"),"wake":null},
             "available":true,"core_start":now(),"quality":"unavailable","clients":[],
+            "hardware":null,"volume":null,"media":null,
             "requested":null,"observed_at":null,"apps":[],"game":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
-                "audio":"unavailable","hardware":"unavailable","unraid":"unavailable"}
+                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","unraid":"unavailable"}
         }}))),
     };
     let _providers = modules::Providers::start(&core);

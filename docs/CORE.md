@@ -24,7 +24,7 @@ The services script builds with Cargo.lock, runs Rust tests and exercises the Ag
 
 ## Local access
 
-Core listens only on 127.0.0.1 port 17643. There is no LAN listener, browser CORS, token query parameter, shell endpoint or external data upload. Do not proxy this API onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Device tokens grant a subset of access to trusted native clients. Network pairing, certificate trust and TLS belong together in a future release before adding a non-loopback listener.
+Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter, shell endpoint or external data upload. Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
 
 Use Windows PowerShell under the installing account. This example keeps the owner credential in memory. Do not paste it into logs or browser code.
 
@@ -49,14 +49,48 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /modules | read | Current health by module |
 | GET /commands | read | Commands, required scope, ID, timeout and confirmation |
 | POST /commands | command scope | Execution result or explicit failure |
+| GET /games | read | Installed Steam games with their IDs |
+| GET /scripts | read | IDs of approved scripts |
 | GET /activity | read | Latest 100 foreground or game session rows and latest 100 performance samples |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
-| DELETE /devices/{id} | owner | Revoke client |
+| DELETE /devices/{id} | owner | Revoke client, local or paired, and cut its connection |
+| GET or PUT /remote | owner | Network access: state, adapters and paired devices, or turn on or off |
+| POST or DELETE /remote/pairing | owner | Make or withdraw a pairing code |
 | GET or POST /routines | owner | List or upsert routine |
 | DELETE /routines/{id} | owner | Delete definition |
+| GET /routines/history | owner | Last 100 routine outcomes |
 | POST /routines/{id}/run or /cancel | owner | Start or request cancellation |
 
 For a local read-only client, POST to /devices with `{"id":"desk","scopes":["read"]}`. The response has the form `{"token":"<random 64 hex characters>"}`. Core stores only its SHA-256 digest. The owner credential is protected using Windows DPAPI. Delete the client before replacing a token. The read scope includes usage history.
+
+## Access from the network
+
+Search for **Luma Devices** on Desktop. Choose the network adapter, turn access on and choose *Pair a device*. The window also lists paired devices and the programs they may open.
+
+- Core then listens on port 17644 of that adapter only, with TLS 1.2 or 1.3. It follows the adapter when its address changes. Only private IPv4 addresses are offered and only private callers are accepted.
+- The certificate is self-signed and lasts until 2075. Its key lies in `network.dpapi`, protected like the owner credential. Clients pin it.
+- The owner credential and local tokens are refused there. Paired devices never reach settings, routines, devices or pairing. The power scope cannot be granted, because Agent asks for approval at the PC.
+- An installation in Program Files adds a firewall rule for this program and port, for the local subnet on private networks. Elsewhere Windows asks when access is first turned on. On a network that Windows treats as public the firewall keeps devices out, and the window says so.
+
+### Pairing
+
+The owner sends `POST /v1/remote/pairing` with `{"scopes":["read","media"]}` and receives `{"code":"7K3M-Q2ZD-81VX","expires_in":300}`. The code has 60 random bits, works once, and ends after five wrong tries. The device then
+
+1. connects with TLS without checking the certificate, and computes `F`, the SHA-256 of the certificate in DER form as lower-case hex,
+2. chooses a nonce of 32 random bytes as hex, and its own name,
+3. sends `POST /v1/pair` with `{"name":"Tablet","nonce":"<64 hex>","proof":"<64 hex>"}`,
+4. checks the `proof` in the reply `{"id":"tablet-…","token":"<64 hex>","proof":"<64 hex>","scopes":["read","media"]}`, and only then stores the token and `F`.
+
+Both proofs are HMAC-SHA256 as lower-case hex. The key is the code in upper case without hyphens. The message is lines joined with a line feed, without one at the end:
+
+```text
+device: luma-pair-device-v1, F, nonce, name
+Core:   luma-pair-core-v1, F, nonce, token
+```
+
+Somebody between the two shows the device another certificate, so neither proof fits. From then on the device accepts only the certificate `F`, on whatever address the PC has. For checking an implementation: code `0123456789AB`, F `aa`, nonce `bb` and name `Tablet` give the device proof `5912fc7c981e714f5ab870570feff60781737d53fe3b963d8e65d218e3b599db`. `tests/remote.py` is a complete client using only Python.
+
+`state.host` has the PC's name, the API version and, while access is on, `wake` with the hardware and broadcast addresses for Wake-on-LAN. A device keeps those for when Core is not there.
 
 ## Commands and state
 
@@ -66,10 +100,25 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | --- | --- | --- |
 | apps | `{"op":"app.launch","id":"editor"}` | Start an approved executable |
 | apps | `{"op":"app.close","id":"editor","confirm":true}` | Ask a still-owned main window to close. No forced kill |
+| apps | `{"op":"game.launch","id":"steam-440"}` | Start an installed Steam game through Steam |
+| scripts | `{"op":"script.run","id":"backup"}` | Run an entry of scripts.json and wait for it |
+| audio | `{"op":"volume.set","value":40}` | Also volume.up, volume.down and volume.mute. Returns the volume Windows reports |
 | lighting | `{"op":"lighting.apply","id":"f8a94b32"}` | Use a real ID from state.lighting.scenes |
 | lighting | `{"op":"lighting.settings"}` | Open advanced lighting settings in Agent |
 | media | `{"op":"media.toggle"}` | System media key. Also media.previous and media.next |
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
+
+scripts.json lies beside apps.json. The owner writes the program and every argument, a request only names the entry:
+
+```json
+{"backup":{"path":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","args":["-NoProfile","-File","C:\\Scripts\\backup.ps1"],"timeout_secs":120}}
+```
+
+Only .exe files on a local drive are started, without a window. An exit code other than 0 is `script_failed` with the code in `detail`. After the time limit, 60 seconds unless set and 600 at most, the program is ended.
+
+Display and audio output changes, scripts, and everything else run in three lanes. A command waits up to three seconds for the one before it in the last lane. Otherwise the reply is `busy`. Every reply has an `execution` number, which command.started, command.finished and state.requested repeat.
+
+`state.hardware`, `state.volume` and `state.media` come from Windows itself. While somebody follows the events, hardware is measured every three seconds, otherwise every thirty. Every sample has its time in `at`. The graphics card is the one with the most memory of its own. A value that Windows does not give is null. That is always so for the processor temperature, which needs a driver. `state.media` has the title, artist, player and position of what is playing, or is null.
 
 Example results are `{"status":"ok","result":{"pid":1234}}`, `{"status":"failed","error":"not_approved"}` and `{"status":"timeout","error":"outcome_unknown"}`. A successful request to close, send a key or change power reports dispatch only. Never retry a timeout automatically. Missing authorization returns HTTP 401, insufficient scope returns 403, validation errors return 400 or 422.
 
@@ -96,4 +145,4 @@ Triggers are manual, game.started, game.ended and system.resume. Optional game a
 
 The foreground hook records executable names and PIDs. A game in a recognized store directory remains active after focus moves. CPU is process time divided by wall time and logical processor count. Bytes are working set. Samples target the game or foreground process about every ten seconds. Session ends are checkpointed, so an abrupt exit may lose the last interval. A bounded Agent buffer holds 512 records while Core reconnects. Old samples and sessions are pruned on startup after seven and ninety days respectively. There is no window title, keystroke or document logging. The SQLite database is local to the Windows profile and is not separately encrypted.
 
-The original Nexus pipe remains optional for legacy Games menu users. The collector does not require Nexus. There are no FPS, GPU temperature or hardware sensor readings yet. Future Monarch work should call the fork's existing profile operation and observe the resulting configuration independently. Never infer success from the requested profile or clear a missing monitor preference. No display control, audio switching, custom scripts, remote clients, Unraid sync or Android implementation is advertised in this version.
+The original Nexus pipe remains optional for legacy Games menu users. The collector does not require Nexus. There are no FPS readings yet. Never infer success from a requested display profile or clear a missing monitor preference. Unraid sync, album pictures, volume per program, games outside Steam and the Android app do not exist yet.

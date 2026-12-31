@@ -16,17 +16,23 @@ namespace GoveeDreamView
         private readonly SynchronizationContext ui;
         private readonly Action settings;
         private readonly LumaPipe pipe;
+        private readonly DisplayPanel displays;
+        private readonly DevicePanel devices;
         internal readonly Activity Activity = new Activity();
         private readonly int session = Process.GetCurrentProcess().SessionId;
         private readonly Dictionary<string, Process> launched = new Dictionary<string, Process>();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private long checkedAt = -30000;
         private object[] running;
-        private int confirming;
+        private int confirming, generation;
+        private void DisplaysChanged(object sender, EventArgs e) => Interlocked.Increment(ref generation);
 
         public SessionAgent(LightHub lights, SynchronizationContext ui, Action settings)
         {
             this.ui = ui; this.settings = settings; hub = lights;
+            displays = new DisplayPanel(ui);
+            devices = new DevicePanel(ui);
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplaysChanged;
             pipe = new LumaPipe("Luma.Agent.v1." + session, Handle);
         }
 
@@ -80,11 +86,15 @@ namespace GoveeDreamView
                     return new { error = "confirmation_required" };
                 switch (op)
                 {
+                    case "outputs.sync": displays.Sync(q); return new { accepted = true };
+                    case "outputs.take": return displays.Take();
+                    case "outputs.done": displays.Done(q); return new { accepted = true };
                     case "snapshot":
                         var lights = hub.Handle(new Dictionary<string, object> { ["op"] = "list" });
                         string[] allowed;
                         try { allowed = Approved().Keys.ToArray(); } catch { allowed = null; }
                         return new {
+                            display_generation = Volatile.Read(ref generation),
                             uptime = Activity.GetTickCount64() / 1000, apps = Apps(), allowed,
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
                             lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"] }
@@ -165,7 +175,8 @@ namespace GoveeDreamView
         [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
         public void Dispose()
         {
-            pipe.Dispose(); Activity.Dispose();
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
+            pipe.Dispose(); Activity.Dispose(); displays.Dispose(); devices.Dispose();
             lock (launched) foreach (var p in launched.Values) p.Dispose();
         }
     }

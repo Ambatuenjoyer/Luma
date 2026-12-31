@@ -7,6 +7,7 @@ try {
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Luma Core build failed' }
     New-Item -ItemType Directory -Force local\core | Out-Null
+    Copy-Item core\src\monarch_windows\LICENSE local\core\Monarch-LICENSE.txt -Force
     Copy-Item target\release\luma-core.exe local\core -Force
     if ($Test) {
         cargo test --release --locked

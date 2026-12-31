@@ -80,7 +80,7 @@ namespace GoveeDreamView
                     int n = pipe.Read(buf, 0, buf.Length);
                     if (n == 0) break;
                     all.Write(buf, 0, n);
-                    if (all.Length > MaxRequest) throw new ArgumentException("Request too large.");
+                    if (all.Length > (_name.StartsWith("Luma.Agent.") ? 256 * 1024 : MaxRequest)) throw new ArgumentException("Request too large.");
                 } while (!pipe.IsMessageComplete);
                 return json.Serialize(_answer(json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(all.ToArray())) ?? new Dictionary<string, object>()));
             }
