@@ -45,7 +45,7 @@ fun SettingsScreen(hub: Hub) {
                     Words(p.address, 14.sp, Soft)
                     Spacer(Modifier.height(10.dp))
                     Words(condition(hub, ticking(1000)), 15.sp, Soft, lines = 2)
-                    val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "scripts" to "scripts")
+                    val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "sleep" to "sleep", "scripts" to "scripts")
                     Words("May control: " + names.filter { it.first in p.scopes }.joinToString { it.second }.ifEmpty { "nothing, only look" }, 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 3)
                     if (p.mac == null) Words("Waking the PC works once it was connected.", 14.sp, Soft, Modifier.padding(top = 6.dp))
                     Spacer(Modifier.height(16.dp))
@@ -66,9 +66,13 @@ fun SettingsScreen(hub: Hub) {
         }
         Card(Modifier.weight(1f), "Screen") {
             val o = hub.options
-            Words("Dim when nobody touches it", 16.sp)
-            Words("Later only a clock is left. A small shift every minute protects the screen from burn-in.", 14.sp, Soft, lines = 3)
+            Words("When nobody touches it for", 16.sp)
+            Words("Everything moves a little every minute, which protects the screen from burn-in.", 14.sp, Soft, lines = 2)
             Choice(listOf(1 to "1 min", 5 to "5 min", 15 to "15 min", 0 to "Never"), o.dim, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(dim = it)) }
+            Spacer(Modifier.height(14.dp))
+            Words("Then show", 16.sp)
+            Words(if (o.picture) "A picture of the game or program, with the PC's readings. After an hour without a game only a clock." else "The same screen, darker. Later only a clock.", 14.sp, Soft, lines = 2)
+            Choice(listOf(true to "What is running", false to "Dimmed"), o.picture, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(picture = it)) }
             Spacer(Modifier.height(14.dp))
             Words("Stay on while charging", 16.sp)
             Words("On battery the tablet turns itself off as set in Android.", 14.sp, Soft, lines = 2)
@@ -115,44 +119,83 @@ fun TabletApps() {
     }
 }
 
+/** The digits, while somebody goes to the PC. */
+@Composable
+fun Asking(hub: Hub) = Column(Modifier.width(520.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val asked = hub.asked
+    Words(if (asked == null) "Asking the PC" else "Press Allow on your PC", 28.sp)
+    Spacer(Modifier.height(10.dp))
+    Words("It has to show the same number. If it does not, press Don't allow.", 16.sp, Soft, lines = 2, align = TextAlign.Center)
+    Spacer(Modifier.height(24.dp))
+    Words(asked?.number?.let { it.take(3) + " " + it.drop(3) } ?: "– – –", 64.sp)
+    Spacer(Modifier.height(28.dp))
+    Push("Cancel", Modifier.fillMaxWidth()) { hub.stopAsking() }
+}
+
 @Composable
 fun PairScreen(hub: Hub) = Box(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()), Alignment.Center) {
     val scope = rememberCoroutineScope()
     var found by remember { mutableStateOf<List<String>?>(null) }
     var address by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var typing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var round by remember { mutableIntStateOf(0) }
     LaunchedEffect(round) {
         found = null
-        found = scan(withContext(Dispatchers.IO) { ownAddresses() }.flatMap(::near).distinct())
-        if (address.isEmpty()) address = found!!.firstOrNull() ?: ""
+        val all = scan(withContext(Dispatchers.IO) { ownAddresses() }.flatMap(::near).distinct())
+        found = all
+        if (address.isEmpty()) address = all.firstOrNull() ?: ""
+        // One PC, nothing to choose: ask it straight away. After a no only a person asks again.
+        if (all.size == 1 && !typing && hub.refusal == null) hub.askPc(all[0])
+    }
+    val refusal = hub.refusal
+    LaunchedEffect(refusal) {
+        problem = when {
+            refusal == null -> null
+            // Luma on the PC is older than this app.
+            refusal.status == 401 || refusal.status == 404 || refusal.status == 405 -> { typing = true; "Luma on this PC still needs a code. Update it, or make one there." }
+            refusal.code == "unreachable" -> "The PC did not answer. Is network access on?"
+            else -> words(refusal.code) + (refusal.retry?.let { " It takes the next question in $it s." } ?: "")
+        }
     }
     fun go() {
         if (busy || cleanCode(code).length != 12 || address.isBlank()) return
         busy = true; problem = null
         scope.launch {
-            try { hub.pairWith(address, code) } catch (e: LinkError) { problem = if (e.code == "unreachable") "No answer at this address. Is network access on in Luma Devices, and the tablet in the same network?" else words(e.code) }
+            try { hub.pairWith(address, code) } catch (e: LinkError) { problem = if (e.code == "unreachable") "No answer at this address. Is network access on, and the tablet in the same network?" else words(e.code) }
             busy = false
         }
     }
     Card(Modifier.width(620.dp).padding(vertical = 20.dp), pad = 32.dp) {
+        if (hub.asking) { Box(Modifier.fillMaxWidth(), Alignment.Center) { Asking(hub) }; return@Card }
+        val list = found
         Words("Connect to your PC", 28.sp)
         Spacer(Modifier.height(10.dp))
-        Words("On the PC, search for \"Luma Devices\". Turn on network access, press \"Pair a device\" and type the code here.", 16.sp, Soft, lines = 3)
-        Spacer(Modifier.height(24.dp))
-        Field(code, "Code, such as 7K3M-Q2ZD-81VX", Modifier.fillMaxWidth(), KeyboardOptions(KeyboardCapitalization.Characters, false, KeyboardType.Password, ImeAction.Go), ::go) { code = it.take(20) }
-        Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Field(address, "Address of the PC", Modifier.weight(1f), KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), ::go) { address = it.trim().take(64) }
-            Round("refresh", "Search again", on = found != null) { round++ }
-        }
-        Spacer(Modifier.height(8.dp))
-        val list = found
-        Words(when { list == null -> "Looking for your PC"; list.isEmpty() -> "No PC found. Its address is shown in Luma Devices."; list.size == 1 -> "Found at ${list[0]}"; else -> "Found: ${list.joinToString()}" }, 14.sp, Soft, lines = 2)
+        Words(when {
+            typing -> "Make a code on the PC, in Luma's settings under \"Tablet and phone\", and type it here."
+            list == null -> "Looking for your PC"
+            list.isEmpty() -> "No PC found. On the PC, open Luma's settings, then \"Tablet and phone\", and turn on network access. Both have to be in the same network."
+            list.size == 1 -> "Found your PC at ${list[0]}. It will ask whether this tablet may control it."
+            else -> "Several answers. Which one is your PC? It will ask whether this tablet may control it."
+        }, 16.sp, Soft, lines = 4)
         if (problem != null) Words(problem!!, 15.sp, Bad, Modifier.padding(top = 14.dp), lines = 3)
         Spacer(Modifier.height(24.dp))
-        Push(if (busy) "Connecting" else "Connect", Modifier.fillMaxWidth(), strong = true, on = !busy && cleanCode(code).length == 12 && address.isNotBlank(), act = ::go)
+        if (typing) {
+            Field(code, "Code, such as 7K3M-Q2ZD-81VX", Modifier.fillMaxWidth(), KeyboardOptions(KeyboardCapitalization.Characters, false, KeyboardType.Password, ImeAction.Go), ::go) { code = it.take(20) }
+            Spacer(Modifier.height(12.dp))
+            Field(address, "Address of the PC", Modifier.fillMaxWidth(), KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), ::go) { address = it.trim().take(64) }
+            Spacer(Modifier.height(20.dp))
+            Push(if (busy) "Connecting" else "Connect", Modifier.fillMaxWidth(), strong = true, on = !busy && cleanCode(code).length == 12 && address.isNotBlank(), act = ::go)
+        } else for (a in list.orEmpty().take(4)) {
+            Push(if (list!!.size == 1) "Connect" else "Connect to $a", Modifier.fillMaxWidth(), "plug-connected", strong = list.size == 1) { hub.askPc(a) }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+            Push(if (list == null) "Searching" else "Search again", Modifier.weight(1f), "refresh", on = list != null) { typing = false; hub.refusal = null; round++ }
+            Push(if (typing) "Without a code" else "Use a code", Modifier.weight(1f)) { typing = !typing; problem = null }
+        }
     }
 }

@@ -55,6 +55,8 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
 | GET /activity/unusual | read | Only what is unusual |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
+| GET /icon/{name} | read | Icon of the program in front or of the running game |
+| DELETE /self | any device | Remove itself |
 | DELETE /devices/{id} | owner | Revoke client, local or paired, and cut its connection |
 | GET or PUT /remote | owner | Network access: state, adapters and paired devices, or turn on or off |
 | POST or DELETE /remote/pairing | owner | Make or withdraw a pairing code |
@@ -71,10 +73,22 @@ Search for **Luma Devices** on Desktop. Choose the network adapter, turn access 
 
 - Core then listens on port 17644 of that adapter only, with TLS 1.2 or 1.3. It follows the adapter when its address changes. Only private IPv4 addresses are offered and only private callers are accepted.
 - The certificate is self-signed and lasts until 2075. Its key lies in `network.dpapi`, protected like the owner credential. Clients pin it.
-- The owner credential and local tokens are refused there. Paired devices never reach settings, routines, devices or pairing. The power scope cannot be granted, because Agent asks for approval at the PC.
+- The owner credential and local tokens are refused there. Paired devices never reach settings, routines, devices or pairing. The power scope cannot be granted, because Agent asks for approval at the PC. The sleep scope can: it allows system.sleep and nothing else, without a question at the PC.
 - An installation in Program Files adds a firewall rule for this program and port, for the local subnet on private networks. Elsewhere Windows asks when access is first turned on. On a network that Windows treats as public the firewall keeps devices out, and the window says so.
 
-### Pairing
+### Pairing with a click
+
+1. The device chooses a nonce of 32 random bytes as hex and sends `POST /v1/pair/request` with `{"name":"Tablet","commitment":"<SHA-256 of the nonce's hex text>"}`. The reply is `{"request":"<64 hex>","nonce":"<64 hex>"}`.
+2. It sends `POST /v1/pair/confirm` with `{"request":"…","nonce":"<its own nonce>"}`. Agent now asks on the PC whether to allow it, with six digits. The device computes the same digits and shows them.
+3. It sends `POST /v1/pair/result` with `{"request":"…"}` about once a second. The reply is `{"status":"waiting"}`, then once `{"status":"ok","id":"tablet-…","token":"<64 hex>","scopes":[…]}`, or 403 `declined`. `POST /v1/pair/cancel` takes the question back.
+
+The digits are the first 32 bits of an HMAC-SHA256, modulo 1000000, with leading zeros. The key is the device's nonce. The message is `luma-pair-number-v1`, F, Core's nonce and the name, joined with line feeds. F is the certificate's SHA-256 as below, and the device accepts no other certificate from step 2 on. For checking an implementation: key `bb`, F `aa`, Core's nonce `cc` and name `Tablet` give `609829`.
+
+Equal digits mean that nobody sits between the two. The device has settled its nonce before it sees Core's, so somebody in between cannot try until the digits fit. The question stays for 90 seconds, one at a time. After a no, or no answer, the next one has to wait 30 seconds, then 60, up to an hour, with 429 `ask_later` and `retry_in`. Allow gives every scope except scripts and power.
+
+`DELETE /v1/self` removes the device that sends it.
+
+### Pairing with a code
 
 The owner sends `POST /v1/remote/pairing` with `{"scopes":["read","media"]}` and receives `{"code":"7K3M-Q2ZD-81VX","expires_in":300}`. The code has 60 random bits, works once, and ends after five wrong tries. The device then
 
@@ -94,6 +108,10 @@ Somebody between the two shows the device another certificate, so neither proof 
 
 `state.host` has the PC's name, the API version and, while access is on, `wake` with the hardware and broadcast addresses for Wake-on-LAN. A device keeps those for when Core is not there.
 
+While access is on, Core also sends `luma-core 1 F` to the broadcast address on UDP port 17644 every ten seconds. Some network cards wake a sleeping PC for any connection attempt, so a device that has heard this should stop trying when it no longer does, and wait for the next one. The message proves nothing. Only the certificate does.
+
+`GET /v1/icon/{name}` returns `{"name":"…","png":"<base64>"}`, the icon of the program in front or of the running game, by its name in `state.foreground` or `state.game`. Nothing else can be asked for.
+
 ## Commands and state
 
 Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\System32\\notepad.exe"}`. Only local absolute executable paths are accepted. Approve trusted binaries only. No user arguments, scripts, URIs or working directory overrides are accepted. Use the same keys for games with a direct executable. Launcher-mediated games may require their own launcher integration.
@@ -109,6 +127,7 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | lighting | `{"op":"lighting.settings"}` | Open the light settings in Luma's lighting panel. `shell_unavailable` when the shell is not running |
 | media | `{"op":"media.toggle"}` | System media key. Also media.previous and media.next |
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
+| sleep | `{"op":"system.sleep","confirm":true}` | Only this command, and without the question at the PC. The device should ask instead |
 
 scripts.json lies beside apps.json. The owner writes the program and every argument, a request only names the entry:
 

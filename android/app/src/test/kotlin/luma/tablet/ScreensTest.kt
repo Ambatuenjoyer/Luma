@@ -32,7 +32,7 @@ class ScreensTest {
     private val hub get() = Hub(ApplicationProvider.getApplicationContext(), Store(ApplicationProvider.getApplicationContext(), Plain))
 
     private val state = Json.parseToJsonElement("""{
-        "host":{"name":"Sample PC"},"uptime":15000,"game":"sample.exe","outputs_at":1,
+        "host":{"name":"Sample PC"},"uptime":15000,"game":"sample.exe","foreground":"firefox","outputs_at":1,
         "modules":{"agent":"ready","frames":"ready"},
         "hardware":{"at":$now,"cpu":{"percent":34.2,"temperature":null},"memory":{"used":15400000000,"total":34000000000},
           "gpu":{"percent":91,"temperature":68,"memory_used":7900000000,"memory_total":12800000000}},
@@ -53,7 +53,7 @@ class ScreensTest {
         "frames":[${(0..90).joinToString { """{"fps":${if (it in 55..62) 80 else 112 + it * 7 % 17},"low":${if (it in 55..62) 52 else 76 + it * 5 % 12}}""" }}],"fps":"ready"
     }""")
     private val games = listOf("Sample game", "Second game", "A game with a rather long name in the list", "Another", "One more").mapIndexed { i, n -> Key(n, "device-gamepad-2", "game.launch", "steam-$i") }
-    private val scopes = setOf("read", "apps", "media", "lighting", "display", "audio")
+    private val scopes = setOf("read", "apps", "media", "lighting", "display", "audio", "sleep")
 
     private fun paired(status: Status = Status.Online) = hub.run {
         store.pairing = Pairing("192.168.1.20", "tablet-1", "x", "y", this@ScreensTest.scopes, "Sample PC", "0123456789ab", "192.168.1.255")
@@ -78,7 +78,7 @@ class ScreensTest {
     }
 
     @Test fun home() = picture("home") { Everything(paired(), Tab.Home, Quiet.No) {} }
-    @Test fun homeAsleep() { picture("home-asleep") { Everything(paired(Status.Offline), Tab.Home, Quiet.No) {} }; rule.onNodeWithText("Wake PC").assertIsEnabled(); rule.onNodeWithText("34%").assertDoesNotExist() }
+    @Test fun homeAsleep() { picture("home-asleep") { Everything(paired(Status.Offline), Tab.Home, Quiet.No) {} }; rule.onAllNodesWithText("Wake PC").run { assertCountEquals(2); get(0).assertIsEnabled(); get(1).assertIsEnabled() }; rule.onNodeWithText("34%").assertDoesNotExist() }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {
         picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
@@ -97,5 +97,40 @@ class ScreensTest {
     @Test fun settings() = picture("settings") { Everything(paired(), Tab.Settings, Quiet.No) {} }
     @Test fun pairing() = picture("pairing") { Everything(hub.also { it.forget() }, Tab.Home, Quiet.No) {} }
     @Test fun rest() = picture("rest") { Everything(paired(), Tab.Home, Quiet.Rest) {} }
+    @Test fun showcase() = picture("showcase") { Everything(paired(), Tab.Home, Quiet.Show) {} }
+    /** With a picture as wide as Steam's, and the layout the other way round. */
+    @Test fun showcaseWithArt() {
+        val art = Bitmap.createBitmap(1920, 620, Bitmap.Config.ARGB_8888).also { b ->
+            val p = android.graphics.Paint().apply { shader = android.graphics.LinearGradient(0f, 0f, 1920f, 620f, intArrayOf(0xFF2A6F97.toInt(), 0xFFE76F51.toInt(), 0xFFF4A261.toInt()), null, android.graphics.Shader.TileMode.CLAMP) }
+            android.graphics.Canvas(b).drawPaint(p)
+        }
+        File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "covers").run { mkdirs(); File(this, "0-wide.jpg").outputStream().use { art.compress(Bitmap.CompressFormat.JPEG, 90, it) } }
+        val hub = paired().also { it.save(Options(covers = true)) }
+        rule.setContent { WithIcons { CompositionLocalProvider(LocalNow provides { now }) { Box(Modifier.background(Ground)) { Showcase(hub, now / 60_000) } } } }
+        rule.waitUntil(5000) { hub.covers.ready("steam-0 wide") != null }
+        rule.waitForIdle(); snap("showcase-art")
+    }
+    @Test fun sleepAsksFirst() {
+        val hub = paired()
+        picture("home") { Everything(hub, Tab.Home, Quiet.No) {} }
+        rule.onNodeWithContentDescription("Sleep PC").performClick(); rule.mainClock.advanceTimeBy(500)
+        assertTrue(hub.sleepy); snap("sleep")
+        rule.onNodeWithText("Cancel").performClick(); assertFalse(hub.sleepy)
+    }
+    @Test fun idle() {
+        val min = 60_000L
+        assertEquals(listOf(Quiet.No, Quiet.Show, Quiet.Show, Quiet.Rest), listOf(4, 5, 59, 60).map { quiet(it * min, 5 * min, true, true, false) })
+        assertEquals("a game keeps its picture", Quiet.Show, quiet(300 * min, 5 * min, true, true, true))
+        assertEquals("nothing to show", Quiet.Rest, quiet(5 * min, 5 * min, true, false, false))
+        assertEquals(listOf(Quiet.Dim, Quiet.Rest), listOf(5, 10).map { quiet(it * min, 5 * min, false, true, true) })
+        assertEquals("never", Quiet.No, quiet(900 * min, 0, true, true, true))
+    }
+    @Test fun subjects() {
+        fun of(text: String) = subject(Json.parseToJsonElement(text), games)
+        assertEquals(Subject("Sample game", "x.exe", "steam-0", true), of("""{"game":"x.exe","play":{"name":"Sample Game!"}}""")!!.copy(title = "Sample game"))
+        assertEquals(Subject("Right", "x", "steam-9", true), of("""{"game":"x","playing":{"title":"Right","id":"steam-9"},"play":{"name":"Wrong"}}"""))
+        assertEquals(Subject("Firefox", "firefox", null, false), of("""{"game":null,"foreground":"firefox"}"""))
+        assertNull(of("""{"game":null,"foreground":null}"""))
+    }
     @Test @Config(qualifiers = "w712dp-h1138dp-port-360dpi") fun upright() = picture("home-upright") { Everything(paired(), Tab.Home, Quiet.No) {} }
 }

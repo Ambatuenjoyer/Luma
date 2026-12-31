@@ -137,8 +137,23 @@ async fn revoke(
     if !commands::valid_id(&id) {
         return reject(StatusCode::BAD_REQUEST, "invalid_id");
     }
-    let key = id.clone();
-    if !matches!(
+    if !remove(&core, id).await {
+        return reject(StatusCode::NOT_FOUND, "unknown_device");
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// A device that is unpaired on its own side cleans up here as well.
+async fn leave(State(core): State<Core>, Extension(client): Extension<Client>) -> Response {
+    if client.id == "$owner" || !remove(&core, client.id).await {
+        return reject(StatusCode::BAD_REQUEST, "invalid_id");
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn remove(core: &Core, key: String) -> bool {
+    let id = key.clone();
+    let gone = matches!(
         core.store
             .run(move |db| {
                 let tx = db.transaction()?;
@@ -149,19 +164,35 @@ async fn revoke(
             })
             .await,
         Ok(1)
-    ) {
-        return reject(StatusCode::NOT_FOUND, "unknown_device");
+    );
+    if gone {
+        core.change("device.revoked", json!(id), |_| {});
     }
-    core.change("device.revoked", json!(id), |_| {});
-    StatusCode::NO_CONTENT.into_response()
+    gone
+}
+
+/// The picture of the program in front or of the running game, for a device to show large.
+async fn icon(State(core): State<Core>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let state = core.snapshot()["state"].clone();
+    let pid = ["game", "foreground"].iter().find(|k| state[**k] == name.as_str())
+        .and_then(|k| state[format!("{k}_pid")].as_u64()).filter(|p| *p > 0);
+    let Some(pid) = pid else {
+        return reject(StatusCode::NOT_FOUND, "not_running");
+    };
+    match tokio::time::timeout(Duration::from_secs(5), agent(json!({"op":"app.icon","pid":pid}))).await {
+        Ok(Ok(reply)) if reply["png"].is_string() => Json(json!({"name":name,"png":reply["png"]})).into_response(),
+        _ => reject(StatusCode::NOT_FOUND, "no_icon"),
+    }
 }
 
 async fn command(
     State(core): State<Core>,
     Extension(client): Extension<Client>,
-    Json(cmd): Json<commands::Command>,
+    Json(mut cmd): Json<commands::Command>,
 ) -> Response {
-    if !client.permits(cmd.op.info().1) {
+    // Sleep loses nothing, so it can be given on its own. Everybody else is asked about at the PC.
+    cmd.approved = cmd.op == commands::Op::Sleep && client.scopes.iter().any(|s| s == "sleep");
+    if !cmd.approved && !client.permits(cmd.op.info().1) {
         return reject(StatusCode::FORBIDDEN, "missing_scope");
     }
     if !cmd.valid() {
@@ -261,6 +292,8 @@ pub fn router(core: Core) -> Router {
         .route("/v1/commands",get(||async{Json(commands::catalog())}).post(command))
         .route("/v1/devices",post(pair))
         .route("/v1/devices/{id}",delete(revoke))
+        .route("/v1/self",delete(leave))
+        .route("/v1/icon/{name}",get(icon))
         .route("/v1/events",get(stream))
         .route("/v1/games",get(||async{
             tokio::task::spawn_blocking(games::list).await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)

@@ -1,9 +1,11 @@
 package luma.tablet
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonElement
@@ -38,6 +40,20 @@ class Hub(val context: Application, val store: Store) {
     /** Since when the tablet tries to wake the PC. */
     var waking by mutableLongStateOf(0L)
 
+    /** The question that is open on the PC, and why the last one led to nothing. */
+    var asked by mutableStateOf<Asked?>(null)
+        private set
+    var asking by mutableStateOf(false); private set
+    var refusal by mutableStateOf<LinkError?>(null)
+    private var question: Job? = null
+    /** Whether somebody has to say yes to sleep first. */
+    var sleepy by mutableStateOf(false)
+    var icon by mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null); private set
+    // Without this many tablets drop what is sent to everybody, such as the PC's call that it is awake.
+    private val calls by lazy {
+        runCatching { (context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createMulticastLock("luma").apply { setReferenceCounted(false) } }.getOrNull()
+    }
+
     val scopes get() = pairing?.scopes.orEmpty()
     val covers = Covers(context)
 
@@ -48,8 +64,9 @@ class Hub(val context: Application, val store: Store) {
     fun show(on: Boolean) {
         visible = on
         following?.cancel(); following = null
-        val pair = pairing ?: return
-        if (!on) return
+        val pair = pairing
+        if (!on || pair == null) { calls?.release(); return }
+        calls?.acquire()
         following = scope.launch {
             val own = link?.takeIf { it.core.pairing.id == pair.id } ?: Link(pair) { next -> scope.launch { remember(next) } }.also { link = it }
             launch(Dispatchers.Default) { own.run() }
@@ -87,10 +104,37 @@ class Hub(val context: Application, val store: Store) {
         (link ?: throw LinkError("unreachable")).core.get("activity/report?days=$days" + (game?.let { "&game=" + android.net.Uri.encode(it) } ?: ""))
 
     fun retry() { link?.retry() }
+    fun touched() { link?.touched() }
+
+    /** The program's own icon from the PC, for what Steam has no picture of. */
+    suspend fun fetchIcon(app: String) {
+        if (icon?.first == app) return
+        val text = runCatching { link?.core?.get("icon/" + android.net.Uri.encode(app)) }.getOrNull()["png"].text ?: return
+        val data = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)?.let { icon = app to it.asImageBitmap() }
+    }
+
+    /** Sleep needs a yes on the tablet, and once the right for it from the PC. */
+    fun sleepPc() {
+        sleepy = false
+        val own = link ?: return
+        if ("sleep" !in scopes) return askPc(own.core.pairing.address)
+        val key = simple.last()
+        if (key in busy) return
+        busy += key
+        scope.launch {
+            try {
+                own.core.run(key.command)
+                own.slept()
+                note = Note("The PC is going to sleep", true)
+            } catch (e: LinkError) { note = Note("Sleep: ${words(e.code)}", false) } finally { busy -= key }
+        }
+    }
 
     fun press(key: Key) {
         if (key in busy) return
         if (key.op == "wake") return wakePc()
+        if (key.op == "system.sleep") { sleepy = true; return }
         val core = link?.core ?: return
         busy += key
         scope.launch {
@@ -109,6 +153,7 @@ class Hub(val context: Application, val store: Store) {
         val pair = pairing ?: return
         val mac = pair.mac ?: run { note = Note(words("no_address"), false); return }
         waking = System.currentTimeMillis()
+        note = null
         scope.launch {
             // The first packets can be lost while the network itself wakes up.
             repeat(6) {
@@ -140,19 +185,39 @@ class Hub(val context: Application, val store: Store) {
         }
     }
 
-    suspend fun pairWith(address: String, code: String) {
+    private fun label(): String {
         val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL ?: "Tablet"
         // Core takes up to 64 bytes.
-        val label = name.filter { !it.isISOControl() }.trim().take(20).trim().ifEmpty { "Tablet" }.let { if (it.toByteArray().size > 64) "Tablet" else it }
-        val next = pair(address, code, label)
+        return name.filter { !it.isISOControl() }.trim().take(20).trim().ifEmpty { "Tablet" }.let { if (it.toByteArray().size > 64) "Tablet" else it }
+    }
+
+    suspend fun pairWith(address: String, code: String) = accept(pair(address, code, label()))
+
+    private fun accept(next: Pairing) {
         forget()
         store.pairing = next; pairing = next
         show(visible)
     }
 
+    /** Shows the question on the PC. When it already knows this tablet, the old pairing ends only after a yes. */
+    fun askPc(address: String) {
+        if (asking) return
+        asking = true; refusal = null
+        question = scope.launch {
+            try { accept(ask(address, label()) { scope.launch { if (asking) asked = it } }) }
+            catch (e: LinkError) {
+                refusal = e
+                if (pairing != null) note = Note(words(e.code), false)
+            } finally { asked = null; asking = false }
+        }
+    }
+    fun stopAsking() { question?.cancel() }
+
     fun forget() {
         following?.cancel(); following = null
-        link?.close(); link = null
+        // The PC should not keep a device that nobody uses. If it is not there, it can be removed on the PC.
+        link?.let { old -> scope.launch { runCatching { old.core.leave() }; old.close() } }
+        link = null; icon = null; sleepy = false
         store.pairing = null; pairing = null
         seen = Seen(); games = null; scripts = emptyList(); waking = 0
     }
