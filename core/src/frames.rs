@@ -194,37 +194,25 @@ impl Mean {
     }
 }
 
-async fn play(core: &Core, name: &str, pid: u32, path: Option<&std::path::Path>, leash: &Leash) -> Result<()> {
-    let app = activity::key(name);
-    let start = now();
-    let (key, begin) = (app.clone(), start);
-    let id = core
-        .store
-        .run(move |db| {
-            db.execute("INSERT INTO plays(app,start,end,windows) VALUES(?,?,?,0)", params![key, begin, begin])?;
-            Ok(db.last_insert_rowid())
-        })
-        .await?;
+type Rows = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
 
-    let mut child = None;
-    if let Some(path) = path {
-        // Display tracking stays on: without it games on Vulkan and OpenGL are not seen.
-        let mut start = command(path);
-        start.args(["--process_id", &pid.to_string(), "--output_stdout", "--v1_metrics", "--no_console_stats", "--no_track_input",
-            "--no_track_gpu", "--terminate_on_proc_exit", "--stop_existing_session", "--session_name", SESSION]);
-        match start.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-            Ok(process) => {
-                leash.hold(&process);
-                child = Some(process);
-            }
-            Err(e) => {
-                tracing::warn!(error=%e,"PresentMon did not start");
-                status(core, "failed");
-            }
-        }
+fn reader(core: &Core, path: &std::path::Path, pid: u32, leash: &Leash, display: bool) -> (Option<tokio::process::Child>, Option<Rows>) {
+    let mut start = command(path);
+    start.args(["--process_id", &pid.to_string(), "--output_stdout", "--v1_metrics", "--no_console_stats", "--no_track_input",
+        "--no_track_gpu", "--terminate_on_proc_exit", "--stop_existing_session", "--session_name", SESSION]);
+    if !display {
+        start.arg("--no_track_display");
     }
-    let mut rows = child.as_mut().and_then(|c| c.stdout.take()).map(|o| BufReader::new(o).lines());
-    if let Some(errors) = child.as_mut().and_then(|c| c.stderr.take()) {
+    let mut child = match start.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            tracing::warn!(error=%e,"PresentMon did not start");
+            status(core, "failed");
+            return (None, None);
+        }
+    };
+    leash.hold(&child);
+    if let Some(errors) = child.stderr.take() {
         let core = core.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(errors).lines();
@@ -239,6 +227,26 @@ async fn play(core: &Core, name: &str, pid: u32, path: Option<&std::path::Path>,
             }
         });
     }
+    let rows = child.stdout.take().map(|o| BufReader::new(o).lines());
+    (Some(child), rows)
+}
+
+async fn play(core: &Core, name: &str, pid: u32, path: Option<&std::path::Path>, leash: &Leash) -> Result<()> {
+    let app = activity::key(name);
+    let start = now();
+    let (key, begin) = (app.clone(), start);
+    let id = core
+        .store
+        .run(move |db| {
+            db.execute("INSERT INTO plays(app,start,end,windows) VALUES(?,?,?,0)", params![key, begin, begin])?;
+            Ok(db.last_insert_rowid())
+        })
+        .await?;
+
+    // Display tracking comes first: without it games on Vulkan and OpenGL are not seen.
+    let (mut child, mut rows) = path.map(|p| reader(core, p, pid, leash, true)).unwrap_or_default();
+    let mut display = true;
+    let mut silent = 0; // Windows in front without a single row so far.
 
     let mut columns = None;
     let mut window = std::collections::HashMap::<String, Times>::new();
@@ -277,6 +285,15 @@ async fn play(core: &Core, name: &str, pid: u32, path: Option<&std::path::Path>,
                 let state = &frame["state"];
                 // In the background many games slow down on purpose.
                 let front = state["foreground_pid"].as_u64() == Some(pid as u64) || state["foreground"].as_str() == Some(name);
+                // On some virtual screens no picture is ever confirmed as shown, and then none is reported either.
+                // So both ways take turns until one delivers.
+                silent += u32::from(running && front && child.is_some() && columns.is_none());
+                if let Some(path) = path.filter(|_| silent == 3) {
+                    silent = 0;
+                    display = !display;
+                    if let Some(mut old) = child.take() { let _ = old.kill().await; }
+                    (child, rows) = reader(core, path, pid, leash, display);
+                }
                 let busiest = std::mem::take(&mut window).into_values().max_by_key(|t| t.count);
                 let mut rate = None;
                 if let Some(times) = busiest.filter(|t| running && front && t.count > 5) {
