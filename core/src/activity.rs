@@ -711,6 +711,17 @@ pub struct Ask {
     game: Option<String>,
 }
 
+/// Everything the panel shows.
+pub async fn overview(core: &Core, days: u32, game: Option<String>) -> Result<Value> {
+    let mut out = core.store.run(move |db| report(db, days, game.map(|g| key(&g)), now())).await?;
+    let state = core.snapshot()["state"].clone();
+    out["now"] = running(core, &state);
+    out["hardware"] = state["hardware"].clone();
+    out["play"] = state["play"].clone();
+    out["fps"] = state["modules"]["frames"].clone();
+    Ok(out)
+}
+
 pub fn routes() -> axum::Router<Core> {
     use axum::{extract::{Query, State}, http::StatusCode, routing::get, Json};
     axum::Router::new()
@@ -727,17 +738,7 @@ pub fn routes() -> axum::Router<Core> {
             }
             // Whoever looks at this wants the next answer to be fresh.
             c.wake.0.notify_one();
-            let mut out = c
-                .store
-                .run(move |db| report(db, days, ask.game.map(|g| key(&g)), now()))
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let state = c.snapshot()["state"].clone();
-            out["now"] = running(&c, &state);
-            out["hardware"] = state["hardware"].clone();
-            out["play"] = state["play"].clone();
-            out["fps"] = state["modules"]["frames"].clone();
-            Ok(Json(out))
+            overview(&c, days, ask.game).await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
         }))
 }
 

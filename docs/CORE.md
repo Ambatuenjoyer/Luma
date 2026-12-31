@@ -57,6 +57,7 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /activity/history | read | Months and years, from Luma Server. See below |
 | GET, PUT or DELETE /server | owner | Connection to Luma Server: state, connect with `{"address":"192.168.1.5","code":"…"}`, or disconnect |
 | POST /server/send | owner | Send now instead of within five minutes |
+| POST /pass | read, paired devices only | Access of its own to Luma Server, for the time in which the PC is away. See below |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
 | DELETE /self | any device | Remove itself |
@@ -221,6 +222,14 @@ To connect, copy the line `luma-server ADDRESS:17645 CODE` from the log of the c
 `GET /server` returns `connected`, `address`, `last` (the last time everything was sent), `waiting` (rows still to send) and `error`, which is null, `server_unreachable` or `access_ended`. A failed PUT returns 400 `invalid_address_or_code`, or 502 with `wrong_or_used_code`, `not_a_luma_server` or `server_unreachable`.
 
 `GET /activity/history?days=365` passes on what the server makes of 1 to 3660 days: `bars` with the time per day, week or month and the games in it, the time of the same span before, `apps` with both times, and `findings`. It answers 404 `no_server` or 502 `server_unreachable`, and repeats an answer for up to a minute. The **History** tab of the panel shows it.
+
+### For tablets while the PC is away
+
+The state's `server` holds `address` and `pin` of the connected server, or null. A paired device with `read` gets access to it with `POST /pass`, which returns `address`, `pin` (the SHA-256 of the certificate to accept) and `token`. It fails with 404 `no_server`, or 502 `server_unreachable` or `server_too_old`. A later pass replaces the token before it.
+
+With that a device can read the history, read what Core last said about this PC, and have the server wake it. It cannot read other PCs or write anything. Core tells the server which devices are still paired with `read`, and the server turns away all others. That happens every five minutes and when a device is removed. While the server is unreachable a removed device keeps its access there until Core reaches it again.
+
+Every five minutes, and before Luma's own sleep command, Core leaves with the server: the name of the PC, the readings of its hardware, the program in front, the running game, the address for Wake-on-LAN, and the activity report of 1, 7 and 30 days, which is up to 15 minutes old. It does so only while a device with `read` is paired. `GET /server` says `old` when the server has to be updated for this.
 
 A finding compares the last 14 days with the months before them, for programs, games and the temperature of the graphics card, and names the day the change probably began. That takes about six weeks of data. A new one is also reported once by Core like anything else that is unusual. It says that something changed, not why.
 

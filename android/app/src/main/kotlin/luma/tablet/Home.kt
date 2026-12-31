@@ -105,10 +105,43 @@ private fun Load(hub: Hub, modifier: Modifier) = Card(modifier) {
     }
 }
 
+/** What Luma Server still knows while the PC is away, with the time it is from. */
 @Composable
-private fun Playing(hub: Hub, modifier: Modifier, open: (Tab) -> Unit) = Card(modifier, "Playing now") {
+private fun ColumnScope.Before(past: Past) {
+    val now = ticking(60_000)
+    val state = past.state
+    val then = moment(past.at)
+    val day = then.toLocalDate().toEpochDay() - moment(now).toLocalDate().toEpochDay()
+    Words("Last seen " + when (day) { 0L -> "today"; -1L -> "yesterday"; else -> then.format(date) } + ", " + then.format(hours), 22.sp, lines = 2)
+    val name = gameName(state)
+    val doing = name?.let { "Playing $it" } ?: state["front"]["title"].text?.let { "$it was in front" }
+    if (doing != null) { Spacer(Modifier.height(4.dp)); Words(doing, 15.sp, Soft) }
+    val week = past.reports["7"]
+    // The days are those of the last contact. Only that same day is still today.
+    val last = week["daily"].items.lastOrNull()
+    if (last != null) {
+        Spacer(Modifier.height(22.dp))
+        Row(Modifier.fillMaxWidth()) {
+            for ((label, seconds) in listOf((if (day == 0L) "Today" else "That day") to last["seconds"].long, "In games" to last["games"].long, "7 days" to week["daily"].items.sumOf { it["seconds"].long ?: 0 })) Column(Modifier.weight(1f)) {
+                Words(label, 13.sp, Soft); Spacer(Modifier.height(2.dp)); Words(if (seconds == null || seconds == 0L) "–" else time(seconds), 20.sp)
+            }
+        }
+    }
+    val games = week["games"].items.sortedByDescending { it["last"].long ?: 0 }.take(4)
+    if (games.isNotEmpty()) {
+        Spacer(Modifier.height(24.dp)); Words("Played last", 13.sp, Soft); Spacer(Modifier.height(4.dp))
+        for (g in games) Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+            Words(g["title"].text ?: "", 16.sp, modifier = Modifier.weight(1f)); Words(ago(now - (g["last"].long ?: now)), 14.sp, Soft)
+        }
+    }
+}
+
+@Composable
+private fun Playing(hub: Hub, modifier: Modifier, open: (Tab) -> Unit) = Card(modifier, if (hub.seen.status != Status.Online && hub.past != null) "Before the PC went away" else "Playing now") {
     val state = hub.seen.state.takeIf { hub.seen.status == Status.Online }
     val name = gameName(state)
+    val past = hub.past
+    if (state == null && past != null) return@Card Before(past)
     if (name == null) {
         Column(Modifier.weight(1f).fillMaxWidth(), Arrangement.Center, Alignment.CenterHorizontally) {
             Icon("device-gamepad-2", 44.dp, Faint)

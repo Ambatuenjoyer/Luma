@@ -277,7 +277,7 @@ namespace GoveeDreamView
             }
             string error = TextOf(now, "error"), last = TextOf(now, "last"), waiting = TextOf(now, "waiting");
             rows.Add(Item("text", "", "Address", TextOf(now, "address")));
-            rows.Add(Item("text", "", "Server", error == "access_ended" ? "ended the access" : error != "" ? "not reachable" : last == "" ? "connecting" : "connected"));
+            rows.Add(Item("text", "", "Server", error == "access_ended" ? "ended the access" : error != "" ? "not reachable" : last == "" ? "connecting" : Flag(now, "old") ? "connected, needs an update" : "connected"));
             rows.Add(Item("text", "", "Last sent", last == "" ? "not since the start" : DateTimeOffset.FromUnixTimeMilliseconds(Convert.ToInt64(now["last"])).ToLocalTime().ToString("t")));
             rows.Add(Item("text", "", "Still to send", waiting == "0" ? "nothing" : waiting == "1" ? "1 entry" : waiting + " entries"));
             if (error == "access_ended") Warning = "Disconnect, then connect again with a new line from its log.";

@@ -53,6 +53,10 @@ class ScreensTest {
         "plays":[{"start":${now - 5000000},"seconds":5000,"typical":121,"low":84,"temperature":68},{"start":${now - 100000000},"seconds":9000,"typical":64,"low":31,"temperature":84},{"start":${now - 200000000},"seconds":900,"typical":null,"low":null,"temperature":null}],
         "frames":[${(0..90).joinToString { """{"fps":${if (it in 55..62) 80 else 112 + it * 7 % 17},"low":${if (it in 55..62) 52 else 76 + it * 5 % 12}}""" }}],"fps":"ready"
     }""")
+    private val history = Json.parseToJsonElement("""{"known":400,"unit":"month","now":{"seconds":4700000,"games":2400000},"before":{"seconds":4100000,"games":1},
+        "bars":[${(1..12).joinToString { """{"day":"2026-%02d-01","seconds":${300000 + it * 70000 % 260000},"games":${90000 + it * 50000 % 170000}}""".format(it) }}],
+        "apps":[{"title":"Sample game","seconds":1900000,"before":710000},{"title":"Firefox","seconds":960000,"before":1400000},{"title":"Second game","seconds":0,"before":320000}],
+        "findings":[{"title":"Graphics card","text":"Reaches 77°C under load, was 67°C","since":"2026-12-19","open":true},{"title":"Discord","text":"Uses 1.4 GB of memory in the background, was 610 MB","since":"2026-11-02","open":false}]}""")
     private val games = listOf("Sample game", "Second game", "A game with a rather long name in the list", "Another", "One more").mapIndexed { i, n -> Key(n, "device-gamepad-2", "game.launch", "steam-$i") }
     private val scopes = setOf("read", "apps", "media", "lighting", "display", "audio", "sleep")
 
@@ -80,6 +84,18 @@ class ScreensTest {
 
     @Test fun home() = picture("home") { Everything(paired(), Tab.Home, Quiet.No) {} }
     @Test fun homeAsleep() { picture("home-asleep") { Everything(paired(Status.Offline), Tab.Home, Quiet.No) {} }; rule.onAllNodesWithText("Wake PC").run { assertCountEquals(2); get(0).assertIsEnabled(); get(1).assertIsEnabled() }; rule.onNodeWithText("34%").assertDoesNotExist() }
+    private fun away() = paired(Status.Offline).also { it.past = Past(now - 40_000_000, true, state, buildJsonObject { put("7", report); put("1", report) }) }
+    @Test fun homeWithServer() {
+        picture("home-away") { Everything(away(), Tab.Home, Quiet.No) {} }
+        rule.onNodeWithText("Last seen", substring = true).assertExists()
+        rule.onNodeWithText("34%").assertDoesNotExist()
+    }
+    @Test fun activityWithServer() {
+        picture("activity-away") { Everything(away(), Tab.Activity, Quiet.No) {} }
+        rule.onNodeWithText("The PC is away", substring = true).assertExists()
+        rule.onNodeWithText("Running when the PC was last seen").assertExists()
+    }
+    @Test fun activityHistory() = picture("activity-history") { ActivityScreen(paired(), history, 3) }
     @Test fun deck() = picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }
     @Test fun deckEdit() {
         picture("deck") { Everything(paired(), Tab.Deck, Quiet.No) {} }

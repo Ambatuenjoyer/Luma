@@ -195,6 +195,10 @@ try:
     status, tablet = pair(host, code, 'Test tablet')
     check(status == 200 and tablet['scopes'] == scopes, 'paired with the code, and Core proved itself')
     devices.append(tablet['id'])
+    c = Pinned(host, tablet['pin'])
+    status, reply = ask(c, 'POST', 'pass', token=tablet['token'])
+    c.close()
+    check(status == 404 and reply['error'] == 'no_server', 'there is no Luma Server to give access to')
     check(pair(host, code, 'Again')[0] == 403, 'a code works once')
     code = owner('POST', 'remote/pairing', {'scopes': ['read']})[1]['code']
     for _ in range(5):

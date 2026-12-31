@@ -65,12 +65,56 @@ class Pc:
                 'plays': [], 'frames': [], 'fps': 'ready', 'daily': [{'day': '2026-12-%d' % d, 'seconds': 3600, 'games': 600} for d in range(25, 32)]}
 
 
-def serve(pc):
+def identity():
+    """A new certificate: what the server needs of it, and its fingerprint."""
     folder = tempfile.mkdtemp()
     files = folder + '/cert.pem', folder + '/key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '30', '-subj', '/CN=Luma Core',
                     '-out', files[0], '-keyout', files[1]], check=True, capture_output=True)
-    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(files[0]).read())).hexdigest()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*files)
+    return context, hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(files[0]).read())).hexdigest()
+
+
+def keep(pc):
+    """A stand-in for Luma Server, which is there while the PC is not."""
+    context, pin = identity()
+    pc.woken, pc.passes = 0, set()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def reply(self, status, body=None):
+            if self.headers.get('Authorization', '').removeprefix('Bearer ') not in pc.passes:
+                status, body = 401, {'error': 'unauthorized'}
+            data = json.dumps(body).encode() if body is not None else b''
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path == '/v1/last':
+                return self.reply(200, {'name': 'Sample PC', 'at': now() - 60000, 'can_wake': True, 'body': {'state': pc.state, 'reports': {'1': pc.report(), '7': pc.report()}}})
+            self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
+
+        def do_POST(self):
+            pc.woken += self.path == '/v1/wake'
+            self.reply(204)
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        def handle_error(self, *_): pass
+        def finish_request(self, request, address):
+            with context.wrap_socket(request, server_side=True) as tls:
+                self.RequestHandlerClass(tls, address, self)
+
+    threading.Thread(target=Server(('0.0.0.0', PORT + 1), Handler).serve_forever, daemon=True).start()
+    pc.state['server'] = {'address': f'10.0.2.2:{PORT + 1}', 'pin': pin}
+
+
+def serve(pc):
+    context, pin = identity()
     prove = lambda *parts: hmac.new(pc.code.encode(), '\n'.join(parts).encode(), hashlib.sha256).hexdigest()
 
     class Handler(BaseHTTPRequestHandler):
@@ -121,7 +165,15 @@ def serve(pc):
                     self.reply(200, {'status': 'ok', 'id': 'tablet-2', 'token': token, 'scopes': ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep']})
                 else:
                     self.reply(200, {'status': 'waiting'})
-            elif self.known():
+            elif not self.known():
+                pass
+            elif self.path == '/v1/pass':
+                if 'server' not in pc.state:
+                    return self.reply(404, {'error': 'no_server'})
+                token = secrets.token_hex(32)
+                pc.passes.add(token)
+                self.reply(200, dict(pc.state['server'], token=token))
+            else:
                 self.reply(200, pc.run(body))
 
         def do_GET(self):
@@ -176,8 +228,6 @@ def serve(pc):
             finally:
                 tls.close()
 
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(*files)
     server = Server(('0.0.0.0', PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     def measure():
@@ -267,6 +317,7 @@ def ok(what): print('ok   ', what, flush=True)
 def main(apk):
     pc = Pc('7K3MQ2ZD81VX')
     server = serve(pc)
+    keep(pc)
     adb('install', '-r', apk)
     adb('shell', 'pm', 'clear', APP)
     adb('logcat', '-c', check=False)
@@ -325,6 +376,9 @@ def main(apk):
     tap('Activity')
     find('Sample app')
     ok('shows activity')
+    tap('History')
+    find('An older app')
+    ok('shows the long history from Luma Server')
     tap('Apps')
     find('Apps on this tablet'); find('Settings')
     ok("opens the way to the tablet's own apps")
@@ -363,8 +417,11 @@ def main(apk):
     if any('34%' in t for n in screen() for t in n[0]):
         raise SystemExit('FAILED old readings stay on the screen')
     ok('sees that the PC is gone, and shows no old readings')
+    find('Last seen', 90)
+    ok('shows from Luma Server what the PC did last')
     tap('Wake PC')
     find('Waking up')
+    wait(lambda: pc.woken, 'asks Luma Server to wake the PC as well')
     shot('waking')
     ok('sends the wake-up call without Core')
     if len(pc.commands) != count:

@@ -34,6 +34,8 @@ struct Link {
 struct Status {
     last: Option<i64>,
     error: Option<&'static str>,
+    /// The server is from before tablets could ask it.
+    old: bool,
 }
 
 pub struct Server {
@@ -42,6 +44,7 @@ pub struct Server {
     changed: Notify,
     status: Mutex<Status>,
     history: Mutex<Option<(Instant, u32, Value)>>,
+    reports: Mutex<Option<(Instant, Value)>>,
 }
 
 impl Server {
@@ -51,7 +54,11 @@ impl Server {
         };
         // A damaged file means connecting again. It is no reason for Core not to start.
         let link = read().unwrap_or_else(|e| { tracing::warn!(error=%e,"server access unreadable"); None });
-        Self { path, link: Mutex::new(link), changed: Notify::new(), status: Default::default(), history: Default::default() }
+        Self { path, link: Mutex::new(link), changed: Notify::new(), status: Default::default(), history: Default::default(), reports: Default::default() }
+    }
+
+    pub fn send_now(&self) {
+        self.changed.notify_one();
     }
 
     fn link(&self) -> Option<Link> {
@@ -354,9 +361,89 @@ async fn report(core: &Core, link: &Link) -> Result<()> {
     if new.is_empty() { Ok(()) } else { activity::announce(core, new).await }
 }
 
+// ---- For tablets, while this PC is away
+
+/// The devices of this PC that may look. Everybody else has no business at the server either.
+fn lookers(db: &Connection) -> Result<Vec<String>> {
+    Ok(db.prepare("SELECT id FROM network_clients JOIN clients USING(id) WHERE EXISTS(SELECT 1 FROM json_each(scopes) WHERE value='read') ORDER BY paired_at DESC LIMIT 100")?
+        .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What a tablet shows of a PC that is not there: the last readings and the panel's reports, with their time.
+async fn portrait(core: &Core, age: Duration) -> Result<Value> {
+    let kept = core.server.reports.lock().unwrap().as_ref().filter(|r| r.0.elapsed() < age).map(|r| r.1.clone());
+    let reports = match kept {
+        Some(reports) => reports,
+        None => {
+            let mut reports = json!({});
+            for days in [1, 7, 30] {
+                reports[days.to_string()] = activity::overview(core, days, None).await?;
+            }
+            *core.server.reports.lock().unwrap() = Some((Instant::now(), reports.clone()));
+            reports
+        }
+    };
+    let now_ = core.snapshot()["state"].clone();
+    let mut state = json!({"host":{"name":now_["host"]["name"]}});
+    for key in ["uptime", "game", "playing", "front", "foreground", "hardware"] {
+        state[key] = now_[key].clone();
+    }
+    Ok(json!({"at":now(),"wake":now_["host"]["wake"],"body":{"state":state,"reports":reports}}))
+}
+
+/// Keeps what tablets may ask the server for up to date. The reports take work, so they are made less often than sent.
+async fn show(core: &Core, link: &Link, age: Duration) -> Result<()> {
+    let devices = core.store.run(|db| lookers(db)).await?;
+    let mut line = Line::to(link).await?;
+    let (status, _) = line.ask("PUT", "/v1/devices", Some(&json!(devices))).await?;
+    core.server.status.lock().unwrap().old = matches!(status, 404 | 405);
+    if status == 404 || status == 405 {
+        return Ok(());
+    }
+    ensure!(status == 204, "the server answers {status}");
+    if devices.is_empty() {
+        return Ok(());
+    }
+    let (status, _) = line.ask("PUT", "/v1/last", Some(&portrait(core, age).await?)).await?;
+    ensure!(status == 204, "the server answers {status}");
+    Ok(())
+}
+
+pub async fn say_goodbye(core: &Core) -> Result<()> {
+    match core.server.link() {
+        Some(link) => show(core, &link, Duration::from_secs(300)).await,
+        None => Ok(()),
+    }
+}
+
+pub async fn pass(core: &Core, device: &str) -> Response {
+    let Some(link) = core.server.link() else {
+        return fail(StatusCode::NOT_FOUND, "no_server");
+    };
+    let work = async {
+        let mut line = Line::to(&link).await?;
+        line.ask("POST", &format!("/v1/devices/{device}"), None).await
+    };
+    match tokio::time::timeout(Duration::from_secs(8), work).await {
+        Ok(Ok((200, reply))) if reply["token"].is_string() => {
+            core.server.reports.lock().unwrap().take();
+            core.server.send_now(); // The first look at it should not come up empty.
+            Json(json!({"address":link.address,"pin":link.fingerprint,"token":reply["token"]})).into_response()
+        }
+        Ok(Ok((404 | 405, _))) => fail(StatusCode::BAD_GATEWAY, "server_too_old"),
+        _ => fail(StatusCode::BAD_GATEWAY, "server_unreachable"),
+    }
+}
+
+/// Tablets learn from the state which server it is, and ask for access of their own when it is a new one.
 fn tell(core: &Core, status: &str) {
-    if core.snapshot()["state"]["modules"]["server"] != status {
-        core.change("server.changed", json!(status), |s| s["modules"]["server"] = json!(status));
+    let server = core.server.link().map(|l| json!({"address":l.address,"pin":l.fingerprint})).unwrap_or_default();
+    let old = core.snapshot();
+    if old["state"]["modules"]["server"] != status || old["state"]["server"] != server {
+        core.change("server.changed", json!(status), |s| {
+            s["modules"]["server"] = json!(status);
+            s["server"] = server;
+        });
     }
 }
 
@@ -371,6 +458,11 @@ pub async fn watch(core: Core) -> Result<()> {
             continue;
         };
         let mut result = send_all(&core, &link).await;
+        if result.is_ok() {
+            if let Err(e) = show(&core, &link, Duration::from_secs(900)).await {
+                result = Err(e.into());
+            }
+        }
         // The server looks at new data every ten minutes, and what it looks for takes weeks.
         if matches!(result, Ok(true)) && asked.is_none_or(|a| a.elapsed() > Duration::from_secs(3600)) {
             asked = Some(Instant::now());
@@ -410,7 +502,7 @@ async fn status(State(core): State<Core>) -> Response {
     };
     let link = core.server.link();
     let status = core.server.status.lock().unwrap();
-    Json(json!({"connected":link.is_some(),"address":link.map(|l| l.address),"last":status.last,"waiting":waiting,"error":status.error})).into_response()
+    Json(json!({"connected":link.is_some(),"address":link.map(|l| l.address),"last":status.last,"waiting":waiting,"error":status.error,"old":status.old})).into_response()
 }
 
 #[derive(Deserialize)]
