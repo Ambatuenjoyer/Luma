@@ -25,15 +25,20 @@ class Fake:
             r = {'msg': {'cmd': 'devStatus', 'data': {'onOff': self.on, 'brightness': self.bri, 'color': dict(zip('rgb', self.rgb)), 'colorTemInKelvin': self.k}}}
             self.s.sendto(json.dumps(r).encode(), ('127.0.0.1', REPLY))
 
+hub = None
 def ask(raw=None, **q):
-    for _ in range(50):
+    end = time.time() + 20 # a build machine may scan the fresh program for seconds before it runs
+    while time.time() < end:
         try:
             with open(r'\\.\pipe\%s' % name, 'r+b', buffering=0) as p:
                 p.write(raw if raw is not None else json.dumps(q).encode())
                 return json.loads(p.read(65536))
         except OSError: time.sleep(.05)
-    raise SystemExit('pipe never answered')
+    raise SystemExit('pipe never answered, ' + ('the hub still runs' if hub.poll() is None else 'the hub ended with %d' % hub.returncode))
 
 a, b = Fake('127.0.0.2'), Fake('127.0.0.3')
 tmp = tempfile.mkdtemp(); store = os.path.join(tmp, 'lights.json')
-def start(): return subprocess.Popen([exe, '--hub', name, store, str(CONTROL), str(REPLY), a.ip, b.ip])
+def start():
+    global hub
+    hub = subprocess.Popen([exe, '--hub', name, store, str(CONTROL), str(REPLY), a.ip, b.ip])
+    return hub
