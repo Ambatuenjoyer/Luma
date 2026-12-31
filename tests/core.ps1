@@ -1,0 +1,183 @@
+# Run on a disposable Windows CI runner with both installed sign-in tasks active.
+$ErrorActionPreference = 'Stop'
+if (!$env:CI) { throw 'CI only' }
+Add-Type -AssemblyName System.Security
+$base = 'http://127.0.0.1:17643/v1'
+function Assert-True($ok, $what) {
+    if (!$ok) { throw "Core failed: $what" }
+    "ok    $what"
+}
+function Expect-Code($code, $request) {
+    try { & $request | Out-Null }
+    catch {
+        if ([int]$_.Exception.Response.StatusCode -eq $code) { return }
+        throw
+    }
+    throw "Expected HTTP $code"
+}
+function Send-Json($path,$body,$headers=$owner) {
+    Invoke-RestMethod "$base/$path" -Method Post -Body ($body | ConvertTo-Json -Depth 8 -Compress) -Headers $headers -ContentType 'application/json' -TimeoutSec 6
+}
+$homeDir = "$env:LOCALAPPDATA\Luma\core"
+for ($i=0; $i -lt 25; $i++) {
+    try {
+        $encrypted = [IO.File]::ReadAllBytes("$homeDir\owner.dpapi")
+        $token = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,'CurrentUser'))
+        $owner = @{Authorization="Bearer $token"}
+        $frame = Invoke-RestMethod "$base/state" -Headers $owner -TimeoutSec 2
+        if ($frame.state.quality -eq 'confirmed') { break }
+    } catch { }
+    Start-Sleep 1
+}
+if ($frame.state.quality -ne 'confirmed') {
+    Get-Content "$homeDir\core.log" -Tail 10 -ErrorAction SilentlyContinue
+    Get-Process luma* -ErrorAction SilentlyContinue
+    throw 'No Agent snapshot'
+}
+Assert-True ($frame.state.modules.lighting -eq 'ready') 'real Agent and lighting snapshot'
+Assert-True (@(Get-Process luma-core).Count -eq 1 -and @(Get-Process luma-agent).Count -eq 1) 'one Core and one Agent'
+$settings=Invoke-RestMethod "$base/settings" -Headers $owner
+Assert-True ($settings.output_interval_secs -eq 15) 'default output refresh'
+function Write-Settings($settings) {
+    Invoke-RestMethod "$base/settings" -Headers $owner -Method Put -ContentType 'application/json' -Body ($settings | ConvertTo-Json)
+}
+$settings.output_interval_secs=1
+Expect-Code 400 {Write-Settings $settings}
+$settings.output_interval_secs=20
+Write-Settings $settings
+Assert-True ((Invoke-RestMethod "$base/settings" -Headers $owner).output_interval_secs -eq 20) 'Core applies validated settings'
+Expect-Code 400 {Send-Json commands @{op='display.delete';id='TV Gaming'}}
+Expect-Code 400 {Send-Json commands @{op='display.bind_audio';id='TV Gaming'}}
+Expect-Code 400 {Send-Json commands @{op='display.apply';id=' TV Gaming '}}
+for($i=0;$i -lt 15;$i++){
+    $reply = Send-Json commands @{op='display.release'}
+    if ($reply.error -ne 'outputs_busy') {break}
+    Start-Sleep -Milliseconds 250
+}
+Assert-True ($reply.status -eq 'ok') 'release display persistence without changing hardware'
+$frame = Invoke-RestMethod "$base/state" -Headers $owner
+Assert-True ($null -ne $frame.state.outputs_at) 'display snapshot or explicit unavailable result'
+Assert-True ($frame.state.display.quality -in 'confirmed','unavailable') 'output observation quality'
+# The test runner may use a headless or synthetic display. Exercise the
+# native panel and real Core bridge without changing any system outputs.
+$signal=[Threading.EventWaitHandle]::OpenExisting('Local\Luma.Agent.v1.Displays')
+try { [void]$signal.Set() } finally { $signal.Dispose() }
+for($i=0;$i -lt 30;$i++){
+    $window=(Get-Process luma-agent).MainWindowTitle
+    if($window -eq 'Luma Displays'){break}
+    Start-Sleep -Milliseconds 250
+}
+Assert-True ($window -eq 'Luma Displays') 'Agent opens native displays window'
+[void](Get-Process luma-agent).CloseMainWindow()
+Expect-Code 401 {Invoke-RestMethod "$base/state"}
+Expect-Code 403 {Invoke-RestMethod "$base/state" -Headers @{Authorization="Bearer $token";Origin="http://example.test"}}
+Expect-Code 400 {Send-Json commands @{op='system.shutdown'}}
+Expect-Code 422 {Send-Json commands @{op='shell';command='noop'}}
+$reply = Send-Json commands @{op='app.launch';id='not-approved'}
+Assert-True ($reply.error -eq 'not_approved') 'no arbitrary application path'
+$device = Send-Json devices @{id='ci-reader';scopes=@('read')}
+$reader = @{Authorization="Bearer $($device.token)"}
+Expect-Code 403 {Invoke-RestMethod "$base/settings" -Headers $reader}
+Expect-Code 403 {Send-Json commands @{op='display.apply';id='TV Gaming'} $reader}
+Expect-Code 403 {Send-Json commands @{op='audio.select';id='test'} $reader}
+Expect-Code 403 {Send-Json commands @{op='media.next'} $reader}
+$socket = New-Object Net.WebSockets.ClientWebSocket
+$socket.Options.SetRequestHeader('Authorization',$reader.Authorization)
+$deadline = New-Object Threading.CancellationTokenSource
+$deadline.CancelAfter(10000)
+function Receive-Frame {
+    $buffer = New-Object byte[] 262144
+    $segment = [ArraySegment[byte]]::new($buffer)
+    $result = $socket.ReceiveAsync($segment,$deadline.Token).GetAwaiter().GetResult()
+    if (!$result.EndOfMessage) { throw 'Incomplete frame' }
+    [Text.Encoding]::UTF8.GetString($buffer,0,$result.Count) | ConvertFrom-Json
+}
+try {
+    $socket.ConnectAsync('ws://127.0.0.1:17643/v1/events',$deadline.Token).GetAwaiter().GetResult() | Out-Null
+    $start = Receive-Frame
+    Assert-True ($start.event -eq 'snapshot') 'WebSocket initial state'
+    $reply = Send-Json commands @{op='lighting.apply';id='unknownscene'}
+    Assert-True ($reply.status -eq 'failed') 'unknown scene rejected by lighting engine'
+    do { $event = Receive-Frame } until ($event.event -eq 'command.finished')
+    Assert-True ($event.revision -gt $start.revision) 'ordered WebSocket event'
+} finally { $socket.Dispose(); $deadline.Dispose() }
+Invoke-RestMethod "$base/devices/ci-reader" -Method Delete -Headers $owner
+Expect-Code 401 {Invoke-RestMethod "$base/state" -Headers $reader}
+Send-Json routines @{id='ci';trigger='manual';steps=@(@{op='lighting.apply';id='missing'})}
+Assert-True ((Invoke-RestMethod "$base/routines" -Headers $owner)[0].id -eq 'ci') 'routine persisted'
+Send-Json routines/ci/run @{}
+Invoke-RestMethod "$base/routines/ci" -Method Delete -Headers $owner
+Invoke-RestMethod "$base/activity" -Headers $owner | Out-Null
+@{'ci-ok'=@{path="$env:SystemRoot\System32\whoami.exe"};'ci-bad'=@{path="$env:SystemRoot\System32\whoami.exe";args=@('/nonsense')}} |
+    ConvertTo-Json -Depth 4 | ForEach-Object { [IO.File]::WriteAllText("$homeDir\scripts.json",$_) }
+Assert-True ((Send-Json commands @{op='script.run';id='ci-ok'}).status -eq 'ok') 'approved script'
+$reply=Send-Json commands @{op='script.run';id='ci-bad'}
+Assert-True ($reply.error -eq 'script_failed' -and $reply.detail -ne 0) 'exit code of a failed script'
+python "$PSScriptRoot\remote.py" $token | Out-Host
+if ($LASTEXITCODE) { throw 'Network access checks failed' }
+Remove-Item "$homeDir\scripts.json"
+# The firewall rule of an installation in Program Files, which this test does not make.
+$tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path $PSScriptRoot) 'install\install.ps1'),[ref]$null,[ref]$null)
+& {
+    $ProgramFiles=$true;$rule='Luma-Core';$to='C:\Luma test'
+    foreach($f in $tree.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Add-Rule','Remove-Rule'},$true)){
+        Invoke-Expression $f.Extent.Text
+    }
+    Add-Rule;Add-Rule
+    $made=@(Get-NetFirewallRule -Name $rule)
+    $port=($made|Get-NetFirewallPortFilter).LocalPort
+    Assert-True ($made.Count -eq 1 -and "$($made.Profile)" -eq 'Domain, Private' -and $port -eq 17644) 'one firewall rule, for private networks'
+    Remove-Rule
+    Assert-True (!(Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)) 'the firewall rule goes away again'
+}
+# The panel for all of that, turned on, with a code and a program in it.
+[IO.File]::WriteAllText("$homeDir\apps.json",'{"Notepad":"C:\\Windows\\System32\\notepad.exe"}')
+$remote=Invoke-RestMethod "$base/remote" -Headers $owner
+Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body (@{enabled=$true;adapter=$remote.adapters[0].id}|ConvertTo-Json)
+$signal=[Threading.EventWaitHandle]::OpenExisting('Local\Luma.Agent.v1.Devices')
+try { [void]$signal.Set() } finally { $signal.Dispose() }
+for($i=0;$i -lt 30;$i++){
+    $window=(Get-Process luma-agent).MainWindowTitle
+    if($window -eq 'Luma Devices'){break}
+    Start-Sleep -Milliseconds 250
+}
+Assert-True ($window -eq 'Luma Devices') 'Agent opens the devices window'
+Start-Sleep 3
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
+$root=[Windows.Automation.AutomationElement]::FromHandle((Get-Process luma-agent).MainWindowHandle)
+function Find-Control($name) {
+    $root.FindFirst('Descendants',(New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$name)))
+}
+(Find-Control 'Pair a device').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+Start-Sleep 2
+$shots=Join-Path (Split-Path $PSScriptRoot) 'local\shots'
+New-Item -ItemType Directory -Force $shots | Out-Null
+$area=[Windows.Forms.SystemInformation]::VirtualScreen
+$picture=New-Object Drawing.Bitmap $area.Width,$area.Height
+$paint=[Drawing.Graphics]::FromImage($picture)
+$paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
+$picture.Save("$shots\devices.png");$paint.Dispose();$picture.Dispose()
+Assert-True ((Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'the button makes a code'
+[void](Get-Process luma-agent).CloseMainWindow()
+Start-Sleep 1
+Assert-True (!(Invoke-RestMethod "$base/remote" -Headers $owner).pairing) 'closing the window withdraws the code'
+Invoke-RestMethod "$base/remote" -Method Put -Headers $owner -ContentType 'application/json' -Body '{"enabled":false}'
+Remove-Item "$homeDir\apps.json"
+# Reconnect to a real Agent after an outage, with Desktop and Core still up.
+$coreId = (Get-Process luma-core).Id
+Stop-ScheduledTask -TaskName 'Luma Agent'
+try {
+    for ($i=0; $i -lt 12; $i++) {
+        $state = (Invoke-RestMethod "$base/state" -Headers $owner).state
+        if ($state.quality -eq 'stale') { break }
+        Start-Sleep 1
+    }
+    Assert-True ($state.quality -eq 'stale') 'disconnected observations become stale'
+} finally { Start-ScheduledTask -TaskName 'Luma Agent' }
+for ($i=0; $i -lt 30; $i++) {
+    $state = (Invoke-RestMethod "$base/state" -Headers $owner).state
+    if ($state.quality -eq 'confirmed') { break }
+    Start-Sleep 1
+}
+Assert-True ($state.quality -eq 'confirmed' -and (Get-Process luma-core).Id -eq $coreId) 'Agent reconnects without a Core restart'
+'Core API checks passed'

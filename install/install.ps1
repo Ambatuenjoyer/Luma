@@ -32,10 +32,10 @@ if($ProgramFiles){
 $startup=[Environment]::GetFolderPath('Startup')
 # The right-click menu is a program of its own, so a fault in one leaves the other alone.
 # The names of their tasks, and of the shortcuts earlier versions used.
-$parts=[ordered]@{shell='Luma';menu='Luma menu'}
+$parts=[ordered]@{shell='Luma';menu='Luma menu';core='Luma Core';agent='Luma Agent'}
 $updates='Luma update';$old="$to.old"
 # What belongs to Luma in $to. In Program Files the key helper and the uninstaller lie beside it.
-$files='shell','menu','state.json','install.ps1','update.ps1','version.json'
+$files='core','agent','shell','menu','state.json','install.ps1','update.ps1','version.json'
 function Copy-Luma($from,$into){New-Item -ItemType Directory -Force $into|Out-Null;foreach($f in $files){if(Test-Path "$from\$f"){Copy-Item "$from\$f" $into -Recurse -Force}}}
 # The version Windows shows under Installed apps, once setup has made the entry.
 function Show-Version{
@@ -54,6 +54,9 @@ function Add-Start($n,$arguments){
   $act=@{Execute="`"$run`"";WorkingDirectory="$to\$n"};if($arguments){$act.Argument=$arguments}
   # Priority 4 is that of an ordinary program; tasks get less by default.
   $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4
+  if($n -in 'core','agent'){
+   $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4 -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1)
+  }
   # Without administrator rights Windows allows this trigger only for the person's own sign-in.
   Register-ScheduledTask -TaskName $parts[$n] -Description "Luma: starts at sign-in" -Action (New-ScheduledTaskAction @act) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) -Principal (New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited) -Settings $set -Force -ErrorAction Stop|Out-Null
   Start-ScheduledTask -TaskName $parts[$n] -TaskPath '\' -ErrorAction Stop
@@ -85,6 +88,41 @@ if(!$Update -and !$Back -and (Get-ScheduledTask -TaskName $updates -TaskPath '\'
  Stop-ScheduledTask -TaskName $updates -TaskPath '\'
  Unregister-ScheduledTask -TaskName $updates -TaskPath '\' -Confirm:$false
 }
+$repo=Split-Path $PSScriptRoot
+$legacyName='Light Control Autostart'
+$legacyPath="$env:ProgramFiles\Light Control\Light Control.exe"
+$marker="$to\agent\restore-light-task"
+function Get-LegacyTask {
+ $task=Get-ScheduledTask -TaskName $legacyName -TaskPath '\' -ErrorAction SilentlyContinue
+ if($task -and $task.Actions.Count -eq 1 -and $task.Actions[0].Execute.Trim('"') -eq $legacyPath){$task}
+}
+function Restore-Legacy {
+ if((Test-Path $marker) -and (Get-LegacyTask)){
+  Enable-ScheduledTask -TaskName $legacyName -TaskPath '\'|Out-Null
+  Start-ScheduledTask -TaskName $legacyName -TaskPath '\'
+ }
+}
+# Lets paired devices reach Core from a private network. Nothing listens there until network access is turned on in
+# Luma Devices. Without administrator rights Windows asks by itself at that moment.
+$rule='Luma-Core'
+function Remove-Rule{if($ProgramFiles){Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue|Remove-NetFirewallRule}}
+function Add-Rule{
+ if(!$ProgramFiles){return}
+ try{
+  Remove-Rule
+  New-NetFirewallRule -Name $rule -DisplayName 'Luma Core' -Description 'Paired devices on the home network' -Direction Inbound -Action Allow -Program "$to\core\luma-core.exe" -Protocol TCP -LocalPort 17644 -RemoteAddress LocalSubnet -Profile Private,Domain -ErrorAction Stop|Out-Null
+ }catch{"No firewall rule for Luma Core ($($_.Exception.Message.Trim()))."}
+}
+function Start-Services {
+ foreach($name in 'core','agent'){
+  if(Test-Path "$to\$name\luma-$name.exe"){Add-Start $name '--background'}
+ }
+}
+if(!$Remove -and !$Back){
+ foreach($n in 'core','agent'){
+  if(!(Test-Path "$repo\local\$n\luma-$n.exe")){throw 'Build Luma services first with install\build-services.ps1.'}
+ }
+}
 if(Get-Process luma-shell -ErrorAction SilentlyContinue){
  $any=@(Get-Process luma-shell)[0].Path
  if($Update -or $Back){& $any --exit --updating | Out-Null}else{& $any --exit | Out-Null}
@@ -105,8 +143,22 @@ if($run){
 }
 if(Get-ScheduledTask -TaskName 'Luma wallpaper' -TaskPath '\' -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName 'Luma wallpaper' -TaskPath '\' -Confirm:$false}
 foreach($f in "$startup\Luma wallpaper.lnk","$to\wallpaper"){if(Test-Path $f){Remove-Item $f -Recurse -Force}}
+# Only stop our installed processes. Never execute a per-user binary from elevated setup.
+foreach($n in 'core','agent'){
+ if(Find-Start $n){
+  Stop-ScheduledTask -TaskName $parts[$n] -TaskPath '\'
+  for($try=0;$try -lt 25 -and (Find-Start $n).State -eq 'Running';$try++){Start-Sleep -Milliseconds 200}
+ }
+ $running=Get-Process "luma-$n" -ErrorAction SilentlyContinue|Where-Object {$_.Path -in @("$own\$n\luma-$n.exe","$all\$n\luma-$n.exe")}
+ foreach($p in $running){if(!$p.HasExited){$p.Kill();$p.WaitForExit(5000)|Out-Null}}
+}
 if($Back){
+ if((Test-Path $old) -and !(Test-Path "$old\agent")){
+  Restore-Legacy
+  foreach($n in 'core','agent'){Remove-Start $n;if(Test-Path "$to\$n"){Remove-Item -LiteralPath "$to\$n" -Recurse -Force}}
+ }
  if(Test-Path $old){Copy-Luma $old $to;Show-Version}
+ Start-Services
  Add-Start shell '--dock'
  Add-Start menu ''
  return
@@ -114,6 +166,8 @@ if($Back){
 # An update leaves the tasks in place: should it be cut short, Luma still starts at the next sign-in.
 if(!$Update){foreach($n in $parts.Keys){Remove-Start $n}}
 if($Remove){
+ Restore-Legacy
+ Remove-Rule
  if($ProgramFiles -and (Get-ScheduledTask 'Luma keys' -ErrorAction SilentlyContinue)){
   Stop-ScheduledTask 'Luma keys';Unregister-ScheduledTask 'Luma keys' -Confirm:$false
   Get-Process luma-keys -ErrorAction SilentlyContinue|Stop-Process -Force;Start-Sleep -Milliseconds 500
@@ -134,6 +188,19 @@ Copy-Item "$repo\plugins\*" "$to\shell\plugins" -Recurse -Force
 Copy-Item "$repo\themes\graphite.json" "$to\state.json" -Force
 New-Item -ItemType Directory -Force "$to\menu" | Out-Null
 Copy-Item "$repo\local\menu\luma-menu.exe" "$to\menu" -Force
+foreach($n in 'core','agent'){
+ New-Item -ItemType Directory -Force "$to\$n"|Out-Null
+ Copy-Item "$repo\local\$n\*" "$to\$n" -Recurse -Force
+}
+# Preserve the old installation and settings. Only migrate the known task and executable.
+$legacy=Get-LegacyTask
+if($legacy -and $legacy.Settings.Enabled){
+ New-Item -ItemType File -Force $marker|Out-Null
+ Disable-ScheduledTask -TaskName $legacyName -TaskPath '\'|Out-Null
+ Stop-ScheduledTask -TaskName $legacyName -TaskPath '\'
+}
+if($ProgramFiles -and (Test-Path "$own\agent\restore-light-task")){New-Item -ItemType File -Force $marker|Out-Null}
+Get-Process 'Light Control' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $legacyPath -and $_.SessionId -eq (Get-Process -Id $PID).SessionId} | Stop-Process -Force
 Copy-Item $PSCommandPath "$to\install.ps1" -Force
 # Only a published build knows its number. Written last, so an update that was cut short is done again.
 $published=(Test-Path "$repo\version.json") -and !$NoUpdates
@@ -143,7 +210,9 @@ if($published){
  Copy-Item "$repo\version.json" $to -Force
  Show-Version
 }
+Add-Rule
 Get-ChildItem $to -Recurse -File|Unblock-File # Windows marks what came out of a downloaded zip and would hold it back at sign-in.
+Start-Services
 Add-Start shell '--dock'
 Add-Start menu ''
 if($published -and !$Update){

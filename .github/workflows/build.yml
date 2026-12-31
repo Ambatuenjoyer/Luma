@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+      - name: Build and test Luma services
+        shell: powershell
+        run: install\build-services.ps1 -Test
       - name: Build
         shell: cmd
         run: |
@@ -25,12 +28,23 @@ jobs:
       - name: Switch the screen to other sizes
         shell: powershell
         run: tests\display.ps1
+      - name: Remove and restore a light in the Desktop panel
+        shell: powershell
+        run: |
+          $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
+          python tests\lights_ui.py --removal
       - name: Icons in the taskbar
         shell: powershell
         run: tests\icons.ps1
       - name: Install, update, roll back
         shell: powershell
         run: tests\update.ps1
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Pictures
+          path: local/shots/
+          if-no-files-found: ignore
       - name: LibreWolf's look, on and off
         shell: powershell
         run: tests\librewolf.ps1

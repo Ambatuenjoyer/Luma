@@ -1,0 +1,280 @@
+use super::*;
+use axum::{
+    extract::{
+        ws::{Message, WebSocket},
+        DefaultBodyLimit, Request, State, WebSocketUpgrade,
+    },
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+    Extension, Json, Router,
+};
+use serde::Deserialize;
+use subtle::ConstantTimeEq;
+
+#[derive(Clone)]
+struct Client {
+    id: String,
+    scopes: Vec<String>,
+    digest: Vec<u8>,
+    network: bool,
+}
+
+impl Client {
+    fn permits(&self, scope: &str) -> bool {
+        self.id == "$owner" || self.scopes.iter().any(|s| s == scope)
+    }
+}
+
+fn reject(code: StatusCode, error: &str) -> Response {
+    (code, Json(json!({"status":"failed","error":error}))).into_response()
+}
+
+async fn authenticate(State(core): State<Core>, mut req: Request, next: Next) -> Response {
+    if req.headers().contains_key("origin") {
+        return reject(StatusCode::FORBIDDEN, "browser_origin");
+    }
+    let Some(token) = req
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|s| s.len() == 64)
+    else {
+        return reject(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    let hash = db::digest(token);
+    // The owner credential never leaves this PC. Local clients do not become
+    // network clients either: only pairing makes those.
+    let network = req.extensions().get::<remote::Network>().is_some();
+    let client = if !network && bool::from(core.owner.ct_eq(&hash)) {
+        Client {
+            id: "$owner".into(),
+            scopes: vec![],
+            digest: hash,
+            network,
+        }
+    } else {
+        let Ok(client) = core
+            .store
+            .run(move |db| {
+                let (id, scopes): (String, String) = db.query_row(
+                    "SELECT id,scopes FROM clients WHERE digest=? AND ?=EXISTS(
+                        SELECT 1 FROM network_clients n WHERE n.id=clients.id)",
+                    (&hash, network),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                Ok(Client {
+                    id,
+                    digest: hash,
+                    network,
+                    scopes: serde_json::from_str(&scopes)?,
+                })
+            })
+            .await
+        else {
+            return reject(StatusCode::UNAUTHORIZED, "unauthorized");
+        };
+        client
+    };
+    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") || req.uri().path().starts_with("/v1/remote") {
+        if client.id != "$owner" {
+            return reject(StatusCode::FORBIDDEN, "owner_required");
+        }
+    } else if req.method() == "GET" && !client.permits("read") {
+        return reject(StatusCode::FORBIDDEN, "read_required");
+    }
+    req.extensions_mut().insert(client);
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    res
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    id: String,
+    scopes: Vec<String>,
+}
+
+async fn pair(State(core): State<Core>, Json(pair): Json<Pair>) -> Response {
+    if !commands::valid_id(&pair.id)
+        || pair.scopes.is_empty()
+        || pair.scopes.len() > 8
+        || !pair
+            .scopes
+            .iter()
+            .all(|s| matches!(s.as_str(), "read" | "apps" | "media" | "lighting" | "power" | "display" | "audio" | "scripts"))
+    {
+        return reject(StatusCode::BAD_REQUEST, "invalid_device");
+    }
+    let Ok(token) = db::secret() else {
+        return reject(StatusCode::INTERNAL_SERVER_ERROR, "rng");
+    };
+    let hash = db::digest(&token);
+    let result = core
+        .store
+        .run(move |db| {
+            db.execute(
+                "INSERT INTO clients VALUES(?,?,?)",
+                (pair.id, hash, serde_json::to_string(&pair.scopes)?),
+            )?;
+            Ok(())
+        })
+        .await;
+    if result.is_err() {
+        return reject(StatusCode::CONFLICT, "cannot_pair");
+    }
+    Json(json!({"token":token})).into_response()
+}
+
+async fn revoke(
+    State(core): State<Core>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if !commands::valid_id(&id) {
+        return reject(StatusCode::BAD_REQUEST, "invalid_id");
+    }
+    let key = id.clone();
+    if !matches!(
+        core.store
+            .run(move |db| {
+                let tx = db.transaction()?;
+                tx.execute("DELETE FROM network_clients WHERE id=?", [&key])?;
+                let gone = tx.execute("DELETE FROM clients WHERE id=?", [&key])?;
+                tx.commit()?;
+                Ok(gone)
+            })
+            .await,
+        Ok(1)
+    ) {
+        return reject(StatusCode::NOT_FOUND, "unknown_device");
+    }
+    core.change("device.revoked", json!(id), |_| {});
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn command(
+    State(core): State<Core>,
+    Extension(client): Extension<Client>,
+    Json(cmd): Json<commands::Command>,
+) -> Response {
+    if !client.permits(cmd.op.info().1) {
+        return reject(StatusCode::FORBIDDEN, "missing_scope");
+    }
+    if !cmd.valid() {
+        return reject(
+            StatusCode::BAD_REQUEST,
+            "invalid_parameters_or_confirmation",
+        );
+    }
+    Json(commands::execute(&core, cmd).await).into_response()
+}
+
+async fn stream(
+    State(core): State<Core>,
+    Extension(client): Extension<Client>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.max_message_size(1024)
+        .max_frame_size(1024)
+        .on_upgrade(move |socket| subscribe(core, client, socket))
+}
+
+struct Connected(Core, String);
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.change("client.disconnected", json!(self.1), |s| {
+            if let Some(list) = s["clients"].as_array_mut() {
+                if let Some(i) = list.iter().position(|v| v == &self.1) {
+                    list.remove(i);
+                }
+            }
+        });
+    }
+}
+
+async fn subscribe(core: Core, client: Client, mut socket: WebSocket) {
+    // Subscribe before checking the credential again. A revocation racing
+    // the HTTP upgrade must either fail this check or arrive as an event.
+    let mut rx = core.events.subscribe();
+    if client.id != "$owner" {
+        let hash = client.digest.clone();
+        let valid = core.store.run(move |db| {
+            Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM clients WHERE digest=?)", [hash], |r| r.get::<_,bool>(0))?)
+        }).await;
+        if !matches!(valid, Ok(true)) { return; }
+    }
+    core.change("client.connected", json!(client.id), |s| {
+        s["clients"].as_array_mut().unwrap().push(json!(client.id))
+    });
+    core.wake.0.notify_one();
+    core.wake.1.notify_one();
+    let _guard = Connected(core.clone(), client.id.clone());
+    let mut message = core.snapshot();
+    let mut revision = message["revision"].as_u64().unwrap();
+    loop {
+        if !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                socket.send(Message::Text(message.to_string().into()))
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            break;
+        }
+        message = loop {
+            tokio::select! {
+                input=socket.recv()=>match input {
+                    Some(Ok(Message::Ping(_)|Message::Pong(_)))=>continue,
+                    _=>return,
+                },
+                event=rx.recv()=>match event {
+                    Ok(e)=>{
+                        if e["event"]=="device.revoked" && e["data"]==client.id {return;}
+                        if client.network && e["event"]=="remote.stopped" {return;}
+                        let next=e["revision"].as_u64().unwrap();
+                        if next<=revision {continue;}
+                        revision=next;
+                        break e;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_))=>{
+                        if client.id!="$owner" {return;}
+                        let snapshot=core.snapshot();
+                        revision=snapshot["revision"].as_u64().unwrap();
+                        break snapshot;
+                    }
+                    Err(_)=>return,
+                }
+            }
+        };
+    }
+}
+
+pub fn router(core: Core) -> Router {
+    Router::new()
+        .route("/v1/state",get(|State(c):State<Core>|async move{Json(c.snapshot())}))
+        .route("/v1/modules",get(|State(c):State<Core>|async move{Json(c.snapshot()["state"]["modules"].clone())}))
+        .route("/v1/commands",get(||async{Json(commands::catalog())}).post(command))
+        .route("/v1/devices",post(pair))
+        .route("/v1/devices/{id}",delete(revoke))
+        .route("/v1/events",get(stream))
+        .route("/v1/activity",get(|State(c):State<Core>|async move{
+            c.store.history().await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
+        }))
+        .route("/v1/games",get(||async{
+            tokio::task::spawn_blocking(games::list).await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
+        }))
+        .route("/v1/scripts",get(|State(c):State<Core>|async move{
+            scripts::list(&c).map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
+        }))
+        .merge(settings::routes())
+        .merge(remote::routes())
+        .merge(automation::routes())
+        .layer(DefaultBodyLimit::max(16384))
+        .layer(middleware::from_fn_with_state(core.clone(),authenticate))
+        .with_state(core)
+}

@@ -34,7 +34,7 @@ WizardStyle=modern
 ; install.ps1 closes a running Luma itself, and brings the Windows taskbar back while it does.
 CloseApplications=no
 [Messages]
-WelcomeLabel2=This installs Luma in Program Files. It replaces the Windows taskbar, Start menu and right-click menu, starts when you sign in and keeps itself up to date.%n%nA Luma that is already installed is replaced. Your pins and calendar entries stay.
+WelcomeLabel2=This installs Luma in Program Files. It replaces the Windows taskbar, Start menu and right-click menu, starts when you sign in and keeps itself up to date.%n%nA Luma that is already installed is replaced. Your pins and calendar entries stay.%n%nCore and Agent run after the desktop closes and keep local app and game history, CPU and memory samples.
 FinishedLabelNoIcons=Luma is installed and running.
 FinishedLabel=Luma is installed and running. To remove it and get the Windows taskbar back, open Settings, Apps, Installed apps.
 [Files]

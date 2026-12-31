@@ -39,9 +39,14 @@ namespace GoveeDreamView
             // Single instance: bail if another copy already holds the mutex.
             using var mutex = new System.Threading.Mutex(true, "GoveeDreamView_SingleInstance", out bool created);
             using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, "LightControl_ShowWindow");
-            if (!created) { showWindow.Set(); return; }
+            if (!created) { if (Array.IndexOf(args, "--background") < 0) showWindow.Set(); return; }
 
+#if LUMA_AGENT
+            try { Application.Run(new TrayApp(showWindow, true)); }
+            catch (Exception ex) { Log.Write("Agent startup: " + ex); Environment.ExitCode = 1; }
+#else
             try { Application.Run(new TrayApp(showWindow, Array.IndexOf(args, "--background") >= 0)); } catch (Exception ex) { Log.Write("Fatal startup: " + ex); MessageBox.Show(ex.Message, "Light Control startup error"); }
+#endif
         }
 
         // Headless calibration (run with the tray instance stopped). Saves the CCM and exits.
@@ -159,6 +164,9 @@ namespace GoveeDreamView
         private readonly UsbLights _usb;
         private readonly ScriptHost _scripts;
         private readonly GameWatch _games;
+#if LUMA_AGENT
+        private readonly SessionAgent _agent;
+#endif
         private readonly System.Threading.Timer _rearm;
 
         // --- IAmbient: called from the pipe thread. Streaming state belongs to the UI thread. ---
@@ -207,7 +215,9 @@ namespace GoveeDreamView
             menu.Items.Add("Kill Govee Desktop", null, (s, e) => { KillGoveeDesktop(); if (!_running) Start(); });
             menu.Items.Add("Calibrate colours", null, (s, e) => Calibrate());
             menu.Items.Add(new ToolStripSeparator());
+#if !LUMA_AGENT
             menu.Items.Add("Exit", null, (s, e) => ExitApp());
+#endif
 
             _trayLogo = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
 
@@ -215,7 +225,11 @@ namespace GoveeDreamView
             {
                 Icon = _trayLogo,
                 Text = "Light Control",
+#if LUMA_AGENT
+                Visible = false,
+#else
                 Visible = true,
+#endif
                 ContextMenuStrip = menu,
             };
             _tray.DoubleClick += (s, e) => ShowControlWindow();
@@ -230,7 +244,15 @@ namespace GoveeDreamView
             _rearm = new System.Threading.Timer(_ => _stream.Rearm());
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), this, stream: _stream, usb: _usb, scripts: _scripts);
             _pipe = new LumaPipe(_hub);
+#if LUMA_AGENT
+            _agent = new SessionAgent(_hub, _ui, ShowControlWindow);
+            _games = new GameWatch(name => {
+                _agent.Activity.GameChanged(name, _games.GamePid);
+                _hub.Game(name);
+            });
+#else
             _games = new GameWatch(_hub.Game);
+#endif
 
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -503,7 +525,7 @@ namespace GoveeDreamView
         // quiet = log failures only, no balloon (a retry follows).
         private void Start(bool auto = false, bool quiet = false)
         {
-            if (_running) return;
+            if (_running || _hub.BlocksAmbient) return;
 
             if (_cfg.KillGoveeDesktop) KillGoveeDesktop();
 
@@ -968,8 +990,16 @@ namespace GoveeDreamView
                 Action update = () => ambient.Text = _running ? "Stop ambient lights" : "Start ambient lights";
                 ambient.Click += (s, e) => { Toggle(); update(); };
                 oled.Click += (s, e) => StartOled(true);
+#if LUMA_AGENT
+                _controlWindow.Text = "Luma Lighting";
+                hide.Text = "Advanced settings and calibration";
+                hide.Click += (s, e) => _tray.ContextMenuStrip.Show(hide, 0, hide.Height);
+                quit.Text = "Close settings";
+                quit.Click += (s, e) => _controlWindow.Close();
+#else
                 hide.Click += (s, e) => _controlWindow.Close();
                 quit.Click += (s, e) => ExitApp();
+#endif
                 refresh.Tick += (s, e) => update();
                 _controlWindow.FormClosed += (s, e) => { refresh.Dispose(); _controlWindow = null; };
                 layout.Controls.AddRange(new Control[] { ambient, oled, hide, quit });
@@ -1007,6 +1037,9 @@ namespace GoveeDreamView
             _pipe.Dispose();
             _rearm.Dispose();
             _games.Dispose();
+#if LUMA_AGENT
+            _agent.Dispose();
+#endif
             _hub.Dispose();
             _stream.Dispose();
             _scripts.Dispose();

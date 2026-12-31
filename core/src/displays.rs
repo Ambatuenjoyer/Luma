@@ -1,0 +1,439 @@
+//! Single owner for the embedded Monarch manager. All native calls run on
+//! blocking workers. A profile request never becomes an observed display.
+use super::*;
+use crate::monarch_windows::{audio, session, WindowsDisplayBackend};
+use monarch::{AppConfig, AudioDefaults, AudioSnapshot, ConfigStore, FileConfigStore,
+    Layout, ManagerError, MonarchDisplayManager, Profile};
+use std::path::PathBuf;
+use std::time::Instant;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::System::Threading::CreateMutexW;
+
+type Manager = MonarchDisplayManager<WindowsDisplayBackend, LocalStore>;
+
+pub fn directory() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("checked by Core at launch"))
+        .join("Luma/core/displays")
+}
+
+// Never call FileConfigStore::load on the original. It can reset an
+// incompatible store. Recovery data belongs only to its creating controller.
+struct LocalStore(PathBuf);
+
+fn read_config(path: &std::path::Path) -> Result<AppConfig, ManagerError> {
+    if path.metadata()?.len() > 4_194_304 {
+        return Err(ManagerError::Validation("Monarch settings too large".into()));
+    }
+    let data: AppConfig = serde_json::from_slice(&std::fs::read(path)?)?;
+    if !data.is_supported() {
+        return Err(ManagerError::Validation("Unsupported Monarch settings".into()));
+    }
+    Ok(data)
+}
+
+fn import(path: &std::path::Path) -> Result<AppConfig, ManagerError> {
+    if !path.try_exists()? { return Ok(AppConfig::default()); }
+    let original = read_config(path)?;
+    Ok(AppConfig {
+        profiles: original.profiles,
+        settings: original.settings,
+        display_fingerprints: original.display_fingerprints,
+        ..AppConfig::default()
+    })
+}
+
+impl ConfigStore for LocalStore {
+    fn load(&self) -> Result<AppConfig, ManagerError> {
+        if self.0.try_exists()? { return read_config(&self.0); }
+        let config = import(&FileConfigStore::default_config_path())?;
+        self.save(&config)?;
+        Ok(config)
+    }
+
+    fn save(&self, config: &AppConfig) -> Result<(), ManagerError> {
+        FileConfigStore::new(&self.0).save(config)
+    }
+}
+
+// Use the fork's exact per-SID/session single-instance guard while writing.
+// Do not alter Monarch startup tasks or terminate another controller.
+struct Lease(HANDLE);
+impl Drop for Lease {
+    fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } }
+}
+fn lease() -> Result<Option<Lease>> {
+    let (sid,session) = session::user_session().map_err(anyhow::Error::msg)?;
+    let name: Vec<u16> = format!("Local\\Monarch-{sid}-{session}\0").encode_utf16().collect();
+    unsafe {
+        let handle = Lease(CreateMutexW(None, false, PCWSTR(name.as_ptr()))?);
+        Ok((GetLastError() != ERROR_ALREADY_EXISTS).then_some(handle))
+    }
+}
+
+// Forward only a named profile already owned by the active controller.
+// Once submitted, a missing acknowledgement is never a reason to run it twice.
+async fn forward(name: String) -> Result<Value> {
+    use crate::monarch_windows::ipc_protocol::{
+        await_response, write_frame, IpcRequest, COMPLETION_TIMEOUT, IO_TIMEOUT,
+    };
+    let (sid, session) = session::user_session().map_err(anyhow::Error::msg)?;
+    let address = format!(r"\\.\pipe\Monarch-{sid}-{session}");
+    let mut pipe = ClientOptions::new().open(&address)?;
+    check_peer(&pipe)?;
+    write_frame(&mut pipe, &IpcRequest::ApplyProfile { name })
+        .await.map_err(anyhow::Error::msg)?;
+    await_response(&mut tokio::io::BufReader::new(pipe), IO_TIMEOUT, COMPLETION_TIMEOUT)
+        .await.map_err(anyhow::Error::msg)?;
+    Ok(json!({"controller":"standalone","completed":true}))
+}
+
+fn matches(profile: &Profile, current: &Layout, sound: &AudioSnapshot) -> bool {
+    let Ok(layout) = monarch::identity::resolve_layout(&profile.layout, current) else {return false;};
+    monarch::verification::verify_applied_layout(&layout, current).is_ok()
+        && profile.audio_output.as_ref().is_none_or(|a| {
+            sound.unavailable_reason.is_none() && AudioDefaults::playback(&a.id).matches(&sound.defaults)
+        })
+}
+
+fn bindings(cfg: &AppConfig) -> Vec<Value> {
+    let mut names:Vec<_> = cfg.profiles.iter().map(|p| &p.name).collect();
+    names.sort();
+    names.into_iter().enumerate().map(|(i,name)| {
+        let shortcut = if !cfg.settings.global_shortcuts_enabled { None }
+        else if let Some(base) = cfg.settings.profile_shortcut_base.as_ref().filter(|x|!x.trim().is_empty()) {
+            (i < 10).then(||format!("{}+{}",base.trim(),(i+1)%10))
+        } else {cfg.settings.profile_shortcuts.get(name).cloned()};
+        let p=cfg.profiles.iter().find(|p|&p.name==name).unwrap();
+        json!({"name":name,"shortcut":shortcut,"audio":p.audio_output,
+               "ignore_missing":p.display_options.ignore_missing_displays})
+    }).collect()
+}
+
+#[derive(Default)]
+pub struct Engine {
+    manager: Option<Manager>,
+    desired: Option<String>,
+    baseline: Option<Layout>,
+    attempt: Option<Instant>,
+    failure: Option<String>,
+    waiting_audio: Option<String>,
+}
+
+fn perform(manager: &mut Manager, name: &str) -> Result<(),ManagerError> {
+    manager.apply_profile(name)?;
+    // The fork automatically confirms a verified saved profile when
+    // invoked from IPC or a hotkey. Pending recovery survives a crash.
+    if manager.has_pending_confirmation() {manager.confirm_current_layout()?;}
+    Ok(())
+}
+
+fn switch_audio(id: &str) -> Result<(),ManagerError> {
+    let before=audio::snapshot()?;
+    if !before.devices.iter().any(|d| d.available && d.output.id == id) {
+        return Err(ManagerError::NotFound("Active audio endpoint".into()));
+    }
+    if let Err(e)=audio::set_defaults(&AudioDefaults::playback(id)) {
+        let mut old=before.defaults;
+        old.communications=None;
+        if audio::set_defaults(&old).is_err() {
+            return Err(ManagerError::RecoveryRequired(e.to_string()));
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn endpoint_ready(sound:&AudioSnapshot,id:&str)->bool {
+    sound.unavailable_reason.is_none() && sound.devices.iter().any(|d|d.available && d.output.id==id)
+}
+
+impl Engine {
+    fn retry_due(&self,layout:&Layout,sound:&AudioSnapshot)->bool {
+        let changed=self.baseline.as_ref()!=Some(layout)
+            || self.waiting_audio.as_ref().is_some_and(|id|endpoint_ready(sound,id));
+        self.desired.is_some() && changed && self.attempt.is_some_and(|t|t.elapsed()>=Duration::from_secs(5))
+    }
+
+    fn connect(&mut self) -> Result<()> {
+        if self.manager.is_none() {
+            let backend = WindowsDisplayBackend::new()?;
+            self.manager = Some(Manager::new(backend,LocalStore(directory().join("profiles.json")))?);
+        }
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        self.desired=None;
+        self.baseline=None;
+        self.failure=None;
+        self.waiting_audio=None;
+        self.attempt=None;
+    }
+
+    fn apply(&mut self, name:&str) -> Result<(),ManagerError> {
+        let manager=self.manager.as_mut().unwrap();
+        if !manager.config().profiles.iter().any(|p|p.name==name) {
+            return Err(ManagerError::NotFound("Unknown display profile".into()));
+        }
+        self.desired=Some(name.to_owned());
+        self.attempt=Some(Instant::now());
+        let result=perform(manager,name);
+        self.failure=result.as_ref().err().map(ToString::to_string);
+        self.baseline=manager.get_layout().ok();
+        self.waiting_audio=None;
+        if result.is_err() {
+            if let Some(output)=manager.config().profiles.iter().find(|p|p.name==name)
+                .and_then(|p|p.audio_output.as_ref()) {
+                if !audio::snapshot().is_ok_and(|s|endpoint_ready(&s,&output.id)) {
+                    self.waiting_audio=Some(output.id.clone());
+                }
+            }
+        }
+        result
+    }
+
+    fn command(&mut self, cmd: &commands::Command) -> Result<Value> {
+        use commands::Op::*;
+        let id=cmd.id.as_deref().unwrap_or("");
+        if cmd.op==Release { self.release(); return Ok(json!({"released":true})); }
+        let Some(_guard)=lease()? else {
+            self.release();
+            if cmd.op==Display {
+                let external=read_config(&FileConfigStore::default_config_path())?;
+                ensure!(external.profiles.iter().any(|p|p.name==id), "Unknown standalone profile");
+                // All engine commands run inside spawn_blocking.
+                return tokio::runtime::Handle::current().block_on(forward(id.to_owned()));
+            }
+            return Ok(json!({"error":"monarch_running","detail":"Exit standalone Monarch to edit Luma profiles or audio."}));
+        };
+        if cmd.op==Audio {
+            switch_audio(id)?;
+            return Ok(json!({"output":id}));
+        }
+        self.connect()?;
+        let manager=self.manager.as_mut().unwrap();
+        if manager.has_pending_confirmation() && cmd.op!=Restore {
+            return Ok(json!({"error":"recovery_pending"}));
+        }
+        match cmd.op {
+            Display => self.apply(id)?,
+            Save => {
+                if manager.config().profiles.iter().any(|p|p.name.eq_ignore_ascii_case(id)) {
+                    return Ok(json!({"error":"profile_exists"}));
+                }
+                manager.save_profile(id)?;
+            }
+            Bind | Clear => manager.set_profile_audio(id,cmd.audio_id.as_deref())?,
+            Delete => {
+                manager.delete_profile(id)?;
+                if self.desired.as_deref()==Some(id) { self.release(); }
+            }
+            Restore => {
+                self.release();
+                let m=self.manager.as_mut().unwrap();
+                if m.has_pending_confirmation() { m.rollback_pending()?; }
+                else { m.restore_last_layout()?; }
+            }
+            _=>anyhow::bail!("unsupported display action"),
+        }
+        Ok(json!({"verified":true}))
+    }
+
+    fn observe(&mut self, retry:bool) -> Result<(Value,Value)> {
+        let mut sound=audio::snapshot().unwrap_or_else(|e|AudioSnapshot::unavailable(e.to_string()));
+        let snapshot=self.display_state(retry,&mut sound).unwrap_or_else(|e|
+            json!({"quality":"unavailable","error":e.to_string(),"profiles":[],"monitors":[]}));
+        Ok((snapshot,serde_json::to_value(sound)?))
+    }
+
+    fn display_state(&mut self,retry:bool,sound:&mut AudioSnapshot)->Result<Value> {
+        let external=lease()?.is_none();
+        let external_config=if external {
+            self.release();
+            Some(read_config(&FileConfigStore::default_config_path())?)
+        } else {None};
+        self.connect()?;
+        let m=self.manager.as_mut().unwrap();
+        if !external && m.has_pending_confirmation() {
+            if let Some(_guard)=lease()? {
+                m.rollback_if_confirmation_expired()?;
+            }
+        }
+        let mut seen=m.snapshot()?;
+        // Never re-run a failed request in a tight loop. A monitor returning
+        // changes the observed layout, including its inactive targets.
+        if retry && !m.has_pending_confirmation() && self.retry_due(&seen.layout,sound) {
+            if let Some(name)=self.desired.clone() {
+                if let Some(_guard)=lease()? {
+                    if let Err(e)=self.apply(&name) {tracing::warn!(error=%e,"profile waiting");}
+                    seen=self.manager.as_ref().unwrap().snapshot()?;
+                    *sound=audio::snapshot().unwrap_or_else(|e|AudioSnapshot::unavailable(e.to_string()));
+                }
+            }
+        }
+        let m=self.manager.as_ref().unwrap();
+        let config=external_config.as_ref().unwrap_or(m.config());
+        let candidates: Vec<_>=config.profiles.iter().filter(|p|matches(p,&seen.layout,sound))
+            .map(|p|&p.name).collect();
+        let active=if candidates.len()==1 {Some(candidates[0])} else {None};
+        let monitors:Vec<_>=seen.displays.iter().map(|d|{
+            let o=seen.layout.outputs.iter().find(|o|o.display_id==d.id);
+            json!({"name":d.friendly_name,"active":d.is_active,"primary":d.is_primary,
+                "resolution":d.resolution,"refresh_mhz":d.refresh_rate_mhz,
+                "rotation":o.and_then(|m|m.rotation),"hdr":o.and_then(|m|m.hdr_enabled),
+                "scale_percent":o.and_then(|m|m.scale_percent),"position":o.map(|m|&m.position)})
+        }).collect();
+        Ok(json!({"quality":"confirmed","standalone":external,"profiles":bindings(config),
+            "monitors":monitors,"active":active,"matches":candidates,"requested":self.desired,
+            "last_error":self.failure,"recovery_pending":m.has_pending_confirmation()}))
+    }
+}
+
+fn publish(core:&Core, display:Value, sound:Value) {
+    let old=core.snapshot();
+    let state=&old["state"];
+    let display_change=state["display"]!=display;
+    let audio_change=state["audio"]!=sound;
+    let at=now();
+    if !display_change && !audio_change && at-state["outputs_at"].as_i64().unwrap_or(0)<60000 {return;}
+    core.change("outputs.observed",Value::Null,|s|{
+        s["outputs_at"]=json!(at);
+        s["modules"]["monarch"]=json!(if display["standalone"]==true {"standby"}
+            else if display["quality"]=="confirmed" {"ready"} else {"unavailable"});
+        s["modules"]["audio"]=json!(if sound["unavailable_reason"].is_null() {"ready"} else {"unavailable"});
+        s["display"]=display.clone();
+        s["audio"]=sound.clone();
+    });
+    if display_change {core.change("display.changed",display,|_|{});}
+    if audio_change {core.change("audio.changed",sound,|_|{});}
+}
+
+fn cycle(core:&Core, cmd:Option<commands::Command>)->Result<Value> {
+    let mut engine=match core.outputs.try_lock() {
+        Ok(lock)=>lock,
+        Err(std::sync::TryLockError::WouldBlock)=>return Ok(json!({"error":"outputs_busy"})),
+        Err(std::sync::TryLockError::Poisoned(err))=>{
+            let mut lock=err.into_inner();
+            *lock=Engine::default();
+            core.outputs.clear_poison();
+            lock
+        }
+    };
+    let retry=cmd.is_none() && core.snapshot()["state"]["settings"]["keep_profile"]==true;
+    let result=cmd.as_ref().map(|command|engine.command(command)).transpose();
+    let (display,sound)=engine.observe(retry)?;
+    publish(core,display,sound);
+    match result {
+        Ok(v)=>Ok(v.unwrap_or(Value::Null)),
+        Err(e)=>Ok(json!({"error":"output_command_failed","detail":e.to_string()})),
+    }
+}
+
+pub async fn execute(core:Core, cmd:commands::Command)->Result<Value> {
+    tokio::task::spawn_blocking(move||cycle(&core,Some(cmd))).await?
+}
+
+pub async fn watch(core:Core)->Result<()> {
+    loop {
+        let c=core.clone();
+        let task=tokio::task::spawn_blocking(move||cycle(&c,None));
+        if !matches!(tokio::time::timeout(Duration::from_secs(8),task).await,Ok(Ok(Ok(_)))) {
+            core.change("outputs.stale",Value::Null,|s|{
+                s["modules"]["monarch"]=json!("offline");
+                s["modules"]["audio"]=json!("offline");
+                s["display"]["quality"]=json!("stale");
+            });
+        }
+        let frame=core.snapshot();
+        let s=&frame["state"];
+        // No endpoint secrets or access token cross this bridge.
+        let _=tokio::time::timeout(Duration::from_secs(2),agent(json!({
+            "op":"outputs.sync","display":s["display"],"audio":s["audio"],"settings":s["settings"]
+        }))).await;
+        let delay=core.snapshot()["state"]["settings"]["output_interval_secs"].as_u64().unwrap_or(15);
+        tokio::select! {
+            _=tokio::time::sleep(Duration::from_secs(delay))=>{},
+            _=core.output_refresh.notified()=>{},
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monarch::{DisplayId,MonitorIdentity,OutputConfig,Position,Resolution,Rotation};
+    fn sample() -> Profile {
+        Profile {
+            name:"TV Gaming".into(),audio_output:None,display_options:Default::default(),
+            layout: Layout {outputs:vec![OutputConfig {
+                display_id:DisplayId{adapter_luid:1,target_id:2,edid_hash:Some(7),
+                    identity:MonitorIdentity{device_path:Some("TV".into()),edid_serial:None}},
+                enabled:true,position:Position{x:0,y:0},resolution:Resolution{width:3840,height:2160},
+                refresh_rate_mhz:120000,primary:true,rotation:Some(Rotation::Landscape),
+                hdr_enabled:Some(true),scale_percent:None,clone_group:None
+            }]}
+        }
+    }
+
+    #[test]
+    fn selection_survives_absence_until_reconnect_or_release() {
+        let mut engine=Engine::default();
+        let mut sound=AudioSnapshot::default();
+        let mut absent=sample().layout;
+        absent.outputs.clear();
+        engine.desired=Some("TV Gaming".into());
+        engine.baseline=Some(absent.clone());
+        engine.attempt=Some(Instant::now()-Duration::from_secs(6));
+        assert!(!engine.retry_due(&absent,&sound));
+        assert!(engine.retry_due(&sample().layout,&sound));
+        engine.baseline=Some(sample().layout);
+        engine.waiting_audio=Some("hdmi".into());
+        assert!(!engine.retry_due(&sample().layout,&sound));
+        sound.devices.push(monarch::AudioDevice{
+            available:true,output:monarch::AudioOutput{id:"hdmi".into(),name:"TV".into()}
+        });
+        assert!(engine.retry_due(&sample().layout,&sound));
+        engine.attempt=Some(Instant::now());
+        assert!(!engine.retry_due(&sample().layout,&sound));
+        engine.release();
+        assert_eq!(engine.desired,None);
+        assert!(!engine.retry_due(&sample().layout,&sound));
+    }
+
+    #[test]
+    fn actual_layout_requires_hdr_mode_and_audio() {
+        let mut profile=sample();
+        let mut actual=profile.layout.clone();
+        let mut sound=AudioSnapshot::default();
+        assert!(matches(&profile,&actual,&sound));
+        actual.outputs[0].hdr_enabled=Some(false);
+        assert!(!matches(&profile,&actual,&sound));
+        actual=profile.layout.clone();
+        actual.outputs[0].refresh_rate_mhz=60000;
+        assert!(!matches(&profile,&actual,&sound));
+        profile.audio_output=Some(monarch::AudioOutput{id:"television".into(),name:"TV".into()});
+        assert!(!matches(&profile,&profile.layout,&sound));
+        sound.defaults=AudioDefaults::playback("television");
+        assert!(matches(&profile,&profile.layout,&sound));
+    }
+
+    #[test]
+    fn import_keeps_original_and_ignores_foreign_recovery() -> Result<()> {
+        let path=std::env::temp_dir().join(format!("{}.json",db::secret()?));
+        let mut cfg=AppConfig::default();
+        cfg.profiles.push(sample());
+        cfg.pending_recovery=Some(sample().layout);
+        let source=serde_json::to_vec(&cfg)?;
+        std::fs::write(&path,&source)?;
+        let loaded=import(&path)?;
+        assert_eq!(loaded.profiles,cfg.profiles);
+        assert_eq!(loaded.pending_recovery,None);
+        assert_eq!(std::fs::read(&path)?,source);
+        std::fs::write(&path,b"invalid")?;
+        assert!(import(&path).is_err());
+        assert_eq!(std::fs::read(&path)?,b"invalid");
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+}
