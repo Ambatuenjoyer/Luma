@@ -6,7 +6,7 @@
 #include <sddl.h>
 #include <winrt/Windows.Data.Json.h>
 namespace luma {
-constexpr UINT WM_ACTIVITY = WM_APP + 10;
+constexpr UINT WM_ACTIVITY = WM_APP + 12;
 constexpr unsigned SeriesOne = 0x338CED, SeriesTwo = 0xE76624, Warning = 0xFFB000;
 
 inline std::wstring spell(double seconds) {

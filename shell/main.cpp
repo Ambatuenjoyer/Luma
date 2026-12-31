@@ -5,6 +5,7 @@
 //   luma-shell --restore-taskbar  bring the Windows taskbar back by hand
 //   luma-shell --exit [--updating]  close a running instance and release its screen space; the updater keeps the Windows taskbar hidden
 //   luma-shell --open [lights|search|start|notifications|calendar|downloads|plugin]  open a panel in the running instance
+//   luma-shell --restart-explorer  what the running instance does by itself after a switch to other monitors
 //   luma-shell --told [updated|current|failed]  used by the updater: show how it went
 //   luma-shell --keep-windows-key  leave the Windows key to Windows
 //   luma-shell --lights NAME  use another local pipe for lighting, for tests
@@ -13,10 +14,12 @@
 //   luma-shell --smoke [S]  open real windows off-screen for 6 s or more, reserve nothing
 #include "system.hpp"
 #include "apps.hpp"
+#include "weather.hpp"
 #include "search.hpp"
 #include "panels.hpp"
 #include "activity.hpp"
 #include "tray.hpp"
+#include "glass.hpp"
 #include "../menu/skin.hpp"
 #include <d3d11.h>
 #include <dxgi1_3.h>
@@ -37,7 +40,8 @@
 #undef GetObject
 using namespace luma;
 constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
-constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14;
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15, TimerSetup = 16, TimerVolume = 17;
+constexpr UINT AfterSwitch = 10000; // Explorer starts again this long after the last change of the monitors.
 
 // Off unless --log is given. Never records window titles.
 FILE* trace_file = nullptr;
@@ -73,7 +77,20 @@ struct Graphics {
   }
 };
 
-// One window's GPU surface. Draws only when something changed.
+double now_ms();
+// Where the time of the last message went, for slow.txt.
+struct Slow {
+  static inline char const* part = "";
+  static inline double worst = 0, late = 0; // late: how long a window went without a new picture.
+  static void reset() { part = ""; worst = late = 0; }
+  template <class F> static auto time(char const* name, F&& f) {
+    struct End { char const* name; double began = now_ms(); ~End() { if (double t = now_ms() - began; t > worst) { worst = t; part = name; } } } end{name};
+    return f();
+  }
+};
+
+// One window's GPU surface. Draws only when something changed, and only when the screen has taken the picture before:
+// showing one more would wait for the screen, and with it everything else Luma does.
 class Surface {
   Graphics& g;
   com_ptr<IDXGISwapChain1> chain;
@@ -81,28 +98,54 @@ class Surface {
   com_ptr<IDCompositionTarget> target;
   com_ptr<IDCompositionVisual> visual;
   UINT w = 0, h = 0;
+  HWND wnd;
+  HANDLE room = nullptr; // Signalled while the chain takes another picture without waiting.
+  int misses = 0;
+  double since = 0;
+  // Waits for a frame at most, which paces what moves. After a miss it does not wait again but has the window draw a little later.
+  bool ready() {
+    if (!room || WaitForSingleObject(room, misses ? 0 : 30) == WAIT_OBJECT_0) {
+      if (misses) Slow::late = (std::max)(Slow::late, now_ms() - since);
+      misses = 0;
+      return true;
+    }
+    if (!misses++) since = now_ms();
+    SetTimer(wnd, 0x4C75, (std::min)(250, 10 << (std::min)(misses, 5)), [](HWND w, UINT, UINT_PTR id, DWORD) { KillTimer(w, id); InvalidateRect(w, nullptr, FALSE); });
+    return false;
+  }
  public:
+  Surface(Surface const&) = delete;
+  ~Surface() { if (room) CloseHandle(room); }
   std::unique_ptr<Canvas> canvas;
-  Surface(Graphics& graphics, HWND wnd, Theme const& t) : g(graphics) {
+  std::unique_ptr<Glass> glass; // Only panels that open.
+  Surface(Graphics& graphics, HWND window, Theme const& t) : g(graphics), wnd(window) {
     check_hresult(g.device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ctx.put()));
     check_hresult(g.comp->CreateTargetForHwnd(wnd, TRUE, target.put()));
     check_hresult(g.comp->CreateVisual(visual.put()));
     check_hresult(target->SetRoot(visual.get()));
     canvas = std::make_unique<Canvas>(ctx.as<ID2D1RenderTarget>(), g.write, t);
   }
-  template <class F> void draw(UINT width, UINT height, UINT dpi, F&& paint) {
-    if (!width || !height) return;
+  // False: the screen is not ready, the window gets another WM_PAINT soon.
+  template <class F> bool draw(UINT width, UINT height, UINT dpi, F&& paint) {
+    if (!width || !height) return true;
+    if (!ready()) return false;
+    bool fresh = !chain;
+    if (glass) glass->size(width, height, dpi);
     if (!chain || w != width || h != height) {
       ctx->SetTarget(nullptr);
-      if (chain) check_hresult(chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0));
+      if (chain) check_hresult(Slow::time("resize", [&] { return chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT); }));
       else {
         com_ptr<IDXGIAdapter> adapter;
         com_ptr<IDXGIFactory2> factory;
         check_hresult(g.d3d.as<IDXGIDevice>()->GetAdapter(adapter.put()));
         check_hresult(adapter->GetParent(IID_PPV_ARGS(factory.put())));
         DXGI_SWAP_CHAIN_DESC1 d{width, height, DXGI_FORMAT_B8G8R8A8_UNORM, FALSE, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT, 2,
-          DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED, 0};
+          DXGI_SCALING_STRETCH, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT};
         check_hresult(factory->CreateSwapChainForComposition(g.d3d.get(), &d, nullptr, chain.put()));
+        auto paced = chain.as<IDXGISwapChain2>();
+        check_hresult(paced->SetMaximumFrameLatency(1)); // Counted per window. Without this all windows share one queue.
+        room = paced->GetFrameLatencyWaitableObject();
+        if (room) WaitForSingleObject(room, 0); // This first picture takes the free place.
         check_hresult(visual->SetContent(chain.get()));
       }
       w = width; h = height;
@@ -117,11 +160,12 @@ class Surface {
     ctx->SetDpi(float(dpi), float(dpi));
     ctx->BeginDraw();
     paint(*canvas);
-    HRESULT hr = ctx->EndDraw();
+    HRESULT hr = Slow::time("draw", [&] { return ctx->EndDraw(); });
     ctx->SetTarget(nullptr);
     check_hresult(hr);
-    check_hresult(chain->Present(1, 0));
-    check_hresult(g.comp->Commit());
+    check_hresult(Slow::time("present", [&] { return chain->Present(1, 0); }));
+    if (fresh) check_hresult(Slow::time("commit", [&] { return g.comp->Commit(); })); // Later pictures need none.
+    return true;
   }
   // Ease-out slide, run by the compositor: no redraws and no timer here.
   void slide(float x, float y, int ms) {
@@ -264,7 +308,9 @@ struct Dock {
   void create();
   void reserve();
   int press = -1, from = 0; // App under the pressed button, and where the press began.
-  bool moving = false, peek = false;
+  bool moving = false;
+  bool under() const;
+  void cover(bool on);
   void place();
   void paint();
   void label();
@@ -311,7 +357,12 @@ struct Bar {
   Bar(Shell& s, HMONITOR m, bool p) : shell(s), monitor(m), primary(p) {}
   ~Bar();
   void create();
+  int tries = 0;
+  bool lost();
   void reserve();
+  bool under() const;
+  void raise();
+  void cover(bool on);
   void place();
   void paint();
   static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
@@ -328,6 +379,10 @@ class Shell {
   HWND explorer = nullptr; // Its taskbar, as last seen. Empty at sign-in until Explorer is up.
   int looked = 0;
   bool keys_held = false;
+  bool switching = false; // Monitors are changing: bars and dock stay as they are until build().
+  std::wstring setup = monitors(); // The monitors in use when Explorer last started or was looked at.
+  bool stale = false; // They changed since, and Explorer has not been started again yet.
+  std::wstring screens; // The monitors as last seen, see layout().
   UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   std::vector<std::unique_ptr<Bar>> bars;
   std::unique_ptr<Surface> panel;
@@ -347,6 +402,9 @@ class Shell {
   std::wstring live;                  // Newest value of a light slider that is being dragged.
   bool asking = false, naming_new = false;
   int ticks = 0, quiet = 0;
+  Place place;
+  int forecast = 0; // Number of the last request, so an older answer is dropped.
+  double song_at = 0, song_since = 0; // Where the song was, and when (ms).
   ULONGLONG closed = 0;
   std::unique_ptr<luma::Audio> audio;
   std::unique_ptr<luma::Network> network;
@@ -374,6 +432,7 @@ class Shell {
     self = this;
     if (!transparency()) theme.opacity = 1;
     theme.drawn_glass = graphics.software();
+    theme.own_corners = transparency() && !theme.drawn_glass && Glass::possible();
     auto reg = [&](wchar_t const* name, WNDPROC p) {
       WNDCLASSW c{};
       c.lpfnWndProc = p; c.hInstance = inst; c.lpszClassName = name; c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -387,7 +446,7 @@ class Shell {
     audio = std::make_unique<Audio>(hub);
     network = std::make_unique<luma::Network>(hub);
     desktops = std::make_unique<Desktops>(hub);
-    audio->read(model); luma::Network::read(model); desktops->read(model); load.read(model); clock();
+    audio->read(model); { auto n = luma::Network::look(); model.net = n.net; model.network = n.name; } desktops->read(model); load.read(model); clock();
     foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, on_window, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     track(GetForegroundWindow());
     if (!smoke) folder = own_folder();
@@ -399,6 +458,7 @@ class Shell {
     if (!smoke) { // A test run reads and writes none of the person's own things.
       agenda = std::make_unique<Agenda>(folder + L"\\calendar.json");
       agenda->load(model);
+      read_place();
       downloads = std::make_unique<DownloadFolder>(hub);
       downloads->read(model);
       seen = std::time(nullptr);
@@ -415,7 +475,7 @@ class Shell {
     search = std::make_unique<Search>(*this);
     if (!smoke) search->finder.refresh();
     media = std::make_unique<luma::Media>(hub);
-    model.bluetooth = bluetooth_on();
+    ask_bluetooth(hub);
     ask_games(L"list");
     SetTimer(hub, TimerTick, 2000, nullptr);
     if (!smoke) {
@@ -478,7 +538,69 @@ class Shell {
     SetTimer(hub, TimerApps, 120, nullptr);
   }
 
+  // Which monitors are in use, whatever their size. Empty while there is none, for example asleep.
+  static std::wstring monitors() {
+    std::vector<std::wstring> all;
+    DISPLAY_DEVICEW card{sizeof card};
+    for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &card, 0); i++) {
+      if (!(card.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
+      DISPLAY_DEVICEW m{sizeof m};
+      for (DWORD j = 0; EnumDisplayDevicesW(card.DeviceName, j, &m, EDD_GET_DEVICE_INTERFACE_NAME); j++) if (m.StateFlags & DISPLAY_DEVICE_ACTIVE) all.push_back(m.DeviceID);
+    }
+    std::sort(all.begin(), all.end());
+    std::wstring s;
+    for (auto& m : all) s += m + L"\n";
+    return s;
+  }
+  // After a switch to other monitors Explorer starts again: it often keeps the old scale and places.
+  // Not for another size of the same ones, as games ask for.
+  void settled() {
+    KillTimer(hub, TimerSetup);
+    auto now = monitors();
+    if (now.empty()) return; // The next change starts the wait again.
+    if (std::exchange(setup, now) != now) stale = true;
+    if (!stale) return;
+    bool busy = FindWindowW(L"OperationStatusWindow", nullptr) != nullptr; // Explorer is copying, which a restart would break off.
+    for (auto& b : bars) busy |= b->covered; // A game or Big Picture could lose the focus.
+    trace("other monitors, busy %d", busy);
+    if (busy) { SetTimer(hub, TimerSetup, AfterSwitch, nullptr); return; }
+    stale = false;
+    restart_explorer();
+  }
+  // Ends it the way Task Manager does; Windows starts it again by itself. Asking it to close (Restart Manager) can take
+  // most of a minute without a desktop when it does not answer.
+  static void restart_explorer() {
+    static std::atomic<bool> running = false;
+    HWND tray = NativeTaskbar::native();
+    DWORD pid = 0;
+    if (tray) GetWindowThreadProcessId(tray, &pid);
+    if (!pid || running.exchange(true)) return;
+    std::thread([pid, tray] {
+      bool ended = false;
+      if (auto process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid)) {
+        ended = TerminateProcess(process, 1) && WaitForSingleObject(process, 5000) == WAIT_OBJECT_0;
+        CloseHandle(process);
+      }
+      auto up = [&] { for (int i = 0; i < 50; i++) { HWND now = NativeTaskbar::native(); if (now && now != tray) return true; Sleep(200); } return false; };
+      bool there = ended && up();
+      if (ended && !there && !NativeTaskbar::native()) { ShellExecuteW(nullptr, L"open", L"explorer.exe", nullptr, nullptr, SW_SHOWNORMAL); there = up(); }
+      trace("explorer restarts, ended %d there %d", ended, there);
+      running = false;
+    }).detach();
+  }
+  // Every monitor with its place, size and scale.
+  static std::wstring layout() {
+    std::wstring s;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT r, LPARAM p) -> BOOL {
+      UINT x = 96, y = 96;
+      GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &x, &y);
+      for (long v : {r->left, r->top, r->right, r->bottom, long(y)}) *reinterpret_cast<std::wstring*>(p) += std::to_wstring(v) + L" ";
+      return TRUE;
+    }, LPARAM(&s));
+    return s;
+  }
   void build() {
+    switching = false;
     bars.clear();
     dock.reset();
     EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
@@ -487,8 +609,8 @@ class Shell {
       if (GetMonitorInfoW(m, &i)) s.bars.push_back(std::make_unique<Bar>(s, m, (i.dwFlags & MONITORINFOF_PRIMARY) != 0));
       return TRUE;
     }, LPARAM(this));
-    for (auto& b : bars) b->create();
-    if (takeover || smoke) { dock = std::make_unique<Dock>(*this); dock->create(); }
+    for (auto& b : bars) { b->covered = full(b->monitor); b->create(); } // The screens may change while something is fullscreen.
+    if (takeover || smoke) { dock = std::make_unique<Dock>(*this); dock->covered = full(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); dock->create(); }
   }
   void redraw() {
     for (auto& b : bars) if (!b->covered) InvalidateRect(b->wnd, nullptr, FALSE);
@@ -512,8 +634,11 @@ class Shell {
     return pick;
   }
   // Start over a fullscreen program brings the bar and the taskbar along.
+  bool peeking = false;
   void peek(bool on);
+  bool full(HMONITOR);
   void cover();
+  void steady();
   // The person's order first, new icons behind.
   void read_tray() {
     if (!tray) return;
@@ -597,12 +722,32 @@ class Shell {
   }
   void refresh_apps() {
     apps.refresh(model.apps);
+    for (auto& b : bars) if (b->primary && !b->covered) InvalidateRect(b->wnd, nullptr, FALSE); // A wide bar lists them.
     if (dock) { dock->place(); dock->settle(); }
+  }
+  // The place is kept as three lines: its name, latitude and longitude.
+  void read_place() {
+    std::wistringstream f(std::wstring(winrt::to_hstring(slurp(folder + L"\\weather.txt"))));
+    Place p;
+    if (std::getline(f, p.name) && !p.name.empty() && f >> p.lat >> p.lon) { p.known = true; ask_weather(p); }
+  }
+  void ask_weather(Place p) {
+    if (smoke) return;
+    place = std::move(p);
+    if (model.weather.state != Weather::Ready || !place.known) { model.weather = {}; model.weather.state = Weather::Loading; model.weather.place = place.name; }
+    Forecast::ask(hub, place, ++forecast);
+  }
+  bool graphs() const { // Is a bar in sight that shows graphs?
+    RECT r{};
+    return std::any_of(bars.begin(), bars.end(), [&](auto& b) { return b->primary && !b->covered && GetClientRect(b->wnd, &r) && r.right * 96.f / GetDpiForWindow(b->wnd) >= WideBar; });
   }
   bool clock() {
     wchar_t t[80]{}, d[80]{};
     GetTimeFormatEx(nullptr, TIME_NOSECONDS, nullptr, nullptr, t, 80);
     GetDateFormatEx(nullptr, 0, nullptr, L"ddd d MMM", d, 80, nullptr);
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    model.minute = now.wHour * 60 + now.wMinute;
     bool changed = model.time != t || model.date != d;
     if (model.date != d) day();
     model.time = t; model.date = d;
@@ -656,7 +801,9 @@ class Shell {
       GetClassNameW(w, cls, 64);
       DWORD pid = 0, tid = GetWindowThreadProcessId(w, &pid);
       // Title changes are only watched on the active window's thread, not system-wide.
-      naming = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, nullptr, on_window, pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+      // The same for its size: Steam Big Picture is in front first and fills the screen later.
+      static_assert(EVENT_OBJECT_LOCATIONCHANGE + 1 == EVENT_OBJECT_NAMECHANGE);
+      naming = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, nullptr, on_window, pid, tid, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
       if (wcscmp(cls, L"Progman") && wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Shell_TrayWnd")) InternalGetWindowText(w, s, 256);
     }
     // Start, Search and the notification panel are shell surfaces, not apps.
@@ -674,6 +821,7 @@ class Shell {
   }
   static void CALLBACK on_window(HWINEVENTHOOK, DWORD event, HWND w, LONG object, LONG, DWORD, DWORD) {
     if (!self || object != OBJID_WINDOW || w != GetForegroundWindow()) return;
+    if (event == EVENT_OBJECT_LOCATIONCHANGE) { SetTimer(self->hub, TimerCover, 100, nullptr); return; }
     if (event == EVENT_SYSTEM_FOREGROUND) {
       if (trace_file) { wchar_t c[64]{}; GetClassNameW(w, c, 64); trace("foreground %ls start %d", c, windows_start(w)); }
       // Windows' own Start still opens where Luma does not get the key, as in front of programs run as
@@ -783,13 +931,14 @@ class Shell {
     redraw();
   }
   // Opens under the button that was pressed. A second press closes it; another button switches over.
-  void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0) {
+  void toggle_flyout(Bar& b, Page page = Page::Overview, int plugin = 0, Act from = Act::None) {
     if (page == Page::Plugin && !flyout) plugin = fresh_plugins(plugin);
     bool same = model.root == (page == Page::Lights ? Page::Overview : page) && (page != Page::Plugin || model.plugin == plugin);
     if (flyout) { close_flyout(); if (same) return; }
     else if (same && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
     search->close();
     auto button = page == Page::Notes ? Act::Notifications : page == Page::Calendar ? Act::Clock : page == Page::Downloads ? Act::Downloads : page == Page::Plugin ? Act::Plugin : page == Page::Tray ? Act::Tray : page == Page::Activity ? Act::Activity : Act::Quick;
+    if (from != Act::None) button = from;
     float k = GetDpiForWindow(b.wnd) / 96.f;
     RECT r;
     GetWindowRect(b.wnd, &r);
@@ -814,8 +963,8 @@ class Shell {
     flyout = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, FlyoutClass, L"Luma quick settings",
       WS_POPUP, anchor.x, anchor.y, 1, 1, nullptr, nullptr, inst, nullptr);
     if (!flyout) return;
-    sheet(flyout);
     panel = std::make_unique<Surface>(graphics, flyout, theme);
+    sheet(flyout, *panel);
     size_flyout();
     paint_flyout();
     glides.start(flyout, -26, 0, theme.motion + 60, false, true);
@@ -865,7 +1014,10 @@ class Shell {
     panel->slide(forward ? 40.f : -40.f, 0, theme.motion + 60);
   }
   // The glass behind every panel that opens. New panels use this and Painter::on_glass.
-  void sheet(HWND w) { if (transparency() && !theme.drawn_glass) material(w, theme, true); }
+  void sheet(HWND w, Surface& s) {
+    if (theme.own_corners) s.glass = Glass::make(w);
+    else if (transparency() && !theme.drawn_glass) material(w, theme, true);
+  }
   void hide_popup() {
     if (!popup) return;
     KillTimer(hub, TimerPopup);
@@ -890,7 +1042,7 @@ class Shell {
       popup_surface = std::make_unique<Surface>(graphics, popup, theme);
     }
     View none;
-    popup_surface->draw(w, h, y, [&](Canvas& c) { Painter(c, none).popup(volume_icon(model), model.volume, model.muted); });
+    if (!popup_surface->draw(w, h, y, [&](Canvas& c) { Painter(c, none).popup(volume_icon(model), model.volume, model.muted); })) SetTimer(hub, TimerVolume, 30, nullptr);
     if (fresh) { glides.start(popup, 14, 0, theme.motion + 50, false, true); ShowWindow(popup, SW_SHOWNOACTIVATE); }
     SetTimer(hub, TimerPopup, 1500, nullptr);
   }
@@ -925,7 +1077,7 @@ class Shell {
     std::filesystem::create_directories(folder + L"\\update", e);
     HANDLE f = CreateFileW((folder + L"\\update\\now").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); // Read by the updater: do not wait for a quiet moment.
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-    ShellExecuteW(nullptr, L"open", L"schtasks.exe", L"/run /tn \"Luma update\"", nullptr, SW_HIDE);
+    luma::start(L"schtasks.exe", L"/run /tn \"Luma update\"", SW_HIDE);
     notice(L"Looking for updates", L"Luma restarts if there is one");
   }
   void ask(std::wstring request) {
@@ -957,11 +1109,16 @@ class Shell {
     auto s = model.field;
     while (!s.empty() && s.back() == L' ') s.pop_back();
     if (s.empty()) return;
-    if (model.page == Page::Calendar) {
+    if (model.page == Page::Weather) {
+      ask_weather({s}); // Also when the panel is closed by a click beside it.
+      if (flyout) size_flyout();
+      redraw();
+    } else if (model.page == Page::Calendar) {
       if (!enter || model.events.size() >= 500) return; // Half-typed entries are dropped.
       model.events.push_back(Agenda::parse(model.day, s));
       if (agenda) agenda->save(model);
       if (flyout) size_flyout();
+      redraw();
     } else if (model.page == Page::Device && Painter::has_device(model)) {
       auto& l = model.lights[model.device];
       if (l.name != s) { l.name = s; light(model.device, L"name", Lights::text(s)); }
@@ -991,7 +1148,7 @@ class Shell {
   }
   void act(Hit h, Bar* bar = nullptr) {
     trace("act %d arg %d", int(h.act), h.arg);
-    auto open = [&](wchar_t const* uri) { close_flyout(); ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOW); };
+    auto open = [&](wchar_t const* uri) { close_flyout(); luma::start(uri, L"", SW_SHOW); };
     auto confirmed = [&] {
       if (model.confirm == h.act) return true;
       model.confirm = h.act;
@@ -1003,13 +1160,20 @@ class Shell {
     auto& set = model.set();
     bool light_ok = h.arg >= 0 && h.arg < int(set.size());
     auto ok = [&](auto& list) { return h.arg >= 0 && h.arg < int(list.size()); };
-    auto run = [&](std::wstring const& what, std::wstring const& args = L"") { close_flyout(); ShellExecuteW(nullptr, L"open", what.c_str(), args.empty() ? nullptr : args.c_str(), nullptr, SW_SHOWNORMAL); };
+    auto run = [&](std::wstring const& what, std::wstring const& args = L"") { close_flyout(); luma::start(what, args); };
     auto drop = [&](Page p, int plugin = 0) { for (auto& b : bars) if (bar ? b.get() == bar : b->primary) { toggle_flyout(*b, p, plugin); break; } };
     switch (h.act) {
       case Act::App: if (h.arg < int(model.apps.size())) Apps::click(model.apps[h.arg]); break;
       case Act::Launcher: search->toggle(true, bar && !bar->primary ? bar : nullptr); break;
       case Act::Desktop: Desktops::go(model, h.arg); break;
       case Act::Clock: drop(Page::Calendar); break;
+      case Act::NextEvent: {
+        if (!bar || !ok(model.events)) break;
+        int d = model.events[h.arg].day;
+        toggle_flyout(*bar, Page::Calendar, 0, Act::NextEvent);
+        if (flyout) { pick_day(d); size_flyout(); redraw(); }
+        break;
+      }
       case Act::Notifications: drop(Page::Notes); break;
       case Act::Downloads: drop(Page::Downloads); break;
       case Act::Tray: drop(Page::Tray); break;
@@ -1057,7 +1221,15 @@ class Shell {
       case Act::Mute: audio->mute(!model.muted); break;
       case Act::Network: open(L"ms-settings:network-status"); break;
       case Act::Bluetooth: open(L"ms-settings:bluetooth"); break;
-      case Act::Sound: open(L"ms-settings:sound"); break;
+      case Act::Sound: go(Page::Outputs, true); break;
+      case Act::OutputPick:
+        if (h.arg < 0) open(L"ms-settings:sound");
+        else if (ok(model.outputs) && !model.outputs[h.arg].on && !Audio::choose(model.outputs[h.arg].id)) open(L"ms-settings:sound"); // A Windows update may have changed the interface.
+        break; // Windows reports the change, which moves the mark.
+      case Act::WeatherOpen:
+        if (bar) toggle_flyout(*bar, Page::Weather, 0, Act::WeatherOpen);
+        if (flyout && model.weather.place.empty()) { type(); redraw(); }
+        break;
       case Act::Settings: open(L"ms-settings:"); break;
       case Act::Back: go(model.page == Page::Match ? Page::Device : model.page == Page::Device && model.in_scene ? Page::SceneEdit : model.page == Page::Effect ? (model.fx_back ? Page::Device : Page::Effects) : model.page == Page::Effects ? (model.fx_light >= 0 ? Page::Device : Page::Lights) : model.page == Page::Device || model.page == Page::Scenes || model.page == Page::Removed ? Page::Lights : model.page == Page::SceneEdit ? Page::Scenes : Page::Overview, false); break;
       case Act::LightsPage: go(Page::Lights, true); ask(Lights::make(L"list")); break;
@@ -1348,9 +1520,11 @@ class Shell {
       case WM_AUDIO: {
         auto before = std::pair{percent(s.model.volume), s.model.muted};
         bool had = s.model.audio;
-        if (wp) s.audio->open();
+        if (wp == 1) { s.audio->open(); return 0; }
+        if (wp == 2) { std::unique_ptr<luma::Audio::State> n(reinterpret_cast<luma::Audio::State*>(lp)); s.audio->take(std::move(*n)); }
         s.audio->read(s.model);
         s.volume_keys();
+        if (wp && s.flyout && s.model.page == Page::Outputs) s.size_flyout();
         if (!wp && had && before != std::pair{percent(s.model.volume), s.model.muted}) s.show_volume();
         s.redraw();
         return 0;
@@ -1359,7 +1533,20 @@ class Shell {
         std::unique_ptr<luma::Media::State> n(reinterpret_cast<luma::Media::State*>(lp));
         bool resize = n->track.empty() != s.model.track.empty();
         s.model.track = n->track; s.model.artist = n->artist; s.model.playing = n->playing;
+        s.model.cover = n->cover; s.model.song_length = n->length; s.model.song_at = s.song_at = n->at; s.song_since = now_ms();
         if (resize && s.flyout) s.size_flyout();
+        s.redraw();
+        return 0;
+      }
+      case WM_WEATHER: {
+        std::unique_ptr<Forecast::State> n(reinterpret_cast<Forecast::State*>(lp));
+        if (n->request != s.forecast) return 0;
+        bool ready = n->weather.state == Weather::Ready;
+        trace("weather state %d error %ls", int(n->weather.state), n->weather.error.c_str());
+        if (ready && !s.place.known) store(s.folder + L"\\weather.txt", winrt::to_string(n->place.name + L"\n" + std::to_wstring(n->place.lat) + L"\n" + std::to_wstring(n->place.lon) + L"\n"));
+        s.place = n->place;
+        if (ready || s.model.weather.state != Weather::Ready) s.model.weather = std::move(n->weather); // Offline for a while: the last forecast stays.
+        if (s.flyout && s.model.page == Page::Weather) s.size_flyout();
         s.redraw();
         return 0;
       }
@@ -1404,7 +1591,14 @@ class Shell {
           s.show_volume(); // Also at the ends of the range, where nothing changes.
         }
         return 0;
-      case WM_NETWORK: luma::Network::read(s.model); s.redraw(); return 0;
+      case WM_NETWORK: {
+        if (!wp) { s.network->ask(w); return 0; }
+        std::unique_ptr<luma::Network::State> n(reinterpret_cast<luma::Network::State*>(lp));
+        s.network->take(w, std::move(*n), s.model);
+        s.redraw();
+        return 0;
+      }
+      case WM_RADIO: if (int b = int(wp); b != std::exchange(s.model.bluetooth, b)) s.redraw(); return 0;
       case WM_DESKTOPS: s.desktops->read(s.model); s.redraw(); SetTimer(w, TimerApps, 120, nullptr); return 0;
       case WM_LIGHTS: {
         std::unique_ptr<Lights::Reply> r(reinterpret_cast<Lights::Reply*>(lp));
@@ -1447,7 +1641,7 @@ class Shell {
         if (r->op == L"list" || r->op == L"now") s.games_asked = false;
         auto g = s.games();
         if (!g) return 0;
-        if (r->op == L"open") { if (!r->online) ShellExecuteW(nullptr, L"open", g->app.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
+        if (r->op == L"open") { if (!r->online) luma::start(g->app); return 0; }
         if (r->op == L"launch" && r->error == ERROR_FILE_NOT_FOUND && !r->key.empty()) { s.wake_nexus(r->key); return 0; } // It was just closed.
         if (r->op == L"launch") { if (!r->online || r->refused) s.notice(L"The game did not start", r->online ? L"Open Nexus and try again" : L"Nexus is not running"); return 0; }
         if (r->refused) { g->missed = 0; return 0; } // Busy, or still starting: what is shown stays.
@@ -1473,9 +1667,23 @@ class Shell {
       }
       case WM_TRAY: if (s.carried.empty()) s.read_tray(); return 0;
       case WM_GLIDE: s.glides.frame(); return 0;
-      case WM_DISPLAYCHANGE: SetTimer(w, TimerRebuild, 500, nullptr); return 0;
+      case WM_DISPLAYCHANGE: s.switching = true; SetTimer(w, TimerRebuild, 500, nullptr); if (s.takeover) SetTimer(w, TimerSetup, AfterSwitch, nullptr); return 0;
       case WM_TIMER:
-        if (wp == TimerRebuild) { KillTimer(w, TimerRebuild); s.close_flyout(); if (s.takeover) NativeTaskbar::hide(); s.build(); return 0; }
+        if (wp == TimerRebuild) {
+          // A switch, for example from the desk to a TV, comes in steps and the scale last. Look again until nothing changes any more.
+          if (auto now = Shell::layout(); s.switching && (now.empty() || now != s.screens)) { s.screens = now; return 0; }
+          KillTimer(w, TimerRebuild);
+          trace("screens %s", winrt::to_string(Shell::layout()).c_str());
+          s.close_flyout();
+          s.hide_popup();
+          if (s.search->wnd) s.search->close();
+          if (s.takeover) NativeTaskbar::hide();
+          s.build();
+          SetTimer(w, TimerApps, 120, nullptr); // Also looks whether a fullscreen program covers the new bars.
+          return 0;
+        }
+        if (wp == TimerSetup) { s.settled(); return 0; }
+        if (wp == TimerCover) { KillTimer(w, wp); s.cover(); return 0; }
         if (wp == TimerApps) { KillTimer(w, TimerApps); s.refresh_apps(); s.cover(); return 0; }
         if (wp == TimerExplorer) { // Only at sign-in, until Explorer shows its taskbar.
           HWND now = NativeTaskbar::native();
@@ -1502,10 +1710,12 @@ class Shell {
         }
         if (wp == TimerTray) { KillTimer(w, wp); if (s.tray) { s.announced = GetTickCount64(); s.tray->announce(); } return 0; }
         if (wp == TimerPopup) { s.hide_popup(); return 0; }
+        if (wp == TimerVolume) { KillTimer(w, wp); if (s.popup && !s.wide) s.show_volume(); return 0; }
         if (wp == TimerLive) { KillTimer(w, TimerLive); if (!s.live.empty()) s.ask(std::exchange(s.live, L"")); return 0; }
         if (wp == TimerTick) {
           if (s.agenda) s.remind();
-          if (!s.model.audio && s.ticks < 30) { s.audio->open(); s.audio->read(s.model); s.volume_keys(); if (s.model.audio) s.redraw(); }
+          s.steady();
+          if (!s.model.audio && s.ticks < 30) s.audio->open(); // WM_AUDIO brings the answer.
           // While its menu is open: every ten seconds, and every two while Nexus is away or still looks for games.
           if (auto g = s.games(); g && s.flyout && s.model.page == Page::Plugin && Painter::is_games(s.model) && (g->items.empty() || !g->online || g->missed || ++s.games_ticks % 5 == 0)) s.ask_games(L"list");
           if (s.flyout && s.model.page == Page::Activity) s.ask_activity();
@@ -1514,7 +1724,7 @@ class Shell {
           if (!visible) return 0; // Nothing to update behind a fullscreen game.
           if (!s.smoke && (s.ticks % 5 == 0 || (s.flyout && s.model.page == Page::Notes))) Notes::read(w);
           if (s.dock && !s.dock->away) s.dock->settle();
-          if (++s.ticks % 15 == 0) { int b = bluetooth_on(); if (b != std::exchange(s.model.bluetooth, b)) s.redraw(); }
+          if (++s.ticks % 15 == 0) ask_bluetooth(w);
           if (s.ticks % 15 == 0 && !s.flyout) s.fresh_plugins();
           if (s.ticks % 15 == 0) s.ask_games(L"now"); // For the dot on the bar.
           // Lights can be changed elsewhere: look often while the panel is open, rarely otherwise.
@@ -1522,7 +1732,10 @@ class Shell {
           auto cpu = percent(s.model.cpu), mem = percent(s.model.memory);
           int bat = s.model.battery;
           s.load.read(s.model);
-          if (s.clock() | (cpu != percent(s.model.cpu)) | (mem != percent(s.model.memory)) | (bat != s.model.battery)) s.redraw();
+          if (s.model.playing) s.model.song_at = (std::min)(s.model.song_length, s.song_at + (now_ms() - s.song_since) / 1000);
+          bool failed = s.model.weather.state == Weather::Failed;
+          if (!s.place.name.empty() && s.model.weather.state != Weather::Unknown && s.ticks % (failed ? 60 : 900) == 0) s.ask_weather(s.place); // Every half hour, after a failure every two minutes.
+          if (s.clock() | (cpu != percent(s.model.cpu)) | (mem != percent(s.model.memory)) | (bat != s.model.battery) | s.graphs()) s.redraw();
         }
         return 0;
       case WM_ACTIVITY:
@@ -1535,6 +1748,7 @@ class Shell {
         if (wp == 20) { s.notice(L"Luma was updated", L"You have the newest version"); return 0; }
         if (wp == 21) { s.notice(L"Luma is up to date", L"You have the newest version"); return 0; }
         if (wp == 22) { s.notice(L"Luma was not updated", L"The version you have stays"); return 0; }
+        if (wp == 23) { Shell::restart_explorer(); return 0; }
         if (wp == 2 || wp == 3) { s.search->toggle(wp == 3); return 0; }
         for (auto& b : s.bars) if (b->primary) {
           s.toggle_flyout(*b, wp == 1 ? Page::Lights : wp == 4 ? Page::Notes : wp == 5 ? Page::Calendar : wp == 6 ? Page::Downloads : wp == 7 ? Page::Plugin : wp == 8 ? Page::Tray : wp == 9 ? Page::Activity : Page::Overview);
@@ -1548,28 +1762,67 @@ class Shell {
   }
 };
 
-// Windows tells an appbar when a fullscreen window comes and goes, but not reliably after its Start was open.
-void Shell::cover() {
-  HWND f = GetForegroundWindow();
-  DWORD pid = 0;
-  RECT r{};
-  wchar_t c[64]{};
-  if (smoke || !f || !GetWindowThreadProcessId(f, &pid) || pid == GetCurrentProcessId() || !GetWindowRect(f, &r)) return;
-  GetClassNameW(f, c, 64);
-  if (!wcscmp(c, L"Windows.UI.Core.CoreWindow") || !wcscmp(c, L"XamlExplorerHostIslandWindow") || !wcscmp(c, L"Shell_TrayWnd")) return;
-  HMONITOR mon = MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST);
+// Is this monitor taken by a fullscreen window? The window in front decides for its own monitor, the topmost app
+// window for every other one. Windows tells an appbar too, but not reliably, and never what was there before the bar.
+bool Shell::full(HMONITOR mon) {
   MONITORINFO i{sizeof i};
-  GetMonitorInfoW(mon, &i);
-  bool full = wcscmp(c, L"Progman") && wcscmp(c, L"WorkerW") && IsWindowVisible(f) && !IsIconic(f) && r.left <= i.rcMonitor.left && r.top <= i.rcMonitor.top && r.right >= i.rcMonitor.right && r.bottom >= i.rcMonitor.bottom;
-  for (auto& b : bars) if (b->covered != full && MonitorFromWindow(b->wnd, MONITOR_DEFAULTTONEAREST) == mon) SendMessageW(b->wnd, WM_APPBAR, ABN_FULLSCREENAPP, full);
-  if (dock && dock->wnd && dock->covered != full && mon == MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)) SendMessageW(dock->wnd, WM_APPBAR, ABN_FULLSCREENAPP, full);
+  if (smoke || !GetMonitorInfoW(mon, &i)) return false;
+  struct Look { HMONITOR mon; RECT m; bool full; } look{mon, i.rcMonitor, false};
+  static auto fills = [](HWND w, RECT const& m) {
+    RECT r{};
+    if (!GetWindowRect(w, &r)) return false;
+    // A maximized window reaches over the edges with its frame while no space is reserved for the bar. That is not fullscreen.
+    if (IsZoomed(w) && (GetWindowLongPtrW(w, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && r.left < m.left && r.top < m.top) return false;
+    return r.left <= m.left + 2 && r.top <= m.top + 2 && r.right >= m.right - 2 && r.bottom >= m.bottom - 2; // Some leave a row free.
+  };
+  static auto ours = [](HWND w) { DWORD pid = 0; return !GetWindowThreadProcessId(w, &pid) || pid == GetCurrentProcessId(); };
+  static auto desktop = [](wchar_t const* c) { return !wcscmp(c, L"Progman") || !wcscmp(c, L"WorkerW"); };
+  HWND f = GetForegroundWindow();
+  wchar_t c[64]{};
+  RECT r{};
+  DWORD cloaked = 0;
+  if (f) { GetClassNameW(f, c, 64); GetWindowRect(f, &r); DwmGetWindowAttribute(f, DWMWA_CLOAKED, &cloaked, sizeof cloaked); }
+  bool shell_part = desktop(c);
+  for (auto part : {L"Windows.UI.Core.CoreWindow", L"XamlExplorerHostIslandWindow", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"}) shell_part |= !wcscmp(c, part);
+  if (f && !shell_part && !cloaked && !ours(f) && IsWindowVisible(f) && !IsIconic(f) && r.right - r.left > 1 && r.bottom - r.top > 1 &&
+      MonitorFromWindow(f, MONITOR_DEFAULTTONEAREST) == mon) return fills(f, i.rcMonitor);
+  EnumWindows([](HWND w, LPARAM p) -> BOOL { // From the top down.
+    auto& l = *reinterpret_cast<Look*>(p);
+    wchar_t c[64]{};
+    GetClassNameW(w, c, 64);
+    if (desktop(c) && IsWindowVisible(w)) return FALSE; // "Show desktop" puts it above the windows.
+    if (ours(w) || IsIconic(w) || !Apps::on_taskbar(w) || MonitorFromWindow(w, MONITOR_DEFAULTTONULL) != l.mon) return TRUE;
+    l.full = fills(w, l.m);
+    return FALSE;
+  }, LPARAM(&look));
+  return look.full;
+}
+void Shell::cover() {
+  if (smoke) return;
+  for (auto& b : bars) if (bool on = full(b->monitor); on != b->covered) b->cover(on);
+  if (dock) if (bool on = full(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY)); on != dock->covered) dock->cover(on);
+}
+// Every two seconds: puts right what a switch of screens or a restart of Explorer left behind without telling.
+void Shell::steady() {
+  if (smoke || switching) return;
+  if (explorer && takeover) NativeTaskbar::keep_hidden();
+  for (auto& b : bars) if (b->reserved && b->lost()) { // A new Explorer forgets the space when it was asked too early.
+    trace("bar lost its space");
+    APPBARDATA a{sizeof a, b->wnd};
+    SHAppBarMessage(ABM_REMOVE, &a);
+    b->reserved = false;
+  }
+  for (auto& b : bars) if (!b->reserved && explorer) { b->reserve(); if (b->reserved) b->place(); }
+  if (dock) dock->reserve();
+  cover();
+  auto sunk = [](HWND w) { return !(GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST); };
+  for (auto& b : bars) if (!b->under() && sunk(b->wnd)) { trace("bar was sunk"); b->raise(); }
+  if (dock && !dock->under() && sunk(dock->wnd)) { trace("dock was sunk"); dock->place(); }
 }
 void Shell::peek(bool on) {
-  for (auto& b : bars) if (b->covered) {
-    SetWindowPos(b->wnd, on ? HWND_TOPMOST : HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    InvalidateRect(b->wnd, nullptr, FALSE);
-  }
-  if (dock && dock->peek != on) { dock->peek = on; if (dock->covered) dock->place(); }
+  if (std::exchange(peeking, on) == on) return;
+  for (auto& b : bars) if (b->covered) b->raise();
+  if (dock && dock->covered) dock->place();
 }
 void Search::toggle(bool start, Bar* side) {
   if (wnd) { bool same = query.start == start; close(); if (same) return; }
@@ -1599,8 +1852,8 @@ void Search::toggle(bool start, Bar* side) {
     }
   }
   SetWindowPos(wnd, nullptr, left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-  shell.sheet(wnd);
   surface = std::make_unique<Surface>(shell.graphics, wnd, shell.theme);
+  shell.sheet(wnd, *surface);
   if (start && !shell.smoke) { home(); auto left = StartRows; for (auto* l : {&query.pins, &query.all}) for (auto& f : *l) if (left-- > 0) finder.dress_ready(f); }
   paint();
   trace("start drawn after %.0f ms", now_ms() - began);
@@ -1671,7 +1924,7 @@ void Search::menu(Found const& f, POINT at) {
   int pick = shell.popup_menu(m, wnd, at, 0, [&](UINT id, std::wstring const&) -> wchar_t { return id == 1 ? 0xE8A7 : id == 2 ? 0xE7EF : (id == 3 ? has : kept) ? 0xE77A : 0xE718; });
   DestroyMenu(m);
   if (!wnd) return;
-  if (pick == 1 || pick == 2) { close(); ShellExecuteW(nullptr, pick == 2 ? L"runas" : L"open", it.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+  if (pick == 1 || pick == 2) { close(); luma::start(it.target, L"", SW_SHOWNORMAL, pick == 2 ? L"runas" : L"open"); }
   if (pick == 4) {
     auto a = on_dock();
     if (kept) a->pinned = false; else if (a != shell.model.apps.end()) a->pinned = true; else shell.model.apps.push_back(app);
@@ -1723,8 +1976,8 @@ void Search::open(int i, bool folder) {
   }
   if (f.target == ShowActivity) { shell.act({{}, Act::Activity}); return; }
   if (f.target == UpdateLuma) { shell.update(); return; }
-  if (folder && f.file) ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + f.target + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
-  else ShellExecuteW(nullptr, L"open", f.target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (folder && f.file) luma::start(L"explorer.exe", L"/select,\"" + f.target + L"\"");
+  else luma::start(f.target);
 }
 LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   auto s = reinterpret_cast<Search*>(GetWindowLongPtrW(w, GWLP_USERDATA));
@@ -1755,8 +2008,8 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       auto h = s->view.hits[i];
       switch (h.act) {
         case Act::StartTab: q.tab = h.arg; q.scroll = 0; q.pick = -1; SetTimer(w, TimerIcons, 1, nullptr); InvalidateRect(w, nullptr, FALSE); break;
-        case Act::StartPin: if (h.arg < int(q.pins.size())) { auto t = q.pins[h.arg].target; s->close(); ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL); } break;
-        case Act::Folder: { auto t = h.arg == 3 ? std::wstring(L"ms-settings:") : known(h.arg == 0 ? FOLDERID_Documents : h.arg == 1 ? FOLDERID_Downloads : FOLDERID_Pictures); s->close(); ShellExecuteW(nullptr, L"open", t.c_str(), nullptr, nullptr, SW_SHOWNORMAL); break; }
+        case Act::StartPin: if (h.arg < int(q.pins.size())) { auto t = q.pins[h.arg].target; s->close(); luma::start(t); } break;
+        case Act::Folder: { auto t = h.arg == 3 ? std::wstring(L"ms-settings:") : known(h.arg == 0 ? FOLDERID_Documents : h.arg == 1 ? FOLDERID_Downloads : FOLDERID_Pictures); s->close(); luma::start(t); break; }
         case Act::Shutdown: case Act::Restart: case Act::Lock: case Act::Sleep: case Act::SignOut: s->session(h.act); break;
         default: s->open(h.arg, wp & MK_CONTROL);
       }
@@ -1851,8 +2104,25 @@ void Bar::reserve() {
   APPBARDATA a{sizeof a, wnd, WM_APPBAR};
   reserved = SHAppBarMessage(ABM_NEW, &a) != 0;
 }
+// Programs may use the bar's place although it is reserved. Given up after a few tries, until the bars are built again.
+bool Bar::lost() {
+  MONITORINFO i{sizeof i};
+  RECT r;
+  if (tries >= 5 || !GetMonitorInfoW(monitor, &i) || !GetWindowRect(wnd, &r) || i.rcWork.top >= r.bottom) return false;
+  return ++tries > 0;
+}
+bool Bar::under() const { return covered && !shell.peeking; } // Behind a fullscreen window.
+void Bar::raise() {
+  SetWindowPos(wnd, under() ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  if (!under()) InvalidateRect(wnd, nullptr, FALSE);
+}
+void Bar::cover(bool on) {
+  trace("bar covered %d", on);
+  covered = on;
+  raise();
+}
 void Bar::place() {
-  if (placing || !wnd) return;
+  if (placing || !wnd || shell.switching) return; // Its monitor may be gone, and Explorer would keep space free in the wrong place.
   placing = true;
   UINT x = 96, y = 96;
   GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y);
@@ -1868,7 +2138,7 @@ void Bar::place() {
     SHAppBarMessage(ABM_SETPOS, &a);
     r = a.rc;
   } else { GetWindowRect(wnd, &r); r.bottom = r.top + h; }
-  SetWindowPos(wnd, covered ? HWND_BOTTOM : HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
+  SetWindowPos(wnd, under() ? HWND_BOTTOM : HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE);
   InvalidateRect(wnd, nullptr, FALSE);
   placing = false;
 }
@@ -1885,11 +2155,7 @@ LRESULT CALLBACK Bar::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   switch (m) {
     case WM_APPBAR:
       if (wp == ABN_POSCHANGED) b->place();
-      if (wp == ABN_FULLSCREENAPP) {
-        b->covered = lp != 0;
-        SetWindowPos(w, b->covered ? HWND_BOTTOM : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if (!b->covered) InvalidateRect(w, nullptr, FALSE);
-      }
+      if (wp == ABN_FULLSCREENAPP) SetTimer(b->shell.hub, TimerCover, 100, nullptr); // Only a hint: Shell::full looks itself.
       return 0;
     case WM_PAINT: ValidateRect(w, nullptr); b->paint(); return 0;
     case WM_ERASEBKGND: return 1;
@@ -1955,9 +2221,10 @@ bool Dock::crowded() const {
   return false;
 }
 void Dock::show() {
-  trace("dock show, away %d covered %d peek %d", away, covered, peek);
-  if (!wnd || (covered && !peek) || !std::exchange(away, false)) return; // Behind a fullscreen window it stays away.
+  trace("dock show, away %d covered %d peek %d", away, covered, shell.peeking);
+  if (!wnd || under() || !std::exchange(away, false)) return; // Behind a fullscreen window it stays away.
   shell.glides.start(wnd, zone.bottom - zone.top, 0, shell.theme.motion + 90);
+  SetWindowPos(wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // Above other windows that stay on top.
   ShowWindow(wnd, SW_SHOWNOACTIVATE);
   InvalidateRect(wnd, nullptr, FALSE);
 }
@@ -1986,8 +2253,15 @@ LRESULT CALLBACK Dock::edge_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
   return DefWindowProcW(w, m, wp, lp);
 }
+bool Dock::under() const { return covered && !shell.peeking; }
+void Dock::cover(bool on) {
+  trace("dock covered %d", on);
+  covered = on;
+  place();
+  if (!on) settle();
+}
 void Dock::place() {
-  if (placing || !wnd) return;
+  if (placing || !wnd || shell.switching) return;
   placing = true;
   HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
   MONITORINFO i{sizeof i};
@@ -2003,10 +2277,10 @@ void Dock::place() {
   if (edge && !shell.smoke) {
     // Only as wide as the dock and a bit, so corners and side panels keep their own edge.
     int half = (std::max)(w, int(600 * s)) / 2, mid = (r.left + r.right) / 2;
-    SetWindowPos(edge, HWND_TOPMOST, mid - half, r.bottom - 2, 2 * half, 2, SWP_NOACTIVATE | (covered && !peek ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+    SetWindowPos(edge, HWND_TOPMOST, mid - half, r.bottom - 2, 2 * half, 2, SWP_NOACTIVATE | (under() ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
   }
   int left = (r.left + r.right - w) / 2;
-  SetWindowPos(wnd, covered && !peek ? HWND_BOTTOM : HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE | (shell.glides.rest(wnd, left, top) ? SWP_NOMOVE : 0));
+  SetWindowPos(wnd, under() ? HWND_BOTTOM : HWND_TOPMOST, left, top, w, h, SWP_NOACTIVATE | (shell.glides.rest(wnd, left, top) ? SWP_NOMOVE : 0));
   InvalidateRect(wnd, nullptr, FALSE);
   placing = false;
 }
@@ -2034,11 +2308,7 @@ LRESULT CALLBACK Dock::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
   switch (m) {
     case WM_APPBAR:
       if (wp == ABN_POSCHANGED) d->place();
-      if (wp == ABN_FULLSCREENAPP) {
-        d->covered = lp != 0;
-        trace("dock covered %d", d->covered);
-        d->place();
-      }
+      if (wp == ABN_FULLSCREENAPP) SetTimer(d->shell.hub, TimerCover, 100, nullptr);
       return 0;
     case WM_PAINT: ValidateRect(w, nullptr); d->paint(); return 0;
     case WM_ERASEBKGND: return 1;
@@ -2175,8 +2445,19 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   save(L"bar-lights-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
   m.track = L"Sample song"; m.artist = L"Sample artist"; m.playing = true;
   save(L"bar-media-1920", 1920, BarHeight, 1, [&](Painter p) { p.bar(m, 1920, true); });
+  m.today = 20261227; m.minute = 19 * 60 + 42;
+  for (int i = 0; i < 7; i++) m.weekday[i] = std::wstring(L"MoTuWeThFrSaSu").substr(i * 2, 2);
+  m.events = {{20261227, 19 * 60 + 30, L"Over already"}, {20261228, 9 * 60 + 5, L"Sample appointment"}, {20261228, -1, L"All day"}};
+  m.gpu = .31f; m.down = 3.4e6f; m.song_at = 84; m.song_length = 230;
+  for (int j = 0; j < 4; j++) for (int i = 0; i < int(Model::Past); i++) m.past[j].push_back((j == 3 ? 3e6f : 1.f) * (.35f + .25f * std::sin(i * (.4f + j * .2f))));
+  m.outputs = {{L"a", L"Speakers (Sample audio)", true}, {L"b", L"Headphones (Sample headset)"}};
+  m.weather.state = Weather::Ready; m.weather.place = L"Sample town"; m.weather.now = {-1, 12, 2};
+  for (int i = 0; i < 8; i++) m.weather.hours.push_back({(20 + i) % 24, 11 - i / 2, i < 3 ? 3 : 61, i * 9, false});
+  for (float w : {5120.f, 3440.f, 2293.f}) save((L"bar-wide-" + std::to_wstring(int(w))).c_str(), w, BarHeight, 1, [&](Painter p) { p.bar(m, w, true); });
+  m.events.clear();
   save(L"bar-media-1024", 1024, BarHeight, 1, [&](Painter p) { p.bar(m, 1024, true); });
   panel(L"flyout-overview-lights");
+  m.page = Page::Outputs; panel(L"flyout-outputs"); m.page = Page::Weather; panel(L"flyout-weather");
   m.page = Page::Lights; panel(L"flyout-lights-sample");
   m.page = Page::Device; m.device = 0; m.hue = .02f; m.sat = .88f; panel(L"flyout-device-sample");
   m.device = 4; panel(L"flyout-device-dream");
@@ -2283,6 +2564,7 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     if (auto w = FindWindowW(HubClass, nullptr)) PostMessageW(w, WM_OPEN, how == L"updated" ? 20 : how == L"current" ? 21 : 22, 0);
     return 0;
   }
+  if (has(L"--restart-explorer")) { auto w = FindWindowW(HubClass, nullptr); if (w) PostMessageW(w, WM_OPEN, 23, 0); return w ? 0 : 5; }
   int again = _wtoi(after(L"--again").c_str());
   if (has(L"--guard")) return NativeTaskbar::guard(DWORD(_wtoi(after(L"--guard").c_str())), HubClass, again, has(L"--keep-windows-key") ? L"--dock --keep-windows-key" : L"--dock");
   if (has(L"--restore-taskbar")) { NativeTaskbar::restore(); return 0; }
@@ -2337,17 +2619,20 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {
     double before = now_ms();
+    Slow::reset();
     TranslateMessage(&m);
     DispatchMessageW(&m);
     // Anything that holds the bar up is written down, with the message's number and nothing else.
-    if (double took = now_ms() - before; took > 400 && !smoke && !shell.folder.empty() && m.message != WM_RBUTTONUP) {
+    // "late" is a screen that took no new picture for that long, while Luma went on.
+    if (double took = now_ms() - before; (took > 400 || Slow::late > 400) && !smoke && !shell.folder.empty() && m.message != WM_RBUTTONUP) {
       FILE* f = nullptr;
       if (!_wfopen_s(&f, (shell.folder + L"\\slow.txt").c_str(), L"a") && f) {
         wchar_t c[64]{};
         GetClassNameW(m.hwnd, c, 64);
         SYSTEMTIME t;
         GetLocalTime(&t);
-        fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d %ls message %u/%llu took %.0f ms\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, c, m.message, ULONGLONG(m.wParam) & 0xFFFF, took);
+        fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d %ls message %u/%llu took %.0f ms, %hs %.0f ms, late %.0f ms\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, c, m.message, ULONGLONG(m.wParam) & 0xFFFF, took,
+          Slow::worst > 1 ? Slow::part : "drawing", Slow::worst, Slow::late);
         fclose(f);
       }
     }

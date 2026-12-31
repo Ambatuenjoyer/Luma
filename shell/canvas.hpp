@@ -26,8 +26,9 @@ using Rect = D2D1_RECT_F;
 struct Theme {
   std::wstring font = L"Segoe UI Variable";
   unsigned surface = 0x211F33, text = 0xE5F0FA, accent = 0xF2BDB8, inactive = 0xA0C7CC;
-  float opacity = .89f, radius = 8, size = 13;
+  float opacity = .89f, radius = 12, size = 13;
   int motion = 150;
+  bool own_corners = false; // Panels lie on glass cut to Luma's own shape, see glass.hpp.
   bool drawn_glass = false; // No graphics card: Windows neither blurs nor rounds, so Luma draws a plain rounded sheet.
 
   bool dark() const {
@@ -256,6 +257,16 @@ class Canvas {
     b->SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     b->SetTransform(D2D1::Matrix3x2F::Scale((r.right - r.left) / size.width, (r.bottom - r.top) / size.height) * D2D1::Matrix3x2F::Translation(r.left, r.top));
     rt->FillRoundedRectangle({r, radius, radius}, b.get());
+  }
+  void picture(com_ptr<IWICBitmap> const& src, Rect r, float radius) { // Like image, with round corners.
+    com_ptr<ID2D1Layer> layer;
+    com_ptr<ID2D1Factory> f;
+    com_ptr<ID2D1RoundedRectangleGeometry> shape;
+    rt->GetFactory(f.put());
+    if (FAILED(f->CreateRoundedRectangleGeometry(D2D1_ROUNDED_RECT{r, radius, radius}, shape.put())) || FAILED(rt->CreateLayer(nullptr, layer.put()))) return image(src, r);
+    rt->PushLayer(D2D1::LayerParameters(r, shape.get()), layer.get());
+    image(src, r);
+    rt->PopLayer();
   }
   void text(std::wstring const& s, Rect r, Align a = Align::Left, float alpha = 1, bool bold = false, float delta = 0) {
     draw(s, r, a, theme.text, alpha, theme.size + delta, bold, false);

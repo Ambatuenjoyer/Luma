@@ -5,15 +5,27 @@
 #include <endpointvolume.h>
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <pdh.h>
+#include <pdhmsg.h>
+#include <atomic>
 #include <bluetoothapis.h>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 namespace luma {
-constexpr UINT WM_AUDIO = WM_APP + 1, WM_NETWORK = WM_APP + 2, WM_DESKTOPS = WM_APP + 3, WM_LIGHTS = WM_APP + 4, WM_MEDIA = WM_APP + 5;
+constexpr UINT WM_AUDIO = WM_APP + 1, WM_NETWORK = WM_APP + 2, WM_DESKTOPS = WM_APP + 3, WM_LIGHTS = WM_APP + 4, WM_MEDIA = WM_APP + 5, WM_RADIO = WM_APP + 11;
+
+// UNDOCUMENTED, replaceable: Windows has no public API to choose the output device. This is the interface its own settings use.
+struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) OutputPolicy : IUnknown {
+  virtual HRESULT __stdcall u0() = 0; virtual HRESULT __stdcall u1() = 0; virtual HRESULT __stdcall u2() = 0; virtual HRESULT __stdcall u3() = 0; virtual HRESULT __stdcall u4() = 0;
+  virtual HRESULT __stdcall u5() = 0; virtual HRESULT __stdcall u6() = 0; virtual HRESULT __stdcall u7() = 0; virtual HRESULT __stdcall u8() = 0; virtual HRESULT __stdcall u9() = 0;
+  virtual HRESULT __stdcall SetDefaultEndpoint(LPCWSTR id, ERole role) = 0;
+};
 
 class Audio {
+  std::vector<Output> outputs;
   HWND owner;
   com_ptr<IMMDeviceEnumerator> devices;
   com_ptr<IAudioEndpointVolume> endpoint;
@@ -25,34 +37,76 @@ class Audio {
       if (f == eRender && r == eConsole) PostMessageW(wnd, WM_AUDIO, 1, 0);
       return S_OK;
     }
-    HRESULT __stdcall OnDeviceStateChanged(LPCWSTR, DWORD) noexcept override { return S_OK; }
+    HRESULT __stdcall OnDeviceStateChanged(LPCWSTR, DWORD) noexcept override { PostMessageW(wnd, WM_AUDIO, 1, 0); return S_OK; } // Something was plugged in or out.
     HRESULT __stdcall OnDeviceAdded(LPCWSTR) noexcept override { return S_OK; }
     HRESULT __stdcall OnDeviceRemoved(LPCWSTR) noexcept override { return S_OK; }
     HRESULT __stdcall OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) noexcept override { return S_OK; }
   };
   com_ptr<Events> events;
+  bool looking = false, again = false;
  public:
+  struct State { com_ptr<IAudioEndpointVolume> endpoint; std::vector<Output> outputs; };
   explicit Audio(HWND w) : owner(w), events(winrt::make_self<Events>(w)) {
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))))
       devices->RegisterEndpointNotificationCallback(events.get());
-    open();
+    take(look(devices)); // Only at the start; later changes go through open().
   }
   ~Audio() {
     if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
     if (devices) devices->UnregisterEndpointNotificationCallback(events.get());
   }
+  // Devices that come and go can keep Windows' sound service busy for seconds, so it is asked on a thread of its own.
+  // Replies with WM_AUDIO 2 and an owned State, for take().
   void open() {
-    if (endpoint) endpoint->UnregisterControlChangeNotify(events.get());
-    endpoint = nullptr;
-    com_ptr<IMMDevice> d;
-    if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, d.put())) &&
-        SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, endpoint.put_void())))
-      endpoint->RegisterControlChangeNotify(events.get());
+    if (looking) { again = true; return; }
+    looking = true;
+    std::thread([w = owner, devices = devices] {
+      auto s = new State(look(devices));
+      if (!PostMessageW(w, WM_AUDIO, 2, LPARAM(s))) delete s;
+    }).detach();
+  }
+  void take(State s) {
+    if (auto old = std::exchange(endpoint, std::move(s.endpoint))) std::thread([old, events = events] { old->UnregisterControlChangeNotify(events.get()); }).detach();
+    if (endpoint) endpoint->RegisterControlChangeNotify(events.get());
+    outputs = std::move(s.outputs);
+    looking = false;
+    if (std::exchange(again, false)) open(); // Something changed meanwhile.
+  }
+  static State look(com_ptr<IMMDeviceEnumerator> const& devices) {
+    State s;
+    com_ptr<IMMDevice> current;
+    if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender, eConsole, current.put())) &&
+        FAILED(current->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, s.endpoint.put_void()))) s.endpoint = nullptr;
+    auto id = [](IMMDevice* d) { LPWSTR s = nullptr; std::wstring out; if (d && SUCCEEDED(d->GetId(&s))) { out = s; CoTaskMemFree(s); } return out; };
+    com_ptr<IMMDeviceCollection> all;
+    UINT n = 0;
+    if (!devices || FAILED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, all.put())) || FAILED(all->GetCount(&n))) return s;
+    static constexpr PROPERTYKEY Name{{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14}; // PKEY_Device_FriendlyName
+    for (UINT i = 0; i < n; i++) {
+      com_ptr<IMMDevice> d;
+      com_ptr<IPropertyStore> store;
+      if (FAILED(all->Item(i, d.put())) || FAILED(d->OpenPropertyStore(STGM_READ, store.put()))) continue;
+      PROPVARIANT v;
+      PropVariantInit(&v);
+      if (SUCCEEDED(store->GetValue(Name, &v)) && v.vt == VT_LPWSTR) s.outputs.push_back({id(d.get()), v.pwszVal, id(d.get()) == id(current.get())});
+      PropVariantClear(&v);
+    }
+    return s;
+  }
+  // For everything, as in Windows' own settings: media, system sounds and calls.
+  static bool choose(std::wstring const& id) {
+    static constexpr GUID Client{0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}};
+    com_ptr<OutputPolicy> p;
+    if (FAILED(CoCreateInstance(Client, nullptr, CLSCTX_ALL, __uuidof(OutputPolicy), p.put_void()))) return false;
+    bool ok = true;
+    for (auto role : {eConsole, eMultimedia, eCommunications}) ok &= SUCCEEDED(p->SetDefaultEndpoint(id.c_str(), role));
+    return ok;
   }
   void read(Model& m) {
     BOOL mute = FALSE;
     m.audio = endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&m.volume)) && SUCCEEDED(endpoint->GetMute(&mute));
     m.muted = mute;
+    m.outputs = outputs;
   }
   void set(float v) {
     if (!endpoint) return;
@@ -68,19 +122,75 @@ class Network {
  public:
   explicit Network(HWND w) { try { token = Info::NetworkStatusChanged([w](auto&&) { PostMessageW(w, WM_NETWORK, 0, 0); }); } catch (...) {} } // The service may still be starting at sign-in.
   ~Network() { if (token) Info::NetworkStatusChanged(token); }
-  static void read(Model& m) {
-    m.net = Net::None; m.network = L"Offline";
+  struct State { Net net = Net::None; std::wstring name = L"Offline"; };
+  static State look() {
+    State s;
     try {
       if (auto p = Info::GetInternetConnectionProfile()) {
-        m.net = p.IsWlanConnectionProfile() ? Net::Wifi : Net::Wired;
-        m.network = p.ProfileName();
+        s.net = p.IsWlanConnectionProfile() ? Net::Wifi : Net::Wired;
+        s.name = p.ProfileName();
       }
     } catch (...) {}
+    return s;
   }
+  // Just after sleep the answer can take seconds. Replies with WM_NETWORK 1 and an owned State, for take().
+  void ask(HWND w) {
+    if (looking) { again = true; return; }
+    looking = true;
+    std::thread([w] {
+      auto s = new State(look());
+      if (!PostMessageW(w, WM_NETWORK, 1, LPARAM(s))) delete s;
+    }).detach();
+  }
+  void take(HWND w, State s, Model& m) {
+    m.net = s.net; m.network = std::move(s.name);
+    looking = false;
+    if (std::exchange(again, false)) ask(w);
+  }
+ private:
+  bool looking = false, again = false;
+};
+
+// Graphics card and network, from Windows' performance counters. On a thread of its own, as reading them can take a while.
+class Counters {
+  struct Data { std::mutex lock; std::condition_variable wake; bool ask = false, quit = false; std::atomic<float> gpu = -1, down = 0, up = 0; };
+  std::shared_ptr<Data> d = std::make_shared<Data>();
+  static float add(PDH_HCOUNTER c, bool sum) { // All instances together, or the busiest one. -1: no such counter.
+    DWORD bytes = 0, n = 0;
+    if (!c || PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &bytes, &n, nullptr) != LONG(PDH_MORE_DATA)) return -1;
+    std::vector<BYTE> room(bytes);
+    auto all = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(room.data());
+    if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &bytes, &n, all)) return -1;
+    double out = 0;
+    for (DWORD i = 0; i < n; i++) if (auto& v = all[i].FmtValue; v.CStatus == PDH_CSTATUS_VALID_DATA || v.CStatus == PDH_CSTATUS_NEW_DATA) out = sum ? out + v.doubleValue : (std::max)(out, v.doubleValue);
+    return float(out);
+  }
+  static void work(std::shared_ptr<Data> d) {
+    PDH_HQUERY q = nullptr;
+    PDH_HCOUNTER gpu = nullptr, down = nullptr, up = nullptr;
+    if (PdhOpenQueryW(nullptr, 0, &q)) return;
+    if (PdhAddEnglishCounterW(q, L"\\GPU Engine(*engtype_3D)\\Utilization Percentage", 0, &gpu)) gpu = nullptr;
+    if (PdhAddEnglishCounterW(q, L"\\Network Interface(*)\\Bytes Received/sec", 0, &down)) down = nullptr;
+    if (PdhAddEnglishCounterW(q, L"\\Network Interface(*)\\Bytes Sent/sec", 0, &up)) up = nullptr;
+    for (;;) {
+      { std::unique_lock l(d->lock); d->wake.wait(l, [&] { return d->ask || d->quit; }); if (d->quit) break; d->ask = false; }
+      if (PdhCollectQueryData(q)) continue;
+      float g = add(gpu, true); // One entry for each program.
+      d->gpu = g < 0 ? -1 : (std::min)(g / 100, 1.f);
+      d->down = (std::max)(0.f, add(down, false)); d->up = (std::max)(0.f, add(up, false)); // Virtual adapters repeat the real one's traffic.
+    }
+    PdhCloseQuery(q);
+  }
+ public:
+  Counters() { std::thread([d = d] { work(d); }).detach(); }
+  ~Counters() { { std::scoped_lock l(d->lock); d->quit = true; } d->wake.notify_all(); }
+  // Takes the last values and asks for the next, so nothing runs while nobody looks.
+  void read(Model& m) { m.gpu = d->gpu; m.down = d->down; m.up = d->up; { std::scoped_lock l(d->lock); d->ask = true; } d->wake.notify_all(); }
 };
 
 class Load {
   ULONGLONG idle = 0, total = 0;
+  Counters counters;
  public:
   void read(Model& m) {
     auto n = [](FILETIME f) { return ULONGLONG(f.dwHighDateTime) << 32 | f.dwLowDateTime; };
@@ -96,6 +206,9 @@ class Load {
     if (GetDiskFreeSpaceExW(nullptr, nullptr, &size, &room) && size.QuadPart) m.disk = 1 - float(double(room.QuadPart) / double(size.QuadPart));
     SYSTEM_POWER_STATUS p{};
     m.battery = GetSystemPowerStatus(&p) && !(p.BatteryFlag & 128) && p.BatteryLifePercent <= 100 ? p.BatteryLifePercent : -1;
+    counters.read(m);
+    float now[] = {m.cpu, (std::max)(m.gpu, 0.f), m.memory, m.down + m.up};
+    for (int j = 0; j < 4; j++) { auto& past = m.past[j]; past.push_back(now[j]); if (past.size() > Model::Past) past.erase(past.begin()); }
   }
 };
 
@@ -157,7 +270,7 @@ class Desktops {
 // that does not answer can hold that thread up, but never Luma's windows.
 class Media {
  public:
-  struct State { std::wstring track, artist; bool playing = false; };
+  struct State { std::wstring track, artist; bool playing = false; com_ptr<IWICBitmap> cover; double at = 0, length = 0; }; // Seconds. length 0: the player does not tell.
   explicit Media(HWND w) : d(std::make_shared<Data>()) { d->wnd = w; std::thread([d = d] { work(d); }).detach(); }
   ~Media() { { std::scoped_lock l(d->lock); d->wnd = nullptr; } d->wake.notify_all(); }
   void toggle() { send(0); }
@@ -166,31 +279,72 @@ class Media {
  private:
   using Manager = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
   using Session = winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSession;
-  struct Data { std::mutex lock; std::condition_variable wake; HWND wnd = nullptr; bool changed = true; std::vector<int> presses; };
+  struct Data { std::mutex lock; std::condition_variable wake; HWND wnd = nullptr; bool changed = true, fresh = true; std::vector<int> presses; }; // fresh: the cover has to be read again
   std::shared_ptr<Data> d;
   void send(int press) { { std::scoped_lock l(d->lock); if (d->presses.size() < 8) d->presses.push_back(press); } d->wake.notify_all(); }
+  static com_ptr<IWICBitmap> picture(winrt::Windows::Storage::Streams::IRandomAccessStreamReference const& from) {
+    using winrt::Windows::Foundation::AsyncStatus;
+    if (!from) return nullptr;
+    auto open = from.OpenReadAsync();
+    if (open.wait_for(std::chrono::seconds(3)) != AsyncStatus::Completed) return nullptr;
+    auto stream = open.GetResults();
+    auto size = uint32_t((std::min)(stream.Size(), uint64_t(16) << 20));
+    winrt::Windows::Storage::Streams::DataReader reader(stream);
+    auto load = reader.LoadAsync(size);
+    if (!size || load.wait_for(std::chrono::seconds(3)) != AsyncStatus::Completed) return nullptr;
+    std::vector<uint8_t> bytes(load.GetResults());
+    reader.ReadBytes(bytes);
+    auto wic = winrt::create_instance<IWICImagingFactory>(CLSID_WICImagingFactory);
+    com_ptr<IWICStream> in;
+    com_ptr<IWICBitmapDecoder> file;
+    com_ptr<IWICBitmapFrameDecode> frame;
+    com_ptr<IWICBitmapClipper> square;
+    com_ptr<IWICBitmapScaler> scaled;
+    com_ptr<IWICFormatConverter> flat;
+    com_ptr<IWICBitmap> out;
+    UINT w = 0, h = 0;
+    check_hresult(wic->CreateStream(in.put()));
+    check_hresult(in->InitializeFromMemory(bytes.data(), DWORD(bytes.size())));
+    check_hresult(wic->CreateDecoderFromStream(in.get(), nullptr, WICDecodeMetadataCacheOnDemand, file.put()));
+    check_hresult(file->GetFrame(0, frame.put()));
+    check_hresult(frame->GetSize(&w, &h));
+    int side = int((std::min)(w, h));
+    WICRect middle{int(w - side) / 2, int(h - side) / 2, side, side};
+    check_hresult(wic->CreateBitmapClipper(square.put()));
+    check_hresult(square->Initialize(frame.get(), &middle));
+    check_hresult(wic->CreateBitmapScaler(scaled.put()));
+    check_hresult(scaled->Initialize(square.get(), 96, 96, WICBitmapInterpolationModeFant));
+    check_hresult(wic->CreateFormatConverter(flat.put()));
+    check_hresult(flat->Initialize(scaled.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
+    check_hresult(wic->CreateBitmapFromSource(flat.get(), WICBitmapCacheOnLoad, out.put())); // Decodes here, while the bytes are still there.
+    return out;
+  }
   static void work(std::shared_ptr<Data> d) {
+    auto renewed = [weak = std::weak_ptr(d)](auto&&, auto&&) { if (auto d = weak.lock()) { { std::scoped_lock l(d->lock); d->changed = d->fresh = true; } d->wake.notify_all(); } };
+    com_ptr<IWICBitmap> cover;
     auto changed = [weak = std::weak_ptr(d)](auto&&, auto&&) { if (auto d = weak.lock()) { { std::scoped_lock l(d->lock); d->changed = true; } d->wake.notify_all(); } };
     Manager manager{nullptr};
     Session session{nullptr};
-    winrt::event_token props, play;
+    winrt::event_token props, play, line;
     for (;;) {
       std::vector<int> presses;
+      bool fresh;
       HWND w;
       {
         std::unique_lock l(d->lock);
         d->wake.wait(l, [&] { return !d->wnd || d->changed || !d->presses.empty(); });
         if (!d->wnd) return;
-        w = d->wnd; d->changed = false; presses.swap(d->presses);
+        w = d->wnd; d->changed = false; fresh = std::exchange(d->fresh, false); presses.swap(d->presses);
       }
       try {
         if (!manager) { manager = Manager::RequestAsync().get(); manager.CurrentSessionChanged(changed); }
         for (int p : presses) if (session) { if (!p) session.TryTogglePlayPauseAsync(); else if (p < 0) session.TrySkipPreviousAsync(); else session.TrySkipNextAsync(); }
         auto now = manager.GetCurrentSession();
         if (now != session) {
-          try { if (session) { session.MediaPropertiesChanged(props); session.PlaybackInfoChanged(play); } } catch (...) {}
+          try { if (session) { session.MediaPropertiesChanged(props); session.PlaybackInfoChanged(play); session.TimelinePropertiesChanged(line); } } catch (...) {}
           session = now;
-          if (now) { props = now.MediaPropertiesChanged(changed); play = now.PlaybackInfoChanged(changed); }
+          if (now) { props = now.MediaPropertiesChanged(renewed); play = now.PlaybackInfoChanged(changed); line = now.TimelinePropertiesChanged(changed); }
+          fresh = true;
         }
         auto s = std::make_unique<State>();
         if (now) {
@@ -199,8 +353,17 @@ class Media {
           auto p = ask.GetResults();
           if (!p) continue;
           s->track = p.Title(); s->artist = p.Artist();
-          auto info = now.GetPlaybackInfo(); // Null when the player is just closing.
+          auto info = now.GetPlaybackInfo(); // Null, like the times below, when the player is just closing.
           s->playing = info && info.PlaybackStatus() == winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+          if (fresh) { cover = nullptr; try { cover = picture(p.Thumbnail()); } catch (...) {} } // Not every player has one.
+          s->cover = cover;
+          if (auto t = now.GetTimelineProperties()) {
+          auto seconds = [](auto v) { return std::chrono::duration<double>(v).count(); };
+          s->length = (std::max)(0., seconds(t.EndTime() - t.StartTime()));
+          s->at = seconds(t.Position() - t.StartTime());
+          if (s->playing) s->at += std::clamp(seconds(winrt::clock::now() - t.LastUpdatedTime()), 0., s->length); // The position is as old as its time stamp.
+          s->at = std::clamp(s->at, 0., s->length);
+          }
         }
         if (PostMessageW(w, WM_MEDIA, 0, LPARAM(s.get()))) s.release();
       } catch (...) { session = nullptr; } // A player that just closed, or a Windows edition without media features.
@@ -217,6 +380,8 @@ inline int bluetooth_on() {
   BluetoothFindRadioClose(find);
   return 1;
 }
+// Replies with WM_RADIO and the answer.
+inline void ask_bluetooth(HWND w) { std::thread([w] { PostMessageW(w, WM_RADIO, WPARAM(bluetooth_on()), 0); }).detach(); }
 
 // Lighting stays in Light Control, the only program that talks to the lights. Luma sends it one JSON
 // request at a time over a local pipe and gets the whole state back. See lightcontrol/LightHub.cs.

@@ -26,8 +26,10 @@ jobs:
         run: |
           call shell\build.cmd || exit /b 1
           call menu\build.cmd || exit /b 1
-          call wallpaper\build.cmd || exit /b 1
           call keys\build.cmd || exit /b 1
+      - name: Switch the screen to other sizes
+        shell: powershell
+        run: tests\display.ps1
       - name: Remove and restore a light in the Desktop panel
         shell: powershell
         run: |
@@ -52,6 +54,12 @@ jobs:
       - name: Games menu
         shell: powershell
         run: tests\games.ps1
+      - name: Bars and fullscreen windows
+        shell: powershell
+        run: tests\bars.ps1
+      - name: Luma answers while the screen stands still
+        shell: powershell
+        run: tests\stalls.ps1
       - name: Pack
         shell: powershell
         run: |
@@ -62,9 +70,21 @@ jobs:
         with:
           name: Luma
           path: local/package/
+  # On a machine of its own: it moves the mouse, which the updater in the other job would wait for.
+  menu:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: cmd
+        run: menu\build.cmd
+      - name: New files from the right-click menu
+        shell: powershell
+        run: tests\new_file.ps1
   publish:
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, menu]
     runs-on: ubuntu-latest
     permissions:
       contents: write

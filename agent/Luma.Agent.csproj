@@ -15,6 +15,7 @@
   <ItemGroup>
     <Compile Include="../lightcontrol/src/*.cs" Link="Lighting/%(Filename)%(Extension)" />
     <Content Include="../lightcontrol/SteelSeries/**/*" Link="SteelSeries/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="../lightcontrol/oled.gif" LogicalName="oled.gif" />
     <Content Include="../lightcontrol/LICENSE" Link="Lighting-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="System.Management" />
     <Reference Include="System.Web.Extensions" />

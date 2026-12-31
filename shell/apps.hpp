@@ -12,7 +12,20 @@
 #include <shobjidl.h>
 #include <wincodec.h>
 #include <filesystem>
+#include <thread>
 namespace luma {
+// Opens a program, file or address. On a thread of its own: Windows may take seconds to start something, and longer
+// while it asks for administrator rights.
+inline void start(std::wstring what, std::wstring args = L"", int show = SW_SHOWNORMAL, wchar_t const* verb = L"open") {
+  std::thread([what = std::move(what), args = std::move(args), show, verb] {
+    bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+    SHELLEXECUTEINFOW e{sizeof e};
+    e.fMask = SEE_MASK_NOASYNC; // This thread ends right after.
+    e.lpVerb = verb; e.lpFile = what.c_str(); e.lpParameters = args.empty() ? nullptr : args.c_str(); e.nShow = show;
+    ShellExecuteExW(&e);
+    if (com) CoUninitialize();
+  }).detach();
+}
 inline std::wstring lower(std::wstring s) { CharLowerBuffW(s.data(), DWORD(s.size())); return s; }
 
 class Apps {
@@ -36,14 +49,6 @@ class Apps {
       CoTaskMemFree(n);
     }
     a.launch = parse;
-  }
-  static bool on_taskbar(HWND w) {
-    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
-    if (!IsWindowVisible(w) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || !GetWindowTextLengthW(w)) return false;
-    if (GetWindow(w, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return false;
-    DWORD cloaked = 0; // Also hides windows that live on another virtual desktop.
-    DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
-    return !cloaked;
   }
   static void identify(HWND w, std::wstring& id, std::wstring& path) {
     com_ptr<IPropertyStore> store;
@@ -163,6 +168,14 @@ class Apps {
     return true;
   }
  public:
+  static bool on_taskbar(HWND w) {
+    LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (!IsWindowVisible(w) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || !GetWindowTextLengthW(w)) return false;
+    if (GetWindow(w, GW_OWNER) && !(ex & WS_EX_APPWINDOW)) return false;
+    DWORD cloaked = 0; // Also hides windows that live on another virtual desktop.
+    DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    return !cloaked;
+  }
   static bool same(App const& a, std::wstring const& id, std::wstring const& path) {
     if (!a.id.empty() && !id.empty()) return a.id == id; // Web apps share their browser's exe but not its ID.
     return !a.path.empty() && a.path == path;
@@ -337,7 +350,7 @@ class Apps {
     std::erase_if(apps, [](App& a) { return !a.pinned && a.windows.empty(); });
   }
   static void launch(App const& a) {
-    if (!a.launch.empty()) ShellExecuteW(nullptr, L"open", a.launch.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (!a.launch.empty()) start(a.launch);
   }
   static void show(HWND w) {
     if (IsIconic(w)) ShowWindowAsync(w, SW_RESTORE);
@@ -429,8 +442,13 @@ class NativeTaskbar {
     DWORD pid = 0;
     GetWindowThreadProcessId(tray, &pid);
     hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, [](HWINEVENTHOOK, DWORD, HWND w, LONG object, LONG, DWORD, DWORD) {
-      if (object == OBJID_WINDOW && is_taskbar(w)) ShowWindow(w, SW_HIDE);
+      if (object == OBJID_WINDOW && is_taskbar(w)) ShowWindowAsync(w, SW_HIDE); // Never waits for Explorer.
     }, pid, 0, WINEVENT_OUTOFCONTEXT);
+  }
+  // For a taskbar that Explorer brought back without the hook seeing it. Never waits for Explorer.
+  static void keep_hidden() {
+    for (auto c : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"})
+      for (HWND w = nullptr; (w = FindWindowExW(nullptr, w, c, nullptr)) != nullptr;) if (!ours(w) && IsWindowVisible(w)) ShowWindowAsync(w, SW_HIDE);
   }
   static void restore() {
     if (hook) UnhookWinEvent(std::exchange(hook, nullptr));

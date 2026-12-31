@@ -26,5 +26,7 @@ try {
         $env:LIGHTCONTROL_TEST_USB = '1'
         python tests\lights.py
         if ($LASTEXITCODE) { throw 'Agent lighting regression' }
+        python tests\oled.py
+        if ($LASTEXITCODE) { throw 'Keyboard screen regression' }
     }
 } finally { Pop-Location }

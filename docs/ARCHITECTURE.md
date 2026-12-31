@@ -11,7 +11,6 @@
 | `shell/` | Top bar, taskbar, Start, search and panels |
 | `menu/` | Right-click menu |
 | `keys/` | Optional key helper |
-| `wallpaper/` | Wallpaper with depth |
 | `lightcontrol/` | Light Control, the lighting app: code in `src/` |
 | `plugins/`, `themes/`, `assets/` | Top bar plugins, colours, icon font |
 | `install/` | Install and uninstall scripts |
@@ -31,7 +30,6 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Windows' own Start | Kept closed | `WinKey` answers the key and Ctrl+Esc first. In front of programs run as administrator that needs the helper in `keys/`; without it Luma sees Start come to the front, closes it and opens its own. |
 | Key helper (`keys/`) | Own program, optional, **administrator rights** | Same code as the shell (`shell/winkey.hpp`). Installed by `install/keys.ps1` into Program Files and started by a scheduled task. |
 | Right-click menu (`menu/`) | Own program | Documented low-level mouse hook and shell interfaces. Shift + right-click opens Microsoft's. A click handed back to Windows is noted with its reason in `%LOCALAPPDATA%\Luma\menu.txt`. |
-| Wallpaper (`wallpaper/`) | Own program, **undocumented** place | Its window lies behind the desktop icons, inside Explorer's `Progman`. It reads the picture set in Windows and follows changes; the setting itself stays untouched. The depth of a picture lies in `%LOCALAPPDATA%\Luma\wallpaper`. `wallpaper/photo.py` makes it for mountain photos with a forest in front; without one, lower counts as nearer. |
 | Workspace list and switching | Undocumented | Windows has no public API for this. Reads Explorer's registry state and sends Ctrl+Win+Arrow. Isolated in `Desktops` in `shell/system.hpp`. |
 | Start (`Search` in `main.cpp`) | Own window | Pinned and all apps, recent files, search, session buttons. Pins are in `%LOCALAPPDATA%\Luma\start.txt`; Windows has no public API to read its own Start pins. |
 | Windows key, Win+S, Win+N, Win+A | Own, with `--dock` | Documented low-level keyboard hook (`WinKey` in `winkey.hpp`). It compares key codes and stores nothing. While a program run as administrator is in front, Windows does not pass it keys; that is what the key helper is for. `--keep-windows-key` turns it off. |
@@ -41,6 +39,9 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 | Now playing | Documented Windows media controls | Any player that reports to Windows. Shown in the bar and the panel. |
 | Clipboard and screenshot buttons | Windows UI, triggered | Luma sends Win+V and Win+Shift+S. |
 | Notifications | Own panel, documented `UserNotificationListener` | Lists, opens and clears what Windows keeps. Microsoft documents it for packaged apps; it works here without one, but a Windows update could end that. Opening one starts its app, not the exact message. The banners themselves are still Windows' own. |
+| Sound output switch | **Undocumented** | `OutputPolicy` in `shell/system.hpp`, the interface Windows' own settings use. If it fails, Windows' sound settings open. |
+| Weather (`weather.hpp`) | Open-Meteo, over the internet | Off until a place is typed. Then its name is sent once and its position, rounded to about a kilometre, every half hour. The place is in `%LOCALAPPDATA%\Luma\weather.txt`. |
+| System graphs | Documented performance counters | Read every 2 s on their own thread, and not at all behind a fullscreen app. |
 | Calendar | Own window and entries | Entries live in `%LOCALAPPDATA%\Luma\calendar.json`. No link to Outlook or Google. |
 | Downloads | Own panel | Newest files in the Downloads folder, updated by folder change events. Size so far, no percentage: browsers do not share the total. |
 | Plugins (`plugins/*.json`) | Own | See `plugins/README.md`. The Steam one reads Steam's local library files. The LibreWolf one can copy a `userChrome.css` theme into the LibreWolf profile; `luma.css` there repeats the colours of `themes/graphite.json`. |
@@ -53,12 +54,17 @@ State of the project on 2026-12-28. Update this file when a component changes ca
 - `canvas.hpp`: design system. Theme tokens and every drawing primitive. New surfaces must draw through it.
 - `view.hpp`: layout, drawn purely from a `Model`. No Windows calls, so `--preview` shows what the live windows draw.
 - `system.hpp`: data sources. Audio, network and workspaces are event driven. CPU and memory are sampled every 2 s, and not at all when every bar is behind a fullscreen app.
+- Nothing that can wait belongs on the thread of the windows. `Surface::draw` draws only when the screen has taken the last picture, and otherwise asks for another `WM_PAINT`. Sound devices, the network and Bluetooth are asked on threads and answer with a message; programs are opened with `luma::start`. What still takes over 400 ms is written to `%LOCALAPPDATA%\Luma\slow.txt`. `tests/stalls.ps1` stops Windows' window manager for five seconds and looks whether Luma answers.
 - `panels.hpp`: notifications, downloads, calendar entries and plugins.
 - `activity.hpp`: the Activity panel, its request to Core and its charts.
 - `winkey.hpp`: the Windows key, shared with `keys/`.
 - `main.cpp`: windows, input, AppBar, animation and lifecycle.
 
 The colours are in `themes/graphite.json`. The installer copies it next to the shell as `state.json`, which is read at startup; `--theme FILE` takes another one.
+
+## Fullscreen windows
+
+`Shell::full` decides per monitor whether the bar and the dock step back: the window in front for its own monitor, the topmost app window for the others. Windows' own appbar message is only a hint to look again. Luma also looks when the window in front changes or changes its size, before it builds the bars anew for other screens, and every two seconds (`Shell::steady`), which also hides an Explorer taskbar that came back and asks for lost space again. `tests/bars.ps1` tries this.
 
 ## Games
 
@@ -73,7 +79,7 @@ Nexus writes its own path to `HKCU\Software\Nexus` (`Path`), which is how Luma o
 
 ## Start
 
-`install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma wallpaper", "Luma Core", "Luma Agent") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
+`install.ps1` registers one scheduled task per part ("Luma", "Luma menu", "Luma Core", "Luma Agent") that runs at the person's own sign-in, without administrator rights. Windows holds back programs in the Startup folder until the desktop has settled, so that folder is only the fallback. Luma can therefore be up before Explorer. The bar then shows at once without reserved space, and `Shell::arrived` hides the taskbar, reserves the space and opens the tray as soon as Explorer's taskbar exists. Luma's own `Shell_TrayWnd` is never made before that, because Explorer might take it for a running shell.
 
 ## Setup
 
@@ -93,7 +99,7 @@ The builds are not signed. The hash catches a damaged download, not someone with
 
 ## Look
 
-Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. With a graphics card Windows blurs it and rounds it at its own fixed radius of 8; without one Luma draws a plain sheet with the same radius. Corners follow Windows 11: the theme's `radius` (8) for everything that floats, half of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
+Near-black plates, a fine light edge, soft white accent, app icons in one tone. Colour is kept for information: the three gauges and the real colours of the lights. Every floating part is a `plate` in `view.hpp`. Panels that open lie on a sheet of glass: `Shell::sheet` plus `Painter::on_glass`. Windows rounds a window only at its own fixed radius of 8, so `glass.hpp` puts the blurred backdrop under the drawing as a layer cut to a radius of 24 (`Windows.UI.Composition`); where that is missing the older blur with Windows' corners remains, and without a graphics card Luma draws a plain sheet of the same shape. The theme's `radius` (12) is for everything that floats, two thirds of it for what lies on that. The pills on the bar stay fully round. Windows' own apps use Segoe Fluent line icons, others are reduced to one flat light shape (`Apps::mono`).
 
 The last sentence holds when the icon fonts are missing. With them, an app gets the first of these: its line icon by path or ID (`app_icons.hpp`), its logo by name (`Apps::brand` and `brand_icons.hpp`, which `docs/brands.py` makes from Tabler Icons, Simple Icons and a few other sets), its own icon as one flat shape (`Apps::mono`), or the sign for programs without any.
 
@@ -138,31 +144,34 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 `UsbLights.cs` drives the SteelSeries Apex Pro TKL and Rival 5 and ASUS Aura mainboards directly. A device keeps its own lighting until it is given a look in Luma, and `{"op":"release","id"}` gives it back. While SignalRGB or OpenRGB runs, Light Control does not touch these devices. All three real devices accept every command; which LEDs light up has only been judged by eye.
 
+`OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. **Luma Lighting** in the search has the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen.
+
 Home Assistant would belong behind the same protocol.
 
 ## Known limits of the shell
 
 - Tray icons of programs that identify themselves in an unusual way may be missing.
-- No Bluetooth, Wi-Fi or output-device switching in the flyout. Those tiles open Windows Settings.
+- No Bluetooth or Wi-Fi switching in the flyout. Those tiles open Windows Settings.
 - No screen reader support yet (UI Automation). The flyout supports Tab, arrows, Enter and Esc.
 - Theme and transparency changes need a restart of the shell.
 - Per-monitor workspaces are not possible with Windows virtual desktops, which span all monitors.
 - The lock screen has no supported way to be replaced.
 - A guard process starts the shell again after a crash. After three restarts in a row, each within a minute, it brings the Windows taskbar back instead.
+- Ten seconds after a switch to other monitors, such as from the desk to a TV, the shell starts Explorer again (`restart_explorer`), because Explorer often keeps the old scale and places. It waits while Explorer copies files or a fullscreen program runs. Another resolution on the same monitors does not count.
 - Exclusive-fullscreen games cannot be covered by the bar or Start.
 
 ## Commands
 
     shell\build.cmd                          build the shell
     menu\build.cmd                           build the right-click menu
-    wallpaper\build.cmd                      build the wallpaper program
     keys\build.cmd                           build the key helper
     install\keys.ps1                         install the key helper; -Remove
-    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -Wallpaper, -NoWallpaper, -ProgramFiles, -Remove
+    install\install.ps1                      install for the signed-in user, with a task that starts it at sign-in; -ProgramFiles, -Remove
     install\package.ps1 -Build N             pack the built parts as GitHub does; -Setup adds Luma-Setup.exe
     tests\update.ps1                         install, update and roll back; only on the build machine
     tests\live_keys.ps1                      press the Windows key on the running desktop, 25 s
     tests\live_admin_keys.ps1                elevated: the same in front of Task Manager, 20 s
+    tests\new_file.ps1                       every file type under New; only on the build machine
     tests\live_menu.ps1                      right-click desktop and files, 15 s
     local\shell\luma-shell.exe               run
     local\shell\luma-shell.exe --exit        close and release the reserved space
@@ -170,4 +179,5 @@ Home Assistant would belong behind the same protocol.
     local\shell\luma-shell.exe --log FILE    record window and input events and crash positions, no titles
     py tests\lights.py                       light hub against simulated lights
     py tests\lights_ui.py                    clicks through the lighting panel off-screen
+    py tests\oled.py                         GIFs turned into dots for the keyboard's screen
     cd lightcontrol; dotnet build -c Release GoveeDreamView.csproj -o ..\local\lightcontrol

@@ -9,7 +9,7 @@ $base=(Get-Content "$repo\VERSION" -TotalCount 1).Trim()
 if(!$Version){$Version="$base.$Build"}
 if(Test-Path $To){Remove-Item $To -Recurse}
 # Laid out like the repository, so install.ps1 works from both.
-foreach($n in 'shell','menu','wallpaper','keys'){
+foreach($n in 'shell','menu','keys'){
  New-Item -ItemType Directory -Force "$in\local\$n"|Out-Null
  Copy-Item "$repo\local\$n\luma-$n.exe" "$in\local\$n"
 }
