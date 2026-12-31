@@ -9,7 +9,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonElement
 import luma.link.*
@@ -82,7 +81,7 @@ class Hub(val context: Application, val store: Store) {
         val on = server ?: return
         try {
             val seen = on.house()
-            house = seen.takeIf { it["services"].items.isNotEmpty() || it["unraid"].let { u -> u != null && u !is JsonNull } }
+            house = seen.takeIf { it["services"].items.isNotEmpty() || it["unraid"] != null }
             houseLost = false
         } catch (e: LinkError) { if (e.status == 404) house = null else houseLost = true }
     }

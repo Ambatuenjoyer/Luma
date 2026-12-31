@@ -14,7 +14,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import luma.link.*
 
 /** Unraid and the services at home, as Luma Server sees them. The PC has no part in it. Nothing here can be changed. */
@@ -22,7 +21,7 @@ import luma.link.*
 fun HouseScreen(hub: Hub) {
     LaunchedEffect(Unit) { while (true) { hub.look(); delay(20_000) } }
     val all = hub.house ?: return Words("Luma Server does not answer.", 16.sp, Soft, Modifier.padding(6.dp))
-    val unraid = all["unraid"].takeIf { it != null && it !is JsonNull }
+    val unraid = all["unraid"]
     val services = all["services"].items
     val now = ticking(30_000)
     Column(Modifier.fillMaxSize(), Arrangement.spacedBy(16.dp)) {
@@ -33,11 +32,11 @@ fun HouseScreen(hub: Hub) {
             if (containers.isNotEmpty() || services.isNotEmpty()) Column(Modifier.weight(1f).fillMaxHeight(), Arrangement.spacedBy(16.dp)) {
                 if (services.isNotEmpty()) Card(Modifier.fillMaxWidth().weight(1f), "Services", 16.dp) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        for (s in services.sortedBy { it["up"].flag || it["up"] is JsonNull }) {
+                        for (s in services.sortedBy { it["up"].flag || it["up"] == null }) {
                             val since = s["since"].long?.let { now - it }; val away = s["away"].long ?: 0
-                            val text = if (s["up"] is JsonNull) "Not asked yet" else if (!s["up"].flag) since?.let { "Has not answered for ${lasting(it)}" } ?: "Does not answer"
+                            val text = if (s["up"] == null) "Not asked yet" else if (!s["up"].flag) since?.let { "Has not answered for ${lasting(it)}" } ?: "Does not answer"
                                 else if (away > 0) "Away for ${time(away)} in 30 days" else "No outage in 30 days"
-                            Line(s["name"].text ?: "", text, if (s["up"] is JsonNull) Faint else if (s["up"].flag) Good else Orange, s["ms"].long?.let { "$it ms" } ?: "")
+                            Line(s["name"].text ?: "", text, if (s["up"] == null) Faint else if (s["up"].flag) Good else Orange, s["ms"].long?.let { "$it ms" } ?: "")
                         }
                     }
                 }

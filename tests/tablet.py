@@ -82,6 +82,7 @@ def keep(pc):
     pc.woken, pc.passes, pc.deck = 0, set(), None
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1' # As the real one: it keeps the connection.
         def log_message(self, *_): pass
 
         def reply(self, status, body=None):
