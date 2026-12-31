@@ -364,6 +364,8 @@ def managed(pc):
     adb('shell', 'settings put global adb_wifi_enabled 1')
     tap('Always allow on this network')
     tap('Allow')
+    time.sleep(3)
+    print('--   ', setting(), adb('shell', 'getprop | grep -i adb; dumpsys adb | head -60; ss -ltnp 2>/dev/null').decode(), sorted({t for n in screen() for t in n[0]}), flush=True)
     wait(lambda: port(), "Android's wireless debugging is on")
     tap('Wireless debugging')
     tap('Pair device with pairing code')
