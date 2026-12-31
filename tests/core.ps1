@@ -202,15 +202,15 @@ try {
         }
     }
     Assert-True ($state.play.average -gt 15 -and $state.play.average -lt 90) 'its frame rate, as Windows reports it'
-    $report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
-    Assert-True ($report.fps -eq 'ready' -and $report.games[0].title -eq 'LumaTestGame' -and @($report.frames).Count -ge 3) 'the session is kept'
     if ($desktop=(Get-Process luma-shell -ErrorAction SilentlyContinue | Select-Object -First 1).Path) {
         & $desktop --open activity
         Start-Sleep 5
         $picture=New-Object Drawing.Bitmap $area.Width,$area.Height
         $paint=[Drawing.Graphics]::FromImage($picture)
         $paint.CopyFromScreen($area.Location,[Drawing.Point]::Empty,$area.Size)
-        $picture.Save("$shots\activity.png");$paint.Dispose();$picture.Dispose()
+        $picture.Save("$shots\activity.png")
+        $m=New-Object IO.MemoryStream;$picture.Save($m,[Drawing.Imaging.ImageFormat]::Jpeg);'PICTURE '+[Convert]::ToBase64String($m.ToArray())
+        $paint.Dispose();$picture.Dispose()
     }
 } finally { Stop-Process $game -ErrorAction SilentlyContinue }
 for($i=0;$i -lt 20;$i++){
@@ -218,6 +218,9 @@ for($i=0;$i -lt 20;$i++){
     Start-Sleep 1
 }
 Assert-True ($i -lt 20 -and !(Get-Process PresentMon -ErrorAction SilentlyContinue)) 'the reader ends with the game'
+$report=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
+"$($report.fps), games: $($report.games | ConvertTo-Json -Compress), frames: $(@($report.frames).Count)"
+Assert-True ($report.fps -eq 'ready' -and @($report.games)[0].app -eq 'lumatestgame' -and $report.games[0].fps -gt 15 -and @($report.frames).Count -ge 3) 'the session is kept'
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id
 Stop-ScheduledTask -TaskName 'Luma Agent'
