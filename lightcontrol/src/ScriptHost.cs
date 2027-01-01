@@ -77,7 +77,8 @@ namespace GoveeDreamView
     internal sealed class ScriptHost : IDisposable
     {
         public const int W = 64, H = 40;
-        private const int MaxPages = 8, IdleMs = 5000, StallMs = 8000;
+        private const int MaxPages = 8, IdleMs = 5000, StallMs = 8000, StartMs = 40000;
+        private bool _warm; // the browser has drawn something. Its first start can take far longer than an effect may: right after signing in, or on a busy PC.
         private sealed class Saved
         {
             public Dictionary<string, Dictionary<string, object>> Values { get; set; } = new Dictionary<string, Dictionary<string, object>>();
@@ -317,7 +318,7 @@ namespace GoveeDreamView
                 {
                     Log.Write("Effect " + p.File.Id + ": " + e.ProcessFailedKind + ", " + e.Reason + ", code " + e.ExitCode + " " + e.ProcessDescription);
                     // Helper processes restart by themselves. Without the browser the whole environment is gone.
-                    if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) _env = null;
+                    if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) { _env = null; _warm = false; }
                     else if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited && e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessUnresponsive) return;
                     // Closing a hung effect can take the browser down with it. That is not the fault of the others.
                     bool shared = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited && p.Frames > 0;
@@ -349,7 +350,7 @@ namespace GoveeDreamView
                     p.Waiting = false;
                     if (m.Length == 1) return; // nothing drawn yet
                     byte[] rgb; try { rgb = Convert.FromBase64String(m.Substring(1)); } catch (FormatException) { return; }
-                    if (rgb.Length == W * H * 3) { p.Shot.Rgb = rgb; p.Frames++; }
+                    if (rgb.Length == W * H * 3) { p.Shot.Rgb = rgb; p.Frames++; _warm = true; }
                 }
                 else if (m[0] == 'M' && p.Missing.Count < 20) { var what = Clean(m, 60); if (!p.File.Missing.Contains(what) && !p.Missing.Contains(what)) { p.Missing.Add(what); Log.Write("Effect " + p.File.Id + " asks for " + what + ", which Luma does not have"); } }
                 else if (m[0] == 'E' && p.Error == null) { p.Error = Clean(m, 200); Log.Write("Effect " + p.File.Id + ": " + p.Error); }
@@ -367,7 +368,7 @@ namespace GoveeDreamView
                 {
                     if (_stop) return;
                     if (now - p.Used > IdleMs) { Close(p, null); continue; }
-                    if (now - p.Asked > StallMs && (p.Waiting || p.Shot.Rgb == null)) { Close(p, "the effect stopped answering"); continue; }
+                    if (now - p.Asked > (_warm ? StallMs : StartMs) && (p.Waiting || p.Shot.Rgb == null)) { Close(p, "the effect stopped answering"); continue; }
                     if (!p.Ready || p.View == null || p.Waiting) continue;
                     if (!heard) { level = _audio.Read(); heard = true; }
                     p.Waiting = true; if (p.Shot.Rgb != null) p.Asked = now;

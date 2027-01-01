@@ -52,6 +52,7 @@ def frame(id, wait=8):
         time.sleep(.1)
     return []
 def at(p, x, y=.5): return p[int(y * 39) * 64 + int(x * 63)] if p else None
+def playing(): return ask(op='list')['game']['now'] # not the lights: they still show what came before for a moment
 def near(p, q): return p is not None and all(abs(x - y) < 12 for x, y in zip(p, q))
 def look(id): return next(d for d in ask(op='list')['devices'] if d['id'] == id)
 def soon(f, wait=4):
@@ -77,7 +78,7 @@ try:
     A = next(d['id'] for d in devices if d['id'].endswith(a.ip)); B = next(d['id'] for d in devices if d['id'].endswith(b.ip))
     all_ = {e['id']: e for e in ask(op='effects')['effects']}
     check('library lists the effects', 'plain.html' in all_ and all_['plain.html']['title'] == 'Plain & simple' and all_['plain.html']['by'] == 'Test')
-    t = time.time(); f = frame('plain.html', 15); check('effect draws', near(at(f, .2), (255, 0, 0)), 'first picture after %.1f s' % (time.time() - t))
+    t = time.time(); f = frame('plain.html', 45); check('effect draws', near(at(f, .2), (255, 0, 0)), 'first picture after %.1f s' % (time.time() - t)); f or show()
     check('settings are typed as SignalRGB does, timers run', soon(lambda: near(at(frame('plain.html'), .8), (0, 0, 255))))
     ask(op='set', id=A, split=True); ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, area='right'); ask(op='set', id=B, effect='html:plain.html')
     check('light with segments shows both halves', soon(lambda: len(a.seg) == 10 and near(a.seg[0], (255, 0, 0)) and near(a.seg[9], (0, 0, 255))), a.seg[:1] + a.seg[-1:])
@@ -116,16 +117,16 @@ try:
     k = ask(op='effect.info', id='plain.html')['frames']; time.sleep(2); k = (ask(op='effect.info', id='plain.html')['frames'] - k) / 2; check('steady pace', 22 < k < 36, '%.0f pictures a second' % k)
     ask(op='effect.frame', id='hang.html'); time.sleep(3); k = ask(op='effect.info', id='plain.html')['frames']; time.sleep(1); check('a hanging effect does not stop the others', ask(op='effect.info', id='plain.html')['frames'] - k > 15)
     ask(op='game', id='plain.html', on=True); ask(op='set', id=A, color='#102030'); ask(op='set', id=B, on=False); open(store + '.game', 'w').close()
-    check('a game starts: its effect on the lights that are on', soon(lambda: near(a.seg[0], (0, 255, 0)) and look(A)['look']['effect'] == 'html:plain.html') and b.on == 0 and look('usb:test')['look']['effectName'] == 'Plain & simple')
-    os.remove(store + '.game'); check('it closes: back to before', soon(lambda: a.rgb == (0x10, 0x20, 0x30) and not a.stream) and look(A)['look']['color'] == '#102030', a.rgb)
+    check('a game starts: its effect on the lights that are on', soon(lambda: playing() and a.stream and near(a.seg[0], (0, 255, 0)) and look(A)['look']['effect'] == 'html:plain.html') and b.on == 0 and look('usb:test')['look']['effectName'] == 'Plain & simple')
+    os.remove(store + '.game'); check('it closes: back to before', soon(lambda: not playing() and a.rgb == (0x10, 0x20, 0x30) and not a.stream) and look(A)['look']['color'] == '#102030', a.rgb)
     ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, effect='html:plain.html')
     time.sleep(3); check('the others go on after it was closed', near(at(frame('plain.html'), .2), (0, 255, 0)))
     ask(op='set', id=B, color='#102030'); time.sleep(3); p.kill(); p.wait(); a.seg = [(0, 0, 0)]; p = start()
-    check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0)), 15) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['effect'])) # the browser starts anew, as slowly as at first
+    check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0)), 45) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['effect'])) # the browser starts anew, as slowly as at first
     if n: show()
     # A virus scanner has the files for a moment, while they are read at the start and while they are written.
     p.kill(); p.wait(); a.seg = [(0, 0, 0)]; free = [hold(store), hold(os.path.join(home, 'plain.html'))]; p = start(); time.sleep(2); free[0](); time.sleep(.5); free[1]()
-    check('files that are taken at the start cost nothing', soon(lambda: near(a.seg[0], (0, 255, 0)), 15) and look(B)['look']['color'] == '#102030', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['color']))
+    check('files that are taken at the start cost nothing', soon(lambda: near(a.seg[0], (0, 255, 0)), 45) and look(B)['look']['color'] == '#102030', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['color']))
     free = hold(store); ask(op='set', id=A, color='#405060'); ask(op='set', id=A, name='Kept'); time.sleep(3); free(); time.sleep(4); p.kill(); p.wait(); p = start()
     check('nor when something is saved', look(A)['name'] == 'Kept' and json.load(open(store))['Devices'][0]['Look']['Color'] == '#405060', look(A))
     if n: show()
