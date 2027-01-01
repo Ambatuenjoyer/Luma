@@ -35,7 +35,7 @@ enum class Tab(val title: String, val icon: String) {
 }
 
 /**
- * Dim still takes touches, so a deck button works with one touch. Show is the picture of what runs on the PC,
+ * Dim still takes touches, so a deck button works with one touch. Show is the running game's picture or the PC's desktop,
  * Rest only a clock. There the first touch only ends it.
  */
 enum class Quiet { No, Dim, Show, Rest }
@@ -96,8 +96,8 @@ class MainActivity : ComponentActivity() {
     private fun settle() {
         val options = hub.options
         val still = SystemClock.elapsedRealtime() - touched
-        val state = hub.seen.state.takeIf { hub.seen.status == Status.Online || hub.seen.status == Status.Connecting }
-        val next = quiet(still, options.dim * 60_000L, options.picture, subject(state) != null, gameName(state) != null)
+        val state = hub.live
+        val next = quiet(still, options.dim * 60_000L, options.picture, state != null || hub.desktop.picture != null, gameName(state) != null)
         quiet = next
         val light = when (next) { Quiet.No -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE; Quiet.Dim -> .08f; Quiet.Rest -> .01f
             // Bright enough to see from the desk, and never brighter than the tablet was.

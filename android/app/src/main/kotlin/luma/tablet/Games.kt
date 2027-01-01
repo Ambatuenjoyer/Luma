@@ -37,7 +37,7 @@ fun Games(hub: Hub) = Column(Modifier.fillMaxSize(), Arrangement.spacedBy(16.dp)
         items(shown, { it.id!! }) { game ->
             val works = works(game, hub.seen, hub.scopes)
             val busy = game in hub.busy
-            val cover by produceState(hub.covers.ready(game.id!!), game.id, hub.options.covers) { if (value == null && hub.options.covers) value = hub.covers.get(game.id) }
+            val cover by produceState(hub.covers.ready(game.id!!), game.id, hub.options.covers) { if (value == null) value = hub.covers.get(game.id, hub.options.covers) }
             Column(Modifier.touch(works && !busy, "Start ${game.label}", RoundedCornerShape(14.dp), Panel) { hub.press(game) }.alpha(if (works && !busy) 1f else .45f)) {
                 Box(Modifier.fillMaxWidth().aspectRatio(2 / 3f).background(Raised), Alignment.Center) {
                     val picture = cover

@@ -80,8 +80,8 @@ fun SettingsScreen(hub: Hub) {
             Choice(listOf(1 to "1 min", 5 to "5 min", 15 to "15 min", 0 to "Never"), o.dim, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(dim = it)) }
             Spacer(Modifier.height(14.dp))
             Words("Then show", 16.sp)
-            Words(if (o.picture) "A picture of the game or program, with the PC's readings. After an hour without a game only a clock." else "The same screen, darker. Later only a clock.", 14.sp, Soft, lines = 2)
-            Choice(listOf(true to "What is running", false to "Dimmed"), o.picture, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(picture = it)) }
+            Words(if (o.picture) "The background of your desktop, or the picture of the running game, with the PC's readings. After an hour without a game only a clock." else "The same screen, darker. Later only a clock.", 14.sp, Soft, lines = 2)
+            Choice(listOf(true to "Picture", false to "Dimmed"), o.picture, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(picture = it)) }
             Spacer(Modifier.height(14.dp))
             Words("Stay on while charging", 16.sp)
             Words("On battery the tablet turns itself off as set in Android.", 14.sp, Soft, lines = 2)
@@ -92,7 +92,7 @@ fun SettingsScreen(hub: Hub) {
             Choice(listOf(true to "Yes", false to "No"), o.alerts, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(alerts = it)) }
             Spacer(Modifier.height(14.dp))
             Words("Pictures of games", 16.sp)
-            Words("Loaded from Steam, which thereby sees which games are asked for.", 14.sp, Soft, lines = 2)
+            Words("Loaded from Steam, which thereby sees which games are asked for. Without it only those that Steam has on the PC.", 14.sp, Soft, lines = 2)
             Choice(listOf(true to "Yes", false to "No"), o.covers, Modifier.padding(vertical = 10.dp)) { hub.save(o.copy(covers = it)) }
         }
     }

@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import luma.link.*
 
 class App : Application() {
@@ -53,7 +55,6 @@ class Hub(val context: Application, val store: Store) {
     private var question: Job? = null
     /** Whether somebody has to say yes to sleep first. */
     var sleepy by mutableStateOf(false)
-    var icon by mutableStateOf<Pair<String, androidx.compose.ui.graphics.ImageBitmap>?>(null); internal set
     // Without this many tablets drop what is sent to everybody, such as the PC's call that it is awake.
     private val calls by lazy {
         runCatching { (context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createMulticastLock("luma").apply { setReferenceCounted(false) } }.getOrNull()
@@ -67,7 +68,26 @@ class Hub(val context: Application, val store: Store) {
     internal fun hasServerForTest() { hasServer = true }
 
     val scopes get() = pairing?.scopes.orEmpty()
-    val covers = Covers(context)
+    val covers = Covers(context) { path ->
+        try { link?.core?.get(path)["jpg"].text?.let(::picture) } catch (e: LinkError) { if (e.status == 404) ByteArray(0) else null }
+    }
+    val desktop = Desktop(context, store)
+    init { scope.launch { desktop.open() } }
+    /** What the PC reports, null while it is away. */
+    val live get() = seen.state.takeIf { seen.status == Status.Online || seen.status == Status.Connecting }
+    private fun picture(text: String) = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+
+    /** Fetches the desktop's picture whenever it is another one than the copy here. */
+    private suspend fun wallpaper() = snapshotFlow { (seen.state as? JsonObject).takeIf { seen.status == Status.Online }?.let { all -> all.getOrElse("wallpaper") { null } } }.collect { now ->
+        // A PC with an older Luma says nothing about it. Null is a desktop without a picture.
+        if (now is JsonNull && seen.state["modules"]["agent"].text == "ready") desktop.drop()
+        val id = now.text ?: return@collect
+        if (id == store.desktop) return@collect
+        runCatching {
+            val reply = link?.core?.get("wallpaper")
+            desktop.keep(reply["id"].text ?: return@runCatching, picture(reply["jpg"].text ?: return@runCatching))
+        }.onFailure { if (it is CancellationException) throw it }
+    }
 
     /** A deck that another tablet, or this one before it was set up anew, has left on the server, and since when it is there. */
     var kept by mutableStateOf<Pair<Long, Deck>?>(null)
@@ -168,6 +188,7 @@ class Hub(val context: Application, val store: Store) {
             val own = link?.takeIf { it.core.pairing.id == pair.id } ?: Link(pair) { next -> scope.launch { remember(next) } }.also { link = it }
             launch(Dispatchers.Default) { own.run() }
             launch { away() }
+            launch { wallpaper() }
             launch { while (true) { if (managed) comeBack(); delay(60_000) } }
             launch { snapshotFlow { hasServer }.collect { if (it) look() } }
             var before = Status.Connecting
@@ -264,14 +285,6 @@ class Hub(val context: Application, val store: Store) {
 
     fun retry() { link?.retry() }
     fun touched() { link?.touched() }
-
-    /** The program's own icon from the PC, for what Steam has no picture of. */
-    suspend fun fetchIcon(app: String) {
-        if (icon?.first == app) return
-        val text = runCatching { link?.core?.get("icon/" + android.net.Uri.encode(app)) }.getOrNull()["png"].text ?: return
-        val data = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
-        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)?.let { icon = app to it.asImageBitmap() }
-    }
 
     /** Sleep needs a yes on the tablet, and once the right for it from the PC. */
     fun sleepPc() {
@@ -382,7 +395,7 @@ class Hub(val context: Application, val store: Store) {
         inviting = false
         server?.let { old -> scope.launch { runCatching { old.leave() }; old.close() } }
         server = null; store.pass = null; hasServer = false; past = null
-        link = null; icon = null; sleepy = false; lights.clear()
+        link = null; desktop.drop(); sleepy = false; lights.clear()
         store.pairing = null; pairing = null
         seen = Seen(); games = null; scripts = emptyList(); waking = 0
     }

@@ -168,6 +168,26 @@ pub fn list() -> Vec<Game> {
     steam("SteamPath").map(|root| installed(&root)).unwrap_or_default()
 }
 
+/// Steam's own copy of a game's picture: "wide" or "tall". Its place has changed over the years.
+pub fn art(id: &str, kind: &str) -> Option<Vec<u8>> {
+    art_in(&steam("SteamPath")?.join("appcache").join("librarycache"), id, kind)
+}
+
+fn art_in(cache: &Path, id: &str, kind: &str) -> Option<Vec<u8>> {
+    let number = id.strip_prefix("steam-")?.parse::<u32>().ok()?;
+    let names: &[&str] = match kind {
+        "wide" => &["library_hero.jpg"],
+        "tall" => &["library_600x900.jpg", "library_capsule.jpg"],
+        _ => return None,
+    };
+    let own = cache.join(number.to_string());
+    let deeper = std::fs::read_dir(&own).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
+    let folders: Vec<_> = std::iter::once(own.clone()).chain(deeper).collect();
+    let mut places = folders.iter().flat_map(|f| names.iter().map(|n| f.join(n))).chain(names.iter().map(|n| cache.join(format!("{number}_{n}"))));
+    let file = places.find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() < 8 << 20))?;
+    std::fs::read(file).ok()
+}
+
 pub fn launch(id: &str) -> Value {
     let Some(number) = id.strip_prefix("steam-").and_then(|n| n.parse::<u32>().ok()) else {
         return json!({"error":"unknown_game"});
@@ -215,6 +235,19 @@ fn reads_steam_libraries() {
     let names: Vec<_> = installed(&root).into_iter().map(|g| (g.id, g.name)).collect();
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(names, [("steam-20".into(), "alpha".into()), ("steam-10".to_string(), "Zed \"Quoted\"".to_string())]);
+}
+
+#[test]
+fn finds_steams_pictures() {
+    let root = std::env::temp_dir().join(format!("luma-art-{}", db::secret().unwrap()));
+    std::fs::create_dir_all(root.join("20/abcdef")).unwrap();
+    std::fs::write(root.join("10_library_hero.jpg"), "old").unwrap();
+    std::fs::write(root.join("20/abcdef/library_hero.jpg"), "new").unwrap();
+    std::fs::write(root.join("20/library_600x900.jpg"), "tall").unwrap();
+    let get = |id: &str, kind: &str| art_in(&root, id, kind).map(|d| String::from_utf8(d).unwrap());
+    let found = [get("steam-10", "wide"), get("steam-20", "wide"), get("steam-20", "tall"), get("steam-10", "tall"), get("steam-..", "wide"), get("steam-20", "logo")];
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(found, [Some("old".into()), Some("new".into()), Some("tall".into()), None, None, None]);
 }
 
 #[test]
