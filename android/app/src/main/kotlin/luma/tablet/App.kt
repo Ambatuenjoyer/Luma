@@ -62,6 +62,7 @@ class Hub(val context: Application, val store: Store) {
     private var server: Server? = store.pass?.let(::Server)
     var hasServer by mutableStateOf(server != null); private set
     var past by mutableStateOf<Past?>(null)
+    internal fun hasServerForTest() { hasServer = true }
 
     val scopes get() = pairing?.scopes.orEmpty()
     val covers = Covers(context)
@@ -91,6 +92,67 @@ class Hub(val context: Application, val store: Store) {
         else seen.state["activity"]["unusual"].items.filter { it["open"].flag && (it["id"].long ?: 0) > heard }
     fun putAway() { heard = maxOf(heard, seen.state["activity"]["unusual"].items.maxOfOrNull { it["id"].long ?: 0 } ?: 0); store.heard = heard }
 
+    // ---- Luma Server managing this tablet, see Managed.kt
+    var managed by mutableStateOf(store.managed); private set
+    /** Whether the server has a connection right now. */
+    var reached by mutableStateOf(false)
+    /** The steps in Android's settings are on the screen. */
+    var inviting by mutableStateOf(false)
+    var trying by mutableStateOf(false); private set
+
+    private fun managed(on: Boolean) { managed = on; store.managed = on; if (!on) reached = false }
+
+    private suspend fun report(code: String? = null) {
+        val on = server ?: throw LinkError("no_server")
+        val (door, pair) = coroutineScope {
+            val pair = code?.let { async { context.door(PAIRING_DOOR, 6_000) } }
+            context.door(DOOR, if (code == null) 12_000 else 6_000) to pair?.await()
+        }
+        if (door == null || code != null && pair == null) throw LinkError("no_door")
+        on.manage(door, pair?.let { it to code!! }, withContext(Dispatchers.IO) { context.appNames() })
+        managed(true); reached = true; inviting = false
+    }
+
+    /** A server that was allowed in before needs no code. Everything else needs somebody at Android's settings. */
+    fun manage() {
+        if (trying) return
+        trying = true
+        scope.launch {
+            try {
+                (server ?: throw LinkError("no_server")).managed()
+                if (context.debugging(true)) report() else inviting = true
+            } catch (e: LinkError) {
+                if (e.code in setOf("no_door", "not_paired")) inviting = true
+                else note = Note(words(if (e.status == 404) "server_too_old" else if (e.code == "unreachable") "server_unreachable" else e.code), false)
+            } finally { trying = false }
+        }
+    }
+
+    fun typed(code: String): Job = scope.launch {
+        if (code.length != 6) return@launch context.askForCode("That were not six digits. Type them here.")
+        try { report(code); context.sayManaged("Manages this tablet now.") }
+        catch (e: LinkError) { context.askForCode(words(if (e.code == "unreachable") "server_unreachable" else e.code)) }
+    }
+
+    /** Makes the connection again if it is gone. False when that has to be tried later. */
+    suspend fun comeBack(): Boolean {
+        val on = server ?: return false
+        try {
+            val now = on.managed()
+            // Ended on the PC.
+            if (!now["managed"].flag) { managed(false); return true }
+            reached = now["online"].flag
+            if (!reached) { context.debugging(true); report() }
+        } catch (e: LinkError) { reached = false }
+        return reached
+    }
+
+    fun unmanage() {
+        val on = server
+        managed(false)
+        scope.launch { runCatching { on?.unmanage() }; context.debugging(false) }
+    }
+
     fun save(next: Options) { options = next; store.options = next }
 
     /** Connected only while somebody can see it, so the PC measures less often and the battery lasts. */
@@ -104,6 +166,7 @@ class Hub(val context: Application, val store: Store) {
             val own = link?.takeIf { it.core.pairing.id == pair.id } ?: Link(pair) { next -> scope.launch { remember(next) } }.also { link = it }
             launch(Dispatchers.Default) { own.run() }
             launch { away() }
+            launch { while (true) { if (managed) comeBack(); delay(60_000) } }
             launch { snapshotFlow { hasServer }.collect { if (it) look() } }
             var before = Status.Connecting
             own.seen.collect {
@@ -312,6 +375,8 @@ class Hub(val context: Application, val store: Store) {
         following?.cancel(); following = null
         // The PC should not keep a device that nobody uses. If it is not there, it can be removed on the PC.
         link?.let { old -> scope.launch { runCatching { old.core.leave() }; old.close() } }
+        if (managed) { managed(false); context.debugging(false) }
+        inviting = false
         server?.let { old -> scope.launch { runCatching { old.leave() }; old.close() } }
         server = null; store.pass = null; hasServer = false; past = null
         link = null; icon = null; sleepy = false

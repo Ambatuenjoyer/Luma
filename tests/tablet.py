@@ -80,6 +80,7 @@ def keep(pc):
     """A stand-in for Luma Server, which is there while the PC is not."""
     context, pin = identity()
     pc.woken, pc.passes, pc.deck = 0, set(), None
+    pc.managed, pc.online, pc.reports, pc.accepts = False, False, [], True
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1' # As the real one: it keeps the connection.
@@ -100,6 +101,8 @@ def keep(pc):
             if self.path == '/v1/house':
                 return self.reply(200, {'at': now(), 'unraid': {'state': 'STARTED', 'used': 1e12, 'total': 2e12, 'check': None, 'drives': [], 'containers': None},
                     'services': [{'name': 'Sample service', 'up': True, 'ms': 3, 'since': now(), 'away': 0, 'outages': 0}]})
+            if self.path == '/v1/tablet':
+                return self.reply(200, {'managed': pc.managed, 'online': pc.online})
             if self.path == '/v1/decks':
                 return self.reply(200, [{'at': now(), 'own': True, 'deck': pc.deck}] if pc.deck else [])
             self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
@@ -108,8 +111,21 @@ def keep(pc):
             pc.deck = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             self.reply(204)
 
+        def do_DELETE(self):
+            if self.path == '/v1/tablet':
+                pc.managed = pc.online = False
+            self.reply(204)
+
         def do_POST(self):
+            body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
             pc.woken += self.path == '/v1/wake'
+            if self.path == '/v1/tablet':
+                report = json.loads(body)
+                pc.reports.append(report)
+                # The real one tries the port. Here it only counts whether it was paired.
+                if not pc.managed and 'pair' not in report:
+                    return self.reply(409, {'status': 'failed', 'error': 'not_paired'})
+                pc.managed = pc.online = True
             self.reply(204)
 
     class Server(ThreadingHTTPServer):
@@ -327,6 +343,71 @@ def write(field, text):
 def ok(what): print('ok   ', what, flush=True)
 
 
+def managed(pc):
+    """Lets the server manage the tablet, the way a person does it in Android's own settings, and restarts it."""
+    def setting(): return adb('shell', 'settings get global adb_wifi_enabled').strip()
+    def port():
+        """Where wireless debugging listens. 5555 is the emulator's own."""
+        return next((int(p) for p in re.findall(r'\*:(\d+) ', adb('shell', 'ss -ltn').decode()) if p != '5555'), 0)
+    adb('shell', 'settings put global development_settings_enabled 1; svc wifi enable')
+    tap('Settings')
+    tap('Set it up')
+    tap("Open Android's page")
+    tap('Allow')
+    find('Developer options')
+    time.sleep(3)
+    shot('android-page')
+    end = time.time() + 120
+    while not any('Wireless debugging' in n[0] for n in screen()):
+        if time.time() > end: find('Wireless debugging', 1)
+        # Slowly, or the list flies past it.
+        adb('shell', 'input swipe 1200 1300 1200 600 1500')
+    # The switch asks about the network first. Setting it asks the same question.
+    adb('shell', 'settings put global adb_wifi_enabled 1')
+    tap('Always allow on this network')
+    tap('Allow')
+    wait(lambda: port(), "Android's wireless debugging is on")
+    main_door = port()
+    tap('Wireless debugging')
+    tap('Pair device with pairing code')
+    find('Wi')
+    code = next(t for n in screen() for t in n[0] if re.fullmatch(r'\d{6}', t))
+    door = next(int(m[1]) for n in screen() for t in n[0] if (m := re.fullmatch(r'[\d.]+:(\d+)', t)) and int(m[1]) != main_door)
+    adb('shell', 'cmd statusbar expand-notifications')
+    shot('code')
+    tap('Type the code')
+    time.sleep(2)
+    adb('shell', 'input text ' + code)
+    time.sleep(1)
+    shot('code-typed')
+    tap('Send')
+    wait(lambda: pc.managed, 'the code goes to Luma Server from the notification', 30)
+    told = pc.reports[-1]
+    if (told['port'], told['pair']) != (main_door, {'port': door, 'code': code}):
+        raise SystemExit(f'FAILED other ports than Android has: {told["port"]} {told["pair"]}, {main_door} {door}')
+    ok('with the ports that Android uses at the moment')
+    if told['names'].get('com.android.settings') != 'Settings':
+        raise SystemExit(f'FAILED the names of the apps: {told["names"]}')
+    ok('and the names of the apps')
+    adb('shell', f'pm grant {APP} android.permission.WRITE_SECURE_SETTINGS') # What the real server does now.
+    adb('shell', 'cmd statusbar collapse; input keyevent HOME')
+    tap('Settings')
+    find('Manages this tablet')
+    shot('managed')
+    pc.online, count = False, len(pc.reports)
+    adb('shell', 'settings put global adb_wifi_enabled 0')
+    adb('reboot')
+    adb('wait-for-device', 'shell', 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done')
+    wait(lambda: len(pc.reports) > count and pc.online, 'after a restart it switches wireless debugging on again and says where', 100)
+    if pc.reports[-1].get('pair') or pc.reports[-1]['port'] != port():
+        raise SystemExit(f'FAILED another port than Android has: {pc.reports[-1]["port"]}, {port()}')
+    ok('on the new port, without a code')
+    adb('shell', 'input keyevent WAKEUP; wm dismiss-keyguard; input keyevent HOME')
+    tap('Settings', 60)
+    tap('Stop managing')
+    wait(lambda: not pc.managed and setting() == b'0', 'ends it, and switches wireless debugging off')
+
+
 def main(apk):
     pc = Pc('7K3MQ2ZD81VX')
     server = serve(pc)
@@ -438,6 +519,9 @@ def main(apk):
     adb('shell', 'input keyevent HOME')
     find('34%')
     ok('works as the home screen and still knows the PC')
+    if int(adb('shell', 'getprop ro.build.version.sdk')) >= 30:
+        managed(pc)
+        adb('shell', 'input keyevent HOME')
     tap('Sleep PC')
     tap('Sleep')
     wait(lambda: pc.commands[-1] == {'op': 'system.sleep', 'confirm': True}, 'puts the PC to sleep after a yes')

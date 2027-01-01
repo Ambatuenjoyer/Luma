@@ -14,7 +14,7 @@ That is needed once. Afterwards the tablet connects by itself, also after a rest
 
 To use it as the home screen, open Settings in the app, then *Choose the home screen*. **Apps** in the sidebar has the tablet's own apps, and Settings leads to Android's settings, where another home screen can be chosen again.
 
-A newer version installs over the old one: Settings, *Get the newest version*. It does not update by itself. This needs the signing key described under [Security](#security).
+A newer version installs over the old one: Settings, *Get the newest version*. It updates by itself only if [Luma Server manages the tablet](#managed-by-luma-server) and that is switched on there. This needs the signing key described under [Security](#security).
 
 ## Waking the PC and putting it to sleep
 
@@ -31,6 +31,16 @@ Restart and shutdown are missing on purpose: Core asks for approval at the PC.
 A button of the deck can press a key combination on the PC, for example the one that mutes Discord. Save it on the PC first, in Luma's settings under **Tablet and phone, Hotkeys**: type `Ctrl+Shift+M` and press Enter, then open it to give it a name. On the tablet it is in the list of the deck's editor. The tablet only names a saved hotkey, it cannot type.
 
 The keys go to the program in front, as if pressed on the keyboard. Combinations that a program catches everywhere, such as Discord's, work from anywhere. Keys up to F24 are allowed, and F13 to F24 are on no usual keyboard, so nothing else uses them. Windows drops the keys while a program in front runs as administrator, and the tablet then says so. Some games ignore simulated keys, and Luma cannot see that. Ctrl+Alt+Del and Win+L are not possible.
+
+## Managed by Luma Server
+
+With [Luma Server](CORE.md#luma-server) connected and Android 11 or later, Settings has **Let Luma Server manage this tablet**. The PC can then install apps on it, switch them off, and change settings such as brightness and size, under **Analytics server**, **Tablets it manages**. The server also keeps this app up to date, unless that is switched off there. All of it is off until somebody sets it up here:
+
+1. Press *Set it up*, then *Open Android's page*. Allow notifications.
+2. In Android's settings, turn on **Wireless debugging** and allow it always on this network. If Android has no such page, tap the build number under *About tablet* seven times first.
+3. Tap **Wireless debugging**, then **Pair device with pairing code**. Leave that open, pull down the notifications and type the six digits into Luma's.
+
+Wireless debugging then stays on. It is encrypted and lets only paired keys in, but whoever has the server's key can do almost anything on the tablet. After a restart the app switches it on again and tells the server the new port. For that the server gives the app the right `WRITE_SECURE_SETTINGS`, which it uses for nothing else. Android asks again in another network, or when the router's hardware changes. *Stop managing* ends it and switches wireless debugging off.
 
 ## What the screens mean
 

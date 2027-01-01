@@ -63,6 +63,7 @@ fun SettingsScreen(hub: Hub) {
                     }
                 }
             }
+            if (hub.hasServer) ManagedCard(hub, Modifier.fillMaxWidth())
             Card(Modifier.fillMaxWidth(), "Tablet") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Push("Choose the home screen", Modifier.fillMaxWidth(), "home") { context.go(Intent(Settings.ACTION_HOME_SETTINGS)) }
