@@ -171,6 +171,13 @@ jobs:
           timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
       - name: Pair, press buttons, turn the PC off and wake it
         run: python3 -u tests/tablet.py Luma-Tablet.apk
+      - name: What became of the emulator
+        if: failure()
+        run: |
+          pgrep -af qemu-system || echo 'The emulator is gone.'
+          free -m
+          tail -n 60 emulator.log
+          sudo dmesg | grep -iE 'qemu|emulator|oom|killed|segfault' | tail -n 20
       - uses: actions/upload-artifact@v5
         if: always()
         with:
