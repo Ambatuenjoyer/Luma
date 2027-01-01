@@ -335,14 +335,14 @@ struct Search {
   int request = 0;
   explicit Search(Shell& s) : shell(s) {}
   ~Search() { close(); }
-  void toggle(bool start = false, Bar* side = nullptr); // side: Start opens under this monitor's bar instead of above the dock.
+  void toggle(bool start = false, Bar* side = nullptr, bool ai = false); // side: Start opens under this monitor's bar instead of above the dock.
   void close();
   void home();
   void session(Act);
   void menu(Found const&, POINT);
   void save_pins();
   ULONGLONG closed = 0;
-  bool was_start = false, docked = false; // docked: Start stands above the dock.
+  bool was_start = false, was_ai = false, docked = false; // docked: Start stands above the dock.
   void changed();
   void size();
   void paint();
@@ -1291,6 +1291,7 @@ class Shell {
       case Act::MediaBack: media->back(); break;
       case Act::MediaSkip: media->skip(); break;
       case Act::Search: search->toggle(); break;
+      case Act::LumaAI: search->toggle(false, nullptr, true); break;
       case Act::Mute: audio->mute(!model.muted); break;
       case Act::Network: open(L"ms-settings:network-status"); break;
       case Act::Bluetooth: open(L"ms-settings:bluetooth"); break;
@@ -1959,9 +1960,9 @@ void Shell::peek(bool on) {
   for (auto& b : bars) if (b->covered) b->raise();
   if (dock && dock->covered) dock->place();
 }
-void Search::toggle(bool start, Bar* side) {
-  if (wnd) { bool same = query.start == start; close(); if (same) return; }
-  else if (start && was_start && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
+void Search::toggle(bool start, Bar* side, bool ai) {
+  if (wnd) { bool same = query.start == start && query.ai == ai; close(); if (same) return; }
+  else if ((start && was_start || ai && was_ai) && GetTickCount64() - closed < 200) return; // This click is what just dismissed it.
   double began = now_ms();
   shell.close_flyout("search");
   POINT p{};
@@ -1970,7 +1971,7 @@ void Search::toggle(bool start, Bar* side) {
   MONITORINFO i{sizeof i};
   GetMonitorInfoW(side ? side->monitor : MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &i);
   shell.glides.clear();
-  view = {}; query = {}; query.start = start; asked = false;
+  view = {}; query = {}; query.start = start; query.ai = ai; asked = false;
   wnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED, SearchClass, start ? L"Luma start" : L"Luma search", WS_POPUP,
     i.rcMonitor.left, i.rcMonitor.top + (i.rcMonitor.bottom - i.rcMonitor.top) / 5 - (shell.smoke ? 30000 : 0), 1, 1, nullptr, nullptr, shell.inst, nullptr);
   if (!wnd) return;
@@ -2006,7 +2007,7 @@ void Search::close() {
   if (!wnd) return;
   trace("search closed");
   finder.cancel();
-  closed = GetTickCount64(); was_start = query.start;
+  closed = GetTickCount64(); was_start = query.start; was_ai = query.ai;
   auto w = std::exchange(wnd, nullptr);
   shell.leave(w, std::move(surface), docked ? 22 : -16);
   if (was_start) shell.peek(false);
@@ -2112,7 +2113,7 @@ void Search::answered(AskFeed::Reply const& r) {
       SetTimer(wnd, TimerAsk, 1000, nullptr);
     } else {
       a.state = Ask::Offer;
-      a.note = error.empty() ? L"Ask Luma needs a language model on this PC" : error == L"wrong_file" ? L"The file did not arrive as expected" : L"The download stopped";
+      a.note = error.empty() ? L"Luma AI needs a language model on this PC" : error == L"wrong_file" ? L"The file did not arrive as expected" : L"The download stopped";
       a.message = L"One download of " + bytes(all) + L". After that nothing you ask leaves this PC.";
     }
     size();
@@ -2150,6 +2151,7 @@ void Search::answered(AskFeed::Reply const& r) {
 void Search::changed() {
   if (query.ask.state) { query.ask = {}; serial++; KillTimer(wnd, TimerAsk); }
   query.pick = query.start && query.text.empty() ? -1 : 0; query.scroll = 0; query.confirm = Act::None;
+  if (query.ai) { query.found.clear(); size(); return; }
   query.found = query.text.empty() ? std::vector<Found>{} : finder.quick(query.text);
   finder.cancel();
   SetTimer(wnd, TimerFiles, 120, nullptr);
@@ -2171,6 +2173,7 @@ void Search::paint() {
 }
 void Search::open(int i, bool folder) {
   auto& all = query.start ? query.list() : query.found;
+  if (query.ai && !query.ask.state) { if (query.text.find_first_not_of(L' ') != std::wstring::npos) ask(); return; }
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
   if (f.target == AskLuma) {
@@ -2288,6 +2291,7 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       if (wp == VK_ESCAPE && q.ask.state && q.ask.state != Ask::Running) { s->changed(); return 0; } // Back to the list first.
       if (wp == VK_ESCAPE) { s->close(); return 0; }
       if (wp == VK_RETURN && q.ask.state) { if (!(lp & 1 << 30)) s->go(); return 0; } // Holding Enter must not say yes to what comes up.
+      if (wp == VK_RETURN && q.ai) { if (!(lp & 1 << 30)) s->open(0, false); return 0; }
       if (wp == VK_RETURN) { s->open(q.pick, GetKeyState(VK_CONTROL) < 0); return 0; }
       if (wp == VK_F4 || (q.start && q.pick < 0 && (wp == VK_LEFT || wp == VK_RIGHT))) return 0;
       if (n && (wp == VK_DOWN || wp == VK_TAB)) q.pick = (q.pick + 1) % n;
@@ -2669,7 +2673,8 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   q.ask.command = AskFeed::wrap(L"Get-ChildItem -Path 'C:\\Users\\You\\Downloads' -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddYears(-1) } | Remove-Item");
   q.ask.message = L"Deleted files go to the Recycle Bin, overwritten ones are kept."; asked(L"ask-review");
   q.text = L"close notepad"; q.ask.note = L"Ends Notepad."; q.ask.command = {L"Stop-Process -Name notepad"}; q.ask.warning = L"Luma cannot undo this: Stop-Process"; q.ask.message = L"Read it before you run it."; asked(L"ask-warning");
-  q = {}; q.text = L"how much space is free"; q.ask.state = Ask::Offer; q.ask.note = L"Ask Luma needs a language model on this PC"; q.ask.message = L"One download of 7.0 GB. After that nothing you ask leaves this PC."; asked(L"ask-offer");
+  q = {}; q.text = L"how much space is free"; q.ask.state = Ask::Offer; q.ask.note = L"Luma AI needs a language model on this PC"; q.ask.message = L"One download of 7.0 GB. After that nothing you ask leaves this PC."; asked(L"ask-offer");
+  q = {}; q.ai = true; asked(L"ai-empty"); q.text = L"delete the screenshots on my desktop"; asked(L"ai-typed");
   save(L"popup", Painter::PopupWidth, Painter::PopupHeight, 2, [&](Painter p) { p.popup(icon::Vol2, .66f, false); });
   auto panel = [&](wchar_t const* name) { save(name, Painter::flyout_width(m) + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };
   m.page = Page::Lights; panel(L"flyout-lights-disconnected");
@@ -2904,6 +2909,11 @@ int run(HINSTANCE inst, std::vector<std::wstring> const& args) {
     if (!shell.search->wnd || shell.search->query.start) return 6;
     for (wchar_t c : std::wstring(L"set")) SendMessageW(shell.search->wnd, WM_CHAR, c, 0);
     if (shell.search->query.found.empty()) return 7;
+    shell.act({{}, Act::LumaAI});
+    if (!shell.search->wnd || !shell.search->query.ai) return 12;
+    for (wchar_t c : std::wstring(L"set")) SendMessageW(shell.search->wnd, WM_CHAR, c, 0);
+    shell.search->paint();
+    if (shell.search->query.text != L"set" || !shell.search->query.found.empty()) return 13;
     SetTimer(shell.hub, 9, (std::max)(6, _wtoi(after(L"--smoke").c_str())) * 1000, [](HWND w, UINT, UINT_PTR, DWORD) { PostMessageW(w, WM_CLOSE, 0, 0); });
   }
   MSG m;

@@ -33,9 +33,9 @@ const ATTEMPTS: u8 = 5;
 // Without letters that are easy to misread. 12 characters are 60 bits, too
 // many to search in the five minutes before a code expires.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const SCOPES: [&str; 8] = ["read", "apps", "media", "lighting", "display", "audio", "scripts", "sleep"];
+const SCOPES: [&str; 9] = ["read", "apps", "media", "lighting", "display", "audio", "scripts", "sleep", "assistant"];
 // What Allow on the PC gives. Scripts are only for a code made for them.
-const ALLOWED: [&str; 7] = ["read", "apps", "media", "lighting", "display", "audio", "sleep"];
+const ALLOWED: [&str; 8] = ["read", "apps", "media", "lighting", "display", "audio", "sleep", "assistant"];
 /// How long the question stays on the PC, and how long a device may take to get there.
 const QUESTION_TIME: Duration = Duration::from_secs(90);
 const CONFIRM_TIME: Duration = Duration::from_secs(10);
