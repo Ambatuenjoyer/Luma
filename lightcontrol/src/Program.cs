@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Diagnostics;
 using System.IO;
@@ -138,9 +139,13 @@ namespace GoveeDreamView
         bool ISettingsHost.Has(string what) => what == "keyboard" ? _cfg.OledGif || _usb.Find(OledScreen.Keyboard)?.Present == true
             : what == "board" ? _usb.Find(AuraBoard.Key)?.Present == true
             : _usb.Find(Rival5.Key)?.Present == true || _hub.Owns(Rival5.Key);
+        IEnumerable<(string Id, string Name, int Count)> ISettingsHost.Lamps => _hub.Long();
+        private volatile bool _counted;
+        void ISettingsHost.Segments(string id, int n) => _counted = _hub.Count(id, n);
         void ISettingsHost.Changed(string what)
         {
             Note("");
+            if (what.StartsWith("lamp:")) { Note(_counted ? "Fits: all lit, one red at the end. Dark or old colors: too few. No red: too many." : "Saved. Show an effect on this light to see whether it fits."); return; }
             if (what.StartsWith("leds") || what.StartsWith("kind")) { FitFans(); CountFans(); return; }
             _ui.Post(_ =>
             {

@@ -80,7 +80,7 @@ try:
     check('library lists the effects', 'plain.html' in all_ and all_['plain.html']['title'] == 'Plain & simple' and all_['plain.html']['by'] == 'Test')
     t = time.time(); f = frame('plain.html', 45); check('effect draws', near(at(f, .2), (255, 0, 0)), 'first picture after %.1f s' % (time.time() - t)); f or show()
     check('settings are typed as SignalRGB does, timers run', soon(lambda: near(at(frame('plain.html'), .8), (0, 0, 255))))
-    ask(op='set', id=A, split=True); ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, area='right'); ask(op='set', id=B, effect='html:plain.html')
+    ask(op='set', id=A, split=True); ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, split=False, area='right'); ask(op='set', id=B, effect='html:plain.html')
     check('light with segments shows both halves', soon(lambda: len(a.seg) == 10 and near(a.seg[0], (255, 0, 0)) and near(a.seg[9], (0, 0, 255))), a.seg[:1] + a.seg[-1:])
     check('plain light shows its side', soon(lambda: near(b.rgb, (0, 0, 255))), b.rgb)
     u = look('usb:test'); check('USB light is left alone at first', not u['own'] and u['online'])
