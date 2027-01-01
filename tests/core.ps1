@@ -224,6 +224,43 @@ $page=Ask-Pages @{op='setup.do';id='devices.apps';key='program';path="$env:Syste
 Assert-True ($page.picked -and @($page.settings).Count -eq 3) 'a program can be added'
 [void](Ask-Pages @{op='setup.do';id='devices.app:Notepad';key='forget'})
 Assert-True (!(Get-Content "$homeDir\apps.json" -Raw).Contains('notepad.exe')) 'and removed'
+# A hotkey: saved with the page, pressed by a command, and seen by Windows.
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Threading;
+public static class Heard {
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr w,int id,uint mods,uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr w,int id);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out Msg m,IntPtr w,uint a,uint b,uint r);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [StructLayout(LayoutKind.Sequential)] struct Msg { public IntPtr w; public uint what; public IntPtr a,b; public uint time; public int x,y; }
+    static volatile int count; static volatile bool ready, over;
+    public static int Count { get { return count; } }
+    public static bool Held { get { return GetAsyncKeyState(16)<0 || GetAsyncKeyState(17)<0 || GetAsyncKeyState(18)<0 || GetAsyncKeyState(124)<0; } }
+    public static bool Start() {
+        new Thread(()=>{ ready=RegisterHotKey(IntPtr.Zero,1,7,124); Msg m; while(ready && !over){ while(PeekMessage(out m,IntPtr.Zero,0x312,0x312,1)) count++; Thread.Sleep(20); } UnregisterHotKey(IntPtr.Zero,1); }){IsBackground=true}.Start();
+        Thread.Sleep(500); return ready;
+    }
+    public static void Stop() { over=true; }
+}
+'@
+$page=Ask-Pages @{op='setup.do';id='devices.hotkeys';key='add';path='shift + ctrl+alt+F13'}
+$hotkey=$page.settings|Where-Object label -eq 'Ctrl+Alt+Shift+F13'
+Assert-True ([bool]$hotkey) "a hotkey can be saved ($($page.note))"
+foreach($bad in 'Ctrl+','Ctrl+Nonsense','Ctrl+A+B','Shift','Win+L','Ctrl+Alt+Del','65'){
+    Assert-True (@((Ask-Pages @{op='setup.do';id='devices.hotkeys';key='add';path=$bad}).settings).Count -eq 2) "$bad is refused"
+}
+[void](Ask-Pages @{op='setup.do';id=$hotkey.key;key='name';path='CI hotkey'})
+$id=$hotkey.key.Substring('devices.hotkey:'.Length)
+for($i=0;$i -lt 20;$i++){ $known=(Invoke-RestMethod "$base/state" -Headers $owner).state.hotkeys|Where-Object id -eq $id;if($known.name -eq 'CI hotkey'){break};Start-Sleep 1 }
+Assert-True ($known.name -eq 'CI hotkey') 'devices see it with its name'
+Assert-True ([Heard]::Start()) 'the test listens for it'
+$reply=Send-Json commands @{op='hotkey.press';id=$id}
+for($i=0;$i -lt 20 -and ![Heard]::Count;$i++){ Start-Sleep -Milliseconds 100 }
+Assert-True ($reply.status -eq 'ok' -and [Heard]::Count -eq 1) "the keys arrive once ($($reply|ConvertTo-Json -Compress), $([Heard]::Count))"
+Assert-True (![Heard]::Held) 'and none stays pressed'
+[Heard]::Stop()
+[void](Ask-Pages @{op='setup.do';id=$hotkey.key;key='forget'})
+Assert-True ((Send-Json commands @{op='hotkey.press';id=$id}).error -eq 'unknown_hotkey') 'a removed one is not pressed'
 $page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$false}}
 Assert-True (!(Row $page 'enabled').value -and !(Invoke-RestMethod "$base/remote" -Headers $owner).enabled) 'access can be turned off'
 $page=Ask-Pages @{op='setup.set';id='devices';values=@{enabled=$true}}

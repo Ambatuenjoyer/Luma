@@ -90,6 +90,7 @@ fun outputs(state: JsonElement?) = state["audio"]["devices"].items.filter { it["
     o["id"].text?.let { Key(o["name"].text ?: it, "headphones", "audio.select", it) }
 }
 fun programs(state: JsonElement?) = state["allowed"].items.mapNotNull { it.text }.map { Key(it.replace('_', ' ').replaceFirstChar(Char::uppercase), "rocket", "app.launch", it) }
+fun hotkeys(state: JsonElement?) = state["hotkeys"].items.mapNotNull { h -> h["id"].text?.let { Key(h["name"].text ?: it, "keyboard", "hotkey.press", it) } }
 
 val simple = listOf(
     Key("Play", "player-play", "media.toggle"), Key("Next", "player-skip-forward", "media.next"), Key("Previous", "player-skip-back", "media.previous"),
@@ -97,7 +98,7 @@ val simple = listOf(
     Key("Light settings", "settings", "lighting.settings"), Key("Wake PC", "power", "wake"), Key("Sleep PC", "moon", "system.sleep"),
 )
 
-private val scopeOf = mapOf("display" to "display", "audio" to "audio", "volume" to "audio", "app" to "apps", "game" to "apps",
+private val scopeOf = mapOf("display" to "display", "audio" to "audio", "volume" to "audio", "app" to "apps", "game" to "apps", "hotkey" to "apps",
     "lighting" to "lighting", "media" to "media", "script" to "scripts", "system" to "sleep")
 
 fun allowed(key: Key, scopes: Set<String>) = key.op == "wake" || scopeOf[key.op.substringBefore('.')] in scopes
@@ -106,7 +107,7 @@ fun allowed(key: Key, scopes: Set<String>) = key.op == "wake" || scopeOf[key.op.
 private fun module(key: Key) = when (key.op.substringBefore('.')) {
     "display" -> null // Core answers with the reason itself.
     "audio", "volume" -> null
-    "app", "lighting", "media", "system" -> "agent"
+    "app", "lighting", "media", "system", "hotkey" -> "agent"
     else -> null
 }
 
@@ -137,6 +138,10 @@ fun words(error: String) = when (error) {
     "steam_missing", "steam_failed" -> "Steam did not start."
     "not_approved" -> "This program is not on the PC's list any more."
     "already_running" -> "It is already running."
+    "unknown_hotkey" -> "This hotkey is not on the PC's list any more."
+    "front_is_administrator" -> "The program in front runs as administrator. Windows lets Luma press no keys there."
+    "input_blocked" -> "Windows did not take the keys. Is the PC locked?"
+    "unknown_command" -> "Luma on the PC is too old for this."
     "output_command_failed" -> "The PC could not switch. It went back to what it had."
     "recovery_pending" -> "The PC is still undoing the last switch."
     "no_audio_output" -> "The PC has no sound output right now."

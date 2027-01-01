@@ -199,6 +199,7 @@ impl Core {
             && old["display_generation"]==reply["display_generation"]
             && old["foreground"] == foreground
             && old["allowed"] == reply["allowed"]
+            && old["hotkeys"] == reply["hotkeys"]
             && changes.is_empty()
             && observed - old["observed_at"].as_i64().unwrap_or(0) < 15000
         {
@@ -218,7 +219,7 @@ impl Core {
             }
             s["quality"] = json!("confirmed");
             s["observed_at"] = json!(observed);
-            for key in ["apps", "uptime", "allowed", "lighting"] {
+            for key in ["apps", "uptime", "allowed", "hotkeys", "lighting"] {
                 s[key] = reply[key].clone();
             }
             s["display_generation"]=reply["display_generation"].clone();

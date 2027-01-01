@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.zIndex
+import luma.link.*
 
 private val square = RoundedCornerShape(16.dp)
 
@@ -108,6 +109,7 @@ private fun Grid(hub: Hub, deck: Deck, page: Int, editing: Boolean, modifier: Mo
                             onDragEnd = { val to = target(at); from = null; if (to != at) hub.save(latest.move(page, at, to)) }) { change, by -> change.consume(); moved += by }
                     })
                     .border(1.dp, if (aim) Ink else if (key == null) Lifted else Color.Transparent, square)
+                    .semantics { if (key == null) contentDescription = "Empty place" }
                     .touch(label = key?.label ?: "Empty place", shape = square, rest = if (key == null) Color.Transparent else Raised) { edit(at) }.padding(8.dp),
                     Arrangement.Center, Alignment.CenterHorizontally) {
                     if (key == null) Icon("plus", 26.dp, Faint) else {
@@ -126,7 +128,7 @@ private fun KeyEditor(hub: Hub, old: Key?, back: () -> Unit, save: (Key?) -> Uni
     val state = hub.seen.state
     val groups = listOf(
         "Media and PC" to simple, "Displays" to profiles(state), "Lights" to scenes(state), "Sound outputs" to outputs(state),
-        "Programs" to programs(state), "Scripts" to hub.scripts, "Games" to hub.games.orEmpty(),
+        "Hotkeys" to hotkeys(state), "Programs" to programs(state), "Scripts" to hub.scripts, "Games" to hub.games.orEmpty(),
     ).map { (name, keys) -> name to keys.filter { allowed(it, hub.scopes) && it.label.contains(search.trim(), true) } }.filter { it.second.isNotEmpty() }
 
     Column(Modifier.fillMaxSize().imePadding(), Arrangement.spacedBy(16.dp)) {
@@ -150,6 +152,7 @@ private fun KeyEditor(hub: Hub, old: Key?, back: () -> Unit, save: (Key?) -> Uni
                                 Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Icon(k.icon, 22.dp); Words(k.label, 16.sp) }
                         }
                     }
+                    if (state["hotkeys"].items.isEmpty() && search.isEmpty()) Words("For hotkeys such as Ctrl+Shift+M: save them on the PC, in Luma's settings under Tablet and phone, Hotkeys.", 14.sp, Soft, Modifier.padding(12.dp), lines = 3)
                     if (hub.games == null) Words("Games and programs appear while the PC is connected.", 14.sp, Soft, Modifier.padding(12.dp), lines = 2)
                 }
             }

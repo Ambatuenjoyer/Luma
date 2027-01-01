@@ -57,11 +57,11 @@ private val glyphs = mapOf(
     "rocket" to 0xec45, "trash" to 0xeb41, "refresh" to 0xeb13, "device-tv" to 0xea8d, "music" to 0xeafc, "star" to 0xeb2e, "world" to 0xeb54,
     "folder" to 0xeaad, "photo" to 0xeb0a, "brand-steam" to 0xed6f, "brand-discord" to 0xece3, "brand-spotify" to 0xed03, "brand-youtube" to 0xec90,
     "microphone" to 0xeaf0, "moon" to 0xeaf8, "sun" to 0xeb30, "eye" to 0xea9a, "video" to 0xed22, "message" to 0xeaef, "lock" to 0xeae2,
-    "sparkles" to 0xf6d7, "flame" to 0xec2c, "wifi" to 0xeb52, "wifi-off" to 0xecfa, "plug-connected" to 0xf00a, "cpu" to 0xef8e, "server" to 0xeb1f,
+    "sparkles" to 0xf6d7, "flame" to 0xec2c, "wifi" to 0xeb52, "wifi-off" to 0xecfa, "plug-connected" to 0xf00a, "cpu" to 0xef8e, "server" to 0xeb1f, "keyboard" to 0xebd6,
 )
 /** Icons a button can have. */
 val choices = listOf("bolt", "player-play", "player-skip-back", "player-skip-forward", "volume", "volume-2", "volume-3", "headphones", "microphone", "music",
-    "bulb", "sun", "moon", "flame", "sparkles", "device-desktop", "device-tv", "device-gamepad-2", "rocket", "power", "terminal-2", "folder", "world", "photo",
+    "bulb", "sun", "moon", "flame", "sparkles", "device-desktop", "device-tv", "device-gamepad-2", "rocket", "power", "terminal-2", "keyboard", "folder", "world", "photo",
     "video", "message", "eye", "lock", "star", "apps", "settings", "brand-steam", "brand-discord", "brand-spotify", "brand-youtube")
 
 val LocalIcons = staticCompositionLocalOf<FontFamily> { error("no icons") }

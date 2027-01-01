@@ -96,6 +96,7 @@ namespace GoveeDreamView
                         return new {
                             display_generation = Volatile.Read(ref generation),
                             uptime = Activity.GetTickCount64() / 1000, apps = Apps(), allowed,
+                            hotkeys = Hotkeys.Read().Select(h => new { id = h.Key, h.Value.name, h.Value.keys }).ToArray(),
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
                             lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"], lights = Lamps(lights) }
                         };
@@ -152,6 +153,9 @@ namespace GoveeDreamView
                         keybd_event(key, 0, 0, UIntPtr.Zero);
                         keybd_event(key, 0, 2, UIntPtr.Zero);
                         return new { requested = true };
+                    case "hotkey.press":
+                        string refused = Hotkeys.Press(id);
+                        return refused == null ? new { requested = true } : (object)new { error = refused };
                     case "system.sleep": case "system.restart": case "system.shutdown":
                         if (Interlocked.Exchange(ref confirming, 1) != 0) return new { error = "busy" };
                         try
