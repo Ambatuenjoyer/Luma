@@ -54,7 +54,9 @@ try:
             if f(): return True
             time.sleep(1)
         return False
+    ask(op='set', id=A, color='#00FF00'); time.sleep(1); a.enters = 0; a.log.clear()
     ask(op='set', id=A, effect='wave', palette=['#FF0000', '#0000FF']); ask(op='set', id=B, effect='wave', palette=['#FF0000', '#0000FF']); time.sleep(25)
+    check('the stream begins once', a.enters == 1 and a.log.count('turn') == 1)
     check('left alone, an effect goes on', a.stream and look(A)['effect'] == look(B)['effect'] == 'wave')
     other(a, 'colorwc', {'color': {'r': 9, 'g': 200, 'b': 9}, 'colorTemInKelvin': 0}); other(b, 'turn', {'value': 0})
     check('a color from elsewhere ends the effect', soon(lambda: look(A)['effect'] == '') and look(A)['color'] == '#09C809' and look(A)['on'] and not a.stream)

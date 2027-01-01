@@ -9,6 +9,7 @@ class Fake:
         self.ip, self.on, self.bri, self.rgb, self.k, self.log = ip, 0, 40, (1, 2, 3), 0, []
         self.stream, self.seg, self.takes = False, [], True # takes: colours along its length
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); self.s.bind((ip, CONTROL))
+        self.enters, self.dark = 0, 0 # how often the stream began, and how many pictures were black
         threading.Thread(target=self.run, daemon=True).start()
     def run(self):
         while True:
@@ -19,8 +20,8 @@ class Fake:
             elif c == 'colorwc': self.rgb, self.k = tuple(d['color'][x] for x in 'rgb'), d['colorTemInKelvin']; self.stream = False # as measured on an H61B5
             elif c == 'razer':
                 p = base64.b64decode(d['pt'])
-                if p[3] == 0xB1: self.stream = p[4] == 1 and self.takes
-                elif p[3] == 0xB0: self.seg = [tuple(p[6 + i * 3:9 + i * 3]) for i in range(p[5])]
+                if p[3] == 0xB1: self.stream = p[4] == 1 and self.takes; self.enters += p[4]
+                elif p[3] == 0xB0: self.seg = [tuple(p[6 + i * 3:9 + i * 3]) for i in range(p[5])]; self.dark += max(max(s) for s in self.seg) < 8
             elif c == 'status': self.s.sendto(json.dumps({'msg': {'cmd': 'status', 'data': {'onOff': self.on, 'brightness': self.bri, 'pt': 'uwABsgEJ' if self.stream else 'uwABsgAI'}}}).encode(), ('127.0.0.1', REPLY)); continue
             if c != 'devStatus': self.log.append(c); continue
             r = {'msg': {'cmd': 'devStatus', 'data': {'onOff': self.on, 'brightness': self.bri, 'color': dict(zip('rgb', self.rgb)), 'colorTemInKelvin': self.k}}}
