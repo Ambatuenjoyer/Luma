@@ -194,6 +194,7 @@ pub async fn execute(core: &Core, command: Command, hand: bool) -> Value {
     }
     // Two quick taps on a button run one after the other. A long queue does not build up.
     let lane = &core.lanes[command.op.lane()];
+    let about = command.id.clone().filter(|_| command.op.output());
     let wait = Duration::from_millis(if command.op.lane() == 0 { 3000 } else { 0 });
     let Ok(Ok(_permit)) = tokio::time::timeout(wait, lane.acquire()).await else {
         return json!({"status":"failed","error":"busy"});
@@ -230,7 +231,7 @@ pub async fn execute(core: &Core, command: Command, hand: bool) -> Value {
     };
     result["execution"] = json!(execution);
     if result["error"].is_null() {tracing::info!(command=name,status=?result["status"],"command finished");}
-    else {tracing::info!(command=name,status=?result["status"],error=?result["error"],detail=?result["detail"],"command finished");}
+    else {tracing::info!(command=name,?about,status=?result["status"],error=?result["error"],detail=?result["detail"],"command finished");}
     core.change(
         "command.finished",
         json!({"op":name,"outcome":result}),

@@ -144,6 +144,7 @@ fun words(error: String) = when (error) {
     "unknown_command" -> "Luma on the PC is too old for this."
     "output_command_failed" -> "The PC could not switch. It kept what it had."
     "switch_unfinished" -> "The PC could not switch, and could not go back either. Try once more."
+    "screen_missing" -> "The screen of this profile is not connected to the PC, or it is off."
     "monarch_stuck" -> "Monarch on the PC is stuck. Close it there, then Luma switches by itself."
     "monarch_failed" -> "Monarch runs on the PC and could not switch. Close it, then Luma does it."
     "recovery_pending" -> "The PC is still undoing the last switch."

@@ -204,6 +204,15 @@ fn arrange(profile: &mut Profile, places: &[commands::Spot]) -> Result<(),Manage
     Ok(())
 }
 
+/// Names the screens a profile needs when none of them is there. The manager only says that nothing was changed.
+fn absent(profile: &Profile, config: &AppConfig, current: &Layout) -> Option<String> {
+    let wanted:Vec<_>=profile.layout.outputs.iter().filter(|o|o.enabled).collect();
+    if wanted.is_empty() || wanted.iter().any(|o|resolve(&o.display_id,current)!=Found::Missing) {return None;}
+    let names:Vec<_>=wanted.iter().map(|o|config.display_fingerprints.iter()
+        .find(|f|same_screen(&o.display_id,&f.display_id)).map_or("its screen",|f|f.friendly_name.as_str())).collect();
+    Some(format!("{} needs {}, which the PC does not see. Is it switched on and plugged in?",profile.name,names.join(" or ")))
+}
+
 /// What is plugged in and switched on, whether it shows something or not.
 fn connected(layout: &Layout) -> std::collections::BTreeSet<String> {
     layout.outputs.iter().map(|o|screen_key(&o.display_id)).collect()
@@ -398,6 +407,11 @@ impl Engine {
             if cmd.op!=Display || manager.confirm_current_layout().is_err() {
                 return Ok(json!({"error":"recovery_pending","detail":"The last switch is still being undone."}));
             }
+        }
+        if cmd.op==Display {
+            let config=manager.config();
+            let gone=config.profiles.iter().find(|p|p.name==id).zip(manager.get_layout().ok()).and_then(|(p,now)|absent(p,config,&now));
+            if let Some(detail)=gone {return Ok(json!({"error":"screen_missing","detail":detail}));}
         }
         match cmd.op {
             Display => self.apply(id)?,
@@ -734,6 +748,23 @@ mod tests {
         }
         desk.layout.outputs[1].clone_group=Some("a".into());
         assert!(arrange(&mut desk,&[at(1,0,0),at(2,-1440,0)]).is_err());
+    }
+
+    #[test]
+    fn names_the_screen_that_is_missing() {
+        // Another screen on the TV's output is not the TV.
+        let (tv,mut config)=(sample(),AppConfig::default());
+        let mut other=screen(2,0,0,1920,1080);
+        other.display_id.adapter_luid=1;
+        let now=Layout {outputs:vec![screen(1,0,0,5120,1440),other]};
+        assert!(absent(&tv,&config,&now).unwrap().contains("needs its screen"));
+        config.display_fingerprints.push(monarch::DisplayFingerprint {display_id:tv.layout.outputs[0].display_id.clone(),friendly_name:"Beyond TV".into()});
+        assert!(absent(&tv,&config,&now).unwrap().starts_with("TV Gaming needs Beyond TV,"));
+        assert_eq!(absent(&tv,&config,&tv.layout),None);
+        // One of two is enough.
+        let mut both=tv.clone();
+        both.layout.outputs.push(screen(1,3840,0,5120,1440));
+        assert_eq!(absent(&both,&config,&now),None);
     }
 
     #[test]
