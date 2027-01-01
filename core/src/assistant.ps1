@@ -34,7 +34,7 @@ $nodes = 'ScriptBlockAst','NamedBlockAst','StatementBlockAst','PipelineAst','Com
 
 function Resolve-Name([string]$name) {
     $c = Get-Command -Name $name -ErrorAction Ignore | Select-Object -First 1
-    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
+    if ($c -and $c.CommandType -eq 'Alias') { $c = Get-Command -Name $c.Definition -ErrorAction Ignore | Select-Object -First 1 } # ResolvedCommand is empty until its module is loaded.
     $c
 }
 
@@ -209,6 +209,6 @@ try {
         elseif ($other.Count -lt 2000) { $other.Add($_) }
     }
 } catch { $failed.Add($_.Exception.Message) }
-$text = if ($other.Count) { ($other | Out-String -Width 100).Trim("`r", "`n") } else { '' }
+$text = if ($other.Count) { ($other | Out-String -Width 84).Trim("`r", "`n") } else { '' }
 if ($text.Length -gt 12000) { $text = $text.Substring(0, 12000) + "`n..." }
 Reply ([ordered]@{ files = $files.ToArray(); count = $global:count; text = $text; errors = $failed.ToArray(); deleted = $global:LumaDeleted; kept = $global:LumaKept.Count })

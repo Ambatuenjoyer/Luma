@@ -17,6 +17,7 @@ constexpr wchar_t DisplayProfiles[] = L"luma:displays";
 constexpr wchar_t PairedDevices[] = L"luma:devices", ServerSettings[] = L"luma:server", RuleSettings[] = L"luma:rules";
 constexpr wchar_t LumaSettings[] = L"luma:settings";
 constexpr wchar_t ShowActivity[] = L"luma:activity";
+constexpr wchar_t AskLuma[] = L"luma:ask"; // Not an address either.
 constexpr wchar_t UpdateLuma[] = L"luma:update"; // Not an address: Search::open knows it.
 class Finder {
   struct Item { std::wstring name, key, target; };
@@ -183,6 +184,10 @@ class Finder {
     for (auto& [s, f] : hits) { dress(f); out.push_back(f); }
     int pages = 0;
     if (q.size() > 1) for (auto& p : Pages) if (pages < 3 && (score(lower(p.name), q) > 1 || score(p.words, q) > 1)) { bool own = p.uri == UpdateLuma || p.uri == ShowActivity || p.uri == LumaSettings || p.uri == DisplayProfiles || p.uri == PairedDevices || p.uri == ServerSettings || p.uri == RuleSettings; out.push_back({p.name, p.uri == UpdateLuma ? version() : own ? L"Luma" : L"Settings", p.uri, p.uri == UpdateLuma ? icon::Down : icon::Gear}); pages++; }
+    // A request in words comes first, two words may just as well be a name.
+    int words = 0;
+    for (size_t i = 0; i < text.size(); i++) if (!iswspace(text[i]) && (!i || iswspace(text[i - 1]))) words++;
+    if (words > 1) out.insert(words > 2 ? out.begin() : out.end(), {L"Ask Luma", L"Local AI writes a command", AskLuma, icon::Edit});
     return out;
   }
   // Replies with WM_FOUND: wParam is the request number, lParam an owned vector.
