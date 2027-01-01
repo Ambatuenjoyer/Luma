@@ -1,0 +1,37 @@
+name: Try the model
+on:
+  push:
+    branches: [claude/project-thread-261ue9]
+permissions:
+  contents: read
+jobs:
+  quick:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: python tests\assistant.py
+  model:
+    if: contains(github.event.head_commit.message, '[model]')
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        run: |
+          cargo build --release --locked
+          New-Item -ItemType Directory -Force C:\luma | Out-Null
+          Copy-Item target\release\luma-core.exe, core\src\assistant.ps1 C:\luma
+          Start-Process C:\luma\luma-core.exe
+          Start-Sleep 5
+          Add-Type -AssemblyName System.Security
+          $token = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\Luma\core\owner.dpapi"),$null,'CurrentUser'))
+          $env:PYTHONUTF8 = 1
+          python -u tests\ask_model.py $token ${{ matrix.part }} 8
+          $code = $LASTEXITCODE
+          Get-Content "$env:LOCALAPPDATA\Luma\core\core.log" -Tail 15
+          exit $code

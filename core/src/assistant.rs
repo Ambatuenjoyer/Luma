@@ -31,16 +31,17 @@ const MODEL: Part = Part {
 const ENGINE_FOLDER: &str = "llama-b9222";
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct Settings {
     /// Another model in llama.cpp's format (.gguf). Empty: the one Luma downloads.
     model: Option<PathBuf>,
     context: u32,
-    idle_minutes: u64,
+    /// The model is loaded for a question and goes this long after the latest answer. It loads in a few seconds.
+    idle_seconds: u64,
 }
 
 impl Default for Settings {
-    fn default() -> Self { Self { model: None, context: 8192, idle_minutes: 5 } }
+    fn default() -> Self { Self { model: None, context: 8192, idle_seconds: 30 } }
 }
 
 struct Engine { child: Child, port: u16, key: String, model: PathBuf, used: Instant }
@@ -162,6 +163,8 @@ impl Assistant {
                     let key = db::secret()?;
                     let child = quiet(self.program()).current_dir(self.folder.join(ENGINE_FOLDER)).arg("--model").arg(&model)
                         .args(["--host", "127.0.0.1", "--parallel", "1", "--jinja", "--no-webui", "--offline"])
+                        // Otherwise RAM keeps the whole file as a second copy beside the graphics memory, and up to 8 GB of earlier questions.
+                        .args(["--no-mmap", "--cache-ram", "0"])
                         .args(["--port", &port.to_string(), "--ctx-size", &settings.context.to_string()])
                         .env("LLAMA_API_KEY", &key).spawn().context("engine")?; // Not on the command line, which every program can read.
                     self.leash.hold(&child);
@@ -273,19 +276,21 @@ Rules:
 - "From the last days, weeks or months" means LastWriteTime -gt that date, "older than" means LastWriteTime -lt that date. Use Get-Date with AddDays or AddMonths, and units such as 10MB for sizes.
 - Use the full paths below, in single quotes. Prefer one pipeline without variables.
 - Create a file with Set-Content, never with > or .NET methods. To add to a file that exists use Add-Content. Several lines are several values: -Value 'one','two'.
-- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory.
+- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory. Get-Volume has DriveLetter, Size and SizeRemaining, there is no FreeSpace. Show sizes in GB.
+- To open a program, a file, a folder or a page of Windows' settings use Start-Process with its name or full path, such as 'notepad' or 'ms-settings:display'.
 - Nothing from the internet, no administrator rights, no programs that Windows does not have.
 - Leave "command" empty and say why in "note" only if no command can do it, or if it would change something and it is unclear what.
 Examples:
 where did I put the rental contract -> Get-ChildItem -Path '{profile}' -Recurse -File -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '*rental*' -or $_.Name -like '*contract*' }}
 read me the recipe file -> Get-ChildItem -Path '{profile}' -Recurse -File -Filter '*recipe*' -ErrorAction SilentlyContinue | Get-Content
 note down "call Anna" in my diary in documents -> Get-ChildItem -Path '{profile}\Documents' -File -Filter '*diary*' | Add-Content -Value 'call Anna'
+free space on D -> Get-Volume -DriveLetter D | Select-Object DriveLetter, @{{n='Free GB';e={{[math]::Round($_.SizeRemaining/1GB,1)}}}}, @{{n='Size GB';e={{[math]::Round($_.Size/1GB,1)}}}}
 which programs use the processor most -> Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, CPU
 Folders:
 {places}"#)
 }
 
-fn refuse(code: StatusCode, error: &str) -> Response { (code, Json(json!({"error":error}))).into_response() }
+fn refuse(code: StatusCode, error: &str) -> Response { tracing::info!(error, "assistant refused"); (code, Json(json!({"error":error}))).into_response() }
 
 fn failed(core: &Core, e: anyhow::Error) -> Response {
     tracing::warn!(error=?e, "assistant");
@@ -305,7 +310,11 @@ async fn ask(State(core): State<Core>, Extension(client): Extension<api::Client>
     if !core.assistant.installed() { return refuse(StatusCode::CONFLICT, "not_installed"); }
     if !playing(&core).is_null() { return refuse(StatusCode::CONFLICT, "game_running"); }
     let Ok(_turn) = core.assistant.turn.try_acquire() else { return refuse(StatusCode::CONFLICT, "busy"); };
-    match core.assistant.translate(&core, text).await {
+    let began = Instant::now();
+    let answer = core.assistant.translate(&core, text).await;
+    // Not what was asked. Errors say why below.
+    if let Ok(found) = &answer { tracing::info!(seconds = began.elapsed().as_secs(), command = found["command"] != "", safe = found["safe"] == true, here = client.owner(), "assistant answered"); }
+    match answer {
         Ok(found) => {
             if !client.owner() {
                 let mut offered = core.assistant.offered.lock().unwrap();
@@ -416,7 +425,7 @@ pub async fn watch(core: Core) -> Result<()> {
         let Some(used) = core.assistant.engine.lock().unwrap().as_ref().map(|e| e.used) else { continue };
         if !playing(&core).is_null() { core.assistant.unload("a game runs"); continue; }
         let free = core.assistant.turn.available_permits() > 0;
-        if free && used.elapsed() > Duration::from_secs(60 * core.assistant.settings().idle_minutes) { core.assistant.unload("idle"); }
+        if free && used.elapsed() > Duration::from_secs(core.assistant.settings().idle_seconds) { core.assistant.unload("idle"); }
     }
 }
 
