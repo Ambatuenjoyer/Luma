@@ -89,6 +89,8 @@ registry! {
     Clear => ("display.clear_audio","owner",true,false),
     Save => ("display.save","owner",true,false),
     Delete => ("display.delete","owner",true,true),
+    Always => ("display.always","owner",true,false),
+    Sometimes => ("display.not_always","owner",true,false),
     Restore => ("display.restore","display",false,true),
     Release => ("display.release","display",false,false),
     Audio => ("audio.select","audio",true,false),
@@ -124,7 +126,7 @@ pub fn valid_profile(id:&str)->bool {
 
 impl Op {
     pub fn output(self)->bool {
-        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Restore|Self::Release|Self::Audio)
+        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Always|Self::Sometimes|Self::Restore|Self::Release|Self::Audio)
     }
 
     /// Commands in different lanes do not wait for each other. A display switch
@@ -211,7 +213,8 @@ pub async fn execute(core: &Core, command: Command, hand: bool) -> Value {
         Ok(Ok(reply)) => json!({"status":"ok","result":reply}),
     };
     result["execution"] = json!(execution);
-    tracing::info!(command=name,status=?result["status"],"command finished");
+    if result["error"].is_null() {tracing::info!(command=name,status=?result["status"],"command finished");}
+    else {tracing::info!(command=name,status=?result["status"],error=?result["error"],detail=?result["detail"],"command finished");}
     core.change(
         "command.finished",
         json!({"op":name,"outcome":result}),

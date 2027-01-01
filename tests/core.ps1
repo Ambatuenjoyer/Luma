@@ -86,11 +86,21 @@ if($frame.state.display.quality -eq 'confirmed'){
     [void](Ask-Pages @{op='setup.do';id='displays.save';key='save';path='CI desk'})
     $page=Wait-Displays 'displays.profiles' {param($p) Row $p 'displays.profile:CI desk'}
     Assert-True ($page) 'the layout of now is saved as a profile, through Core'
+    # A screen can be on with every profile. This one is the main screen of that profile, so it cannot be taken out of it.
+    $screen=(@((Invoke-RestMethod "$base/state" -Headers $owner).state.display.monitors|Where-Object active)[0]).id
+    [void](Wait-Displays "displays.monitor:$screen" {param($p) Row $p 'always'})
+    [void](Ask-Pages @{op='setup.do';id="displays.monitor:$screen";key='always'})
+    [void](Wait-Displays "displays.monitor:$screen" {param($p) Row $p 'not_always'})
+    [void](Ask-Pages @{op='setup.do';id="displays.monitor:$screen";key='not_always'})
+    $page=Wait-Displays "displays.monitor:$screen" {param($p) $p.note -like '*main screen of CI desk*'}
+    Assert-True (Row $page 'not_always') 'a screen is marked for every profile, and the main screen stays in its profile'
     [void](Wait-Displays 'displays.delete:CI desk' {param($p) Row $p 'delete'})
     [void](Ask-Pages @{op='setup.do';id='displays.delete:CI desk';key='delete'})
     [void](Wait-Displays 'displays.save' {param($p) Row $p 'save'})
     [void](Wait-Displays 'displays.profiles' {param($p) !(Row $p 'displays.profile:CI desk')})
     Assert-True (@((Invoke-RestMethod "$base/state" -Headers $owner).state.display.profiles|Where-Object name -eq 'CI desk').Count -eq 0) 'and deleted again'
+    [void](Ask-Pages @{op='setup.do';id="displays.monitor:$screen";key='not_always'})
+    [void](Wait-Displays "displays.monitor:$screen" {param($p) Row $p 'always'})
 }else{"      no display information on this machine: $($page.note)"}
 Expect-Code 401 {Invoke-RestMethod "$base/state"}
 Expect-Code 403 {Invoke-RestMethod "$base/state" -Headers @{Authorization="Bearer $token";Origin="http://example.test"}}

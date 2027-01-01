@@ -2702,7 +2702,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     m.fx = {L"displays", L"Displays"}; add(L"page", L"Profiles", L"Desk in use"); add(L"page", L"Save current layout", L"As a new profile"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Shortcuts", L"For 2 profiles"); add(L"page", L"Previous layout", L"Undo the last change"); panel(L"flyout-setup-displays");
     m.fx = {L"displays.profiles", L"Profiles"}; add(L"page", L"Desk", L"In use, Speakers, Ctrl+Alt+1"); add(L"page", L"TV", L"Television, Ctrl+Alt+2"); panel(L"flyout-setup-profiles");
     m.fx = {L"displays.save", L"Save current layout"}; m.fx.note = L"This saves which monitors are on, where they stand, and their resolution."; add(L"entry", L"Name of the profile"); panel(L"flyout-setup-save");
-    m.fx = {L"displays.monitors", L"Monitors"}; add(L"headline", L"5120 \u00D7 1440, 240 Hz, HDR, main", L"Sample ultrawide"); add(L"headline", L"1440 \u00D7 2560, 144 Hz, portrait, SDR", L"Sample portrait"); add(L"headline", L"Off", L"Sample television"); panel(L"flyout-setup-monitors");
+    m.fx = {L"displays.monitors", L"Monitors"}; add(L"page", L"Sample ultrawide", L"5120 \u00D7 1440, 240 Hz, HDR, main"); add(L"page", L"Sample drawing tablet", L"1920 \u00D7 1080, 60 Hz, SDR, with every profile"); add(L"page", L"Sample television", L"Off"); panel(L"flyout-setup-monitors");
     m.fx = effect; m.page = Page::Device; m.device = 2; m.lights[2].screen = m.lights[2].usb = true; panel(L"flyout-device-keyboard"); m.lights[2].screen = m.lights[2].usb = false; m.page = Page::Effect;
   }
   m.fx.light = m.lights[3].id = L"four"; m.fx.own = true; panel(L"flyout-effect-one"); m.fx.light.clear();

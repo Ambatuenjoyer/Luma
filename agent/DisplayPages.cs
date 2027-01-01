@@ -207,7 +207,7 @@ namespace GoveeDreamView
             return new Row { ["id"]=id, ["title"]=title, ["note"]=Note(id), ["picked"]=false, ["missing"]=new string[0], ["settings"]=rows };
         }
 
-        private static readonly string ProfilePage="displays.profile:", BindPage="displays.bind:", DeletePage="displays.delete:";
+        private static readonly string ProfilePage="displays.profile:", BindPage="displays.bind:", DeletePage="displays.delete:", ScreenPage="displays.monitor:";
         private void Do(string id,string key,string text)
         {
             string output=key.StartsWith("output:") ? key.Substring(7) : null;
@@ -217,6 +217,8 @@ namespace GoveeDreamView
             }
             else if (key=="release") Run("display.release");
             else if (key=="restore") Run("display.restore",null,true);
+            else if (key=="always") Run("display.always",id.Substring(ScreenPage.Length));
+            else if (key=="not_always") Run("display.not_always",id.Substring(ScreenPage.Length));
             else if (key=="apply") Run("display.apply",id.Substring(ProfilePage.Length));
             else if (key=="delete") Run("display.delete",id.Substring(DeletePage.Length),true);
             else if (key=="unbind") Run("display.clear_audio",id.Substring(BindPage.Length));
@@ -243,6 +245,7 @@ namespace GoveeDreamView
             if (display==null) return "Waiting for Luma Core.";
             if (!Known) return "Windows does not tell about the displays right now. "+TextOf(display,"error");
             if (External) return "Monarch is running. Profiles are applied through it; close it to change them here.";
+            if (id.StartsWith(ScreenPage)) return "For a screen that is not always there, such as a drawing tablet: while it is connected, every profile turns it on. Otherwise the profiles leave it out. It gets the place it has now, or the nearest free one.";
             if (id=="displays.restore") return "This brings back the monitor layout from before the last change, with its sound output.";
             if (id.StartsWith(DeletePage)) return "This deletes the profile from Luma. The original Monarch file stays as it is.";
             if (id=="displays.save") return "This saves which monitors are on, where they stand, and their resolution.";
@@ -304,7 +307,7 @@ namespace GoveeDreamView
             }
             if (id=="displays.monitors") {
                 title="Monitors";
-                rows.AddRange(Rows(display,"monitors").Select(m=>Item("headline","",MonitorLine(m),null,TextOf(m,"name"))));
+                rows.AddRange(Rows(display,"monitors").Select(m=>Item("page",ScreenPage+TextOf(m,"id"),TextOf(m,"name"),null,MonitorLine(m)+(Flag(m,"always") ? ", with every profile" : ""))));
                 if (rows.Count==0) rows.Add(Item("text","","None found"));
                 return rows;
             }
@@ -317,6 +320,17 @@ namespace GoveeDreamView
             if (id=="displays.restore") {
                 title="Previous layout";
                 rows.Add(Live ? Item("button","restore","Restore it") : Item("text","","Not possible now"));
+                return rows;
+            }
+            if (id.StartsWith(ScreenPage)) {
+                var screen=Rows(display,"monitors").FirstOrDefault(m=>TextOf(m,"id")==id.Substring(ScreenPage.Length));
+                title=screen==null ? "Monitor" : TextOf(screen,"name");
+                if (screen==null) { rows.Add(Item("text","","Not connected now")); return rows; }
+                bool always=Flag(screen,"always");
+                rows.Add(Item("headline","",MonitorLine(screen),null,title));
+                rows.Add(Item("text","","On with every profile",always ? "Yes" : "No"));
+                if (Live && always) rows.Add(Item("button","not_always","Leave it off in all profiles"));
+                else if (Live && Flag(screen,"active")) rows.Add(Item("button","always","Turn it on with every profile"));
                 return rows;
             }
             string prefix=new[] { ProfilePage, BindPage, DeletePage }.FirstOrDefault(id.StartsWith) ?? throw new ArgumentException("Unknown page.");
