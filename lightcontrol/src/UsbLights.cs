@@ -179,7 +179,7 @@ namespace GoveeDreamView
     internal sealed class AuraBoard : HidLight
     {
         public const string Key = "usb:aura";
-        public const int MaxHeaders = 3, MaxLeds = 120, UsualFan = 16;
+        public const int MaxHeaders = 3, MaxLeds = 120, MaxFan = 60, UsualFan = 16;
         private const int MaxBoard = 16;
         private int _board; private volatile int _headers;
         private volatile int[] _send = new int[MaxHeaders];

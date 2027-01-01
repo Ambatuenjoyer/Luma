@@ -220,8 +220,8 @@ namespace GoveeDreamView
 
         private void FitFans() => (_usb.Find(AuraBoard.Key) as AuraBoard)?.Fit(_cfg.Headers);
         private void CountFans() => Note((_usb.Find(AuraBoard.Key) as AuraBoard)?.Count() == true
-            ? "One fan fully lit, one LED of it red: that fits. Dark LEDs: too few. No red, or a second fan lit: too many."
-            : "Turn the mainboard's light on in Luma first, then the count shows on it.");
+            ? "Fits: one fan lit, one LED red. Dark LEDs: too few. No red or a second fan lit: too many."
+            : "Turn the mainboard's light on first, then the count shows on it.");
 
         private void ReloadConfig()
         {

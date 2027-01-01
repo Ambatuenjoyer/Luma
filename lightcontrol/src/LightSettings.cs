@@ -106,8 +106,8 @@ namespace GoveeDreamView
                     {
                         int at = i; bool strip = c.Headers[i] < 0;
                         void Put(int v) { var all = (int[])c.Headers.Clone(); all[at] = v; c.Headers = all; }
-                        fans.Add(Choice("kind" + (i + 1), "Connector " + (i + 1), new[] { "Fans", "A strip" }, new[] { 0, 1 }, strip ? 1 : 0, v => { int n = Math.Abs(c.Headers[at]); Put(v == 1 ? -n : n); }));
-                        fans.Add(Number("leds" + (i + 1), strip ? "LEDs on the strip" : "LEDs per fan", Math.Abs(c.Headers[i]), 1, AuraBoard.MaxLeds, 1, v => Put(c.Headers[at] < 0 ? -(int)v : (int)v)));
+                        fans.Add(Choice("kind" + (i + 1), "Connector " + (i + 1), new[] { "Fans", "A strip" }, new[] { 0, 1 }, strip ? 1 : 0, v => { int n = Math.Abs(c.Headers[at]); Put(v == 1 ? -n : Math.Min(AuraBoard.MaxFan, n)); }));
+                        fans.Add(Number("leds" + (i + 1), strip ? "LEDs on the strip" : "LEDs per fan", Math.Abs(c.Headers[i]), 1, strip ? AuraBoard.MaxLeds : AuraBoard.MaxFan, 1, v => Put(c.Headers[at] < 0 ? -(int)v : (int)v)));
                     }
                     fans.Add(Button("count", "Show the count on the LEDs"));
                     return fans;
