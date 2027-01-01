@@ -3,7 +3,8 @@
 #include <d3d11.h>
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "user32.lib")
-int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
+#include <cstdlib>
+int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR args, int) {
   WNDCLASSW c{};
   c.lpfnWndProc = [](HWND w, UINT m, WPARAM a, LPARAM b) -> LRESULT {
     if (m == WM_DESTROY) PostQuitMessage(0);
@@ -12,7 +13,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
   };
   c.hInstance = inst; c.lpszClassName = L"LumaTestGame";
   RegisterClassW(&c);
-  HWND w = CreateWindowExW(0, c.lpszClassName, L"Test game", WS_POPUP | WS_VISIBLE, 40, 200, 480, 300, nullptr, nullptr, inst, nullptr);
+  HWND w = CreateWindowExW(0, c.lpszClassName, L"Test game", WS_POPUP | WS_VISIBLE, *args ? atoi(args) : 40, 200, 480, 300, nullptr, nullptr, inst, nullptr);
   auto front = [w] { // Windows gives the front only to a program that had input, or that shares it with the one in front.
     DWORD other = GetWindowThreadProcessId(GetForegroundWindow(), nullptr), self = GetCurrentThreadId();
     bool shared = other && other != self && AttachThreadInput(self, other, TRUE);

@@ -17,7 +17,6 @@ namespace GoveeDreamView
         [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint low, uint high, IntPtr dll, WinEvent callback, uint process, uint thread, uint flags);
         [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
         [DllImport("kernel32.dll")] internal static extern ulong GetTickCount64();
 
         private readonly object gate = new object();
@@ -28,6 +27,7 @@ namespace GoveeDreamView
         private readonly string epoch = Guid.NewGuid().ToString("N");
         private long sequence;
         private bool locked, suspended, disposed;
+        private volatile bool dark;
         private int foreground, game;
         private string appName, gameName, detected;
         private int detectedPid;
@@ -88,6 +88,8 @@ namespace GoveeDreamView
             }
         }
 
+        public void Screens(bool on) => dark = !on;
+
         private void Session(object sender, SessionSwitchEventArgs e)
         {
             lock (gate)
@@ -132,7 +134,7 @@ namespace GoveeDreamView
             lock (gate)
             {
                 if (disposed || locked || suspended) return;
-                GetWindowThreadProcessId(GetForegroundWindow(), out int pid);
+                int pid = OnScreen.Owner(GetForegroundWindow());
                 // Nobody there: the window in front gets no time. A game does, controllers count for nothing here.
                 if (pid != game && Away()) { Transition(0, null, false); return; }
                 try
@@ -146,12 +148,14 @@ namespace GoveeDreamView
 
         public object Read(long after, string generation)
         {
+            bool seen; lock (gate) seen = !disposed && !locked && !suspended && !dark;
+            var visible = seen ? OnScreen.Visible() : new string[0];
             lock (gate)
             {
                 long first = sequence - recent.Count;
                 int skip = generation == epoch ? (int)Math.Max(0, Math.Min(recent.Count, after - first)) : 0;
                 return new { epoch, sequence, first, records = recent.Skip(skip).ToArray(),
-                    foreground = appName, foreground_pid = foreground, game = gameName, game_pid = game };
+                    foreground = appName, foreground_pid = foreground, game = gameName, game_pid = game, visible };
             }
         }
 

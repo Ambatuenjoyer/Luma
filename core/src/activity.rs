@@ -18,6 +18,8 @@ pub const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS frames(play INTEGER, at INTEGER, fps REAL, low REAL);
     CREATE INDEX IF NOT EXISTS frames_by_play ON frames(play,at);
     CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, at INTEGER, until INTEGER, app TEXT, kind TEXT, value REAL, usual REAL);
+    CREATE TABLE IF NOT EXISTS views(app TEXT, start INTEGER, end INTEGER);
+    CREATE INDEX IF NOT EXISTS views_by_end ON views(end);
     DROP TABLE IF EXISTS samples;
 ";
 pub const MINUTE: i64 = 60_000;
@@ -26,7 +28,7 @@ pub const DAY: i64 = 24 * HOUR;
 const GIB: f64 = 1_073_741_824.0;
 
 pub fn prune(db: &Connection, now: i64) -> rusqlite::Result<()> {
-    for (table, column, days) in [("usage", "at", 30), ("load", "at", 90), ("frames", "at", 90), ("alerts", "until", 90), ("plays", "end", 730), ("events", "at", 730)] {
+    for (table, column, days) in [("usage", "at", 30), ("load", "at", 90), ("frames", "at", 90), ("alerts", "until", 90), ("views", "end", 90), ("plays", "end", 730), ("events", "at", 730)] {
         db.execute(&format!("DELETE FROM {table} WHERE {column}<?"), [now - days * DAY])?;
     }
     Ok(())
@@ -648,6 +650,48 @@ fn trend(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Value> {
     Ok(json!({"step":step,"points":points,"gaming":gaming,"other":other}))
 }
 
+/// Programs that can be seen right now, and the row each of them fills.
+#[derive(Default)]
+pub struct Views {
+    open: HashMap<String, i64>,
+    last: i64,
+    saved: i64,
+}
+
+impl Views {
+    /// To be called every few seconds. True when there is something to write.
+    pub fn due(&mut self, names: &HashSet<String>, at: i64) -> bool {
+        if at - self.last > MINUTE || at < self.last {
+            self.open.clear(); // Asleep, or Agent was away: nobody saw anything meanwhile.
+        }
+        self.last = at;
+        names.len() != self.open.len() || names.iter().any(|n| !self.open.contains_key(n)) || at - self.saved >= 30_000
+    }
+
+    pub fn save(mut self, db: &mut Connection, names: HashSet<String>, at: i64) -> Result<Self> {
+        let tx = db.transaction()?;
+        for row in self.open.values() {
+            tx.execute("UPDATE views SET end=max(start,?) WHERE rowid=?", (at, row))?;
+        }
+        self.open.retain(|app, _| names.contains(app));
+        for app in names {
+            if !self.open.contains_key(&app) {
+                tx.execute("INSERT INTO views VALUES(?,?,?)", params![app, at, at])?;
+                self.open.insert(app, tx.last_insert_rowid());
+            }
+        }
+        tx.commit()?;
+        self.saved = at;
+        Ok(self)
+    }
+}
+
+/// What Agent sees on the screens. The program in front is one of them, also in a mode of its own on the whole screen.
+pub fn visible(activity: &Value) -> HashSet<String> {
+    let names = activity["visible"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    names.chain(activity["foreground"].as_str().filter(|_| activity["visible"].is_array())).map(key).collect()
+}
+
 fn report(db: &Connection, days: u32, game: Option<String>, at: i64) -> Result<Value> {
     let marks = local_days(db, days)?;
     let from = marks[0].1;
@@ -683,6 +727,22 @@ fn report(db: &Connection, days: u32, game: Option<String>, at: i64) -> Result<V
             }
         }
     }
+    // Time on a screen, in front or beside it. Recorded since a later version, so there is a day on which it begins.
+    let mut viewed = HashMap::<String, i64>::new();
+    for row in db
+        .prepare("SELECT app,sum(min(end,?2)-max(start,?1)) FROM views WHERE end>?1 AND start<?2 GROUP BY app")?
+        .query_map([from, marks[days as usize].1], |r| Ok((r.get(0)?, r.get(1)?)))?
+    {
+        let (app, time) = row?;
+        viewed.insert(app, time);
+    }
+    let since: Option<i64> = db.query_row("SELECT min(start) FROM views", [], |r| r.get(0))?;
+    let since = since.filter(|s| *s > from);
+    for (app, time) in &viewed {
+        if *time >= MINUTE {
+            spent.entry(app.clone()).or_default();
+        }
+    }
     let mut average = HashMap::new();
     for row in db
         .prepare("SELECT app,avg(cpu),avg(gpu),avg(memory) FROM usage WHERE at>? GROUP BY app")?
@@ -691,14 +751,16 @@ fn report(db: &Connection, days: u32, game: Option<String>, at: i64) -> Result<V
         let (app, values) = row?;
         average.insert(app, values);
     }
-    let mut apps: Vec<_> = spent.into_iter().filter(|(_, time)| *time >= 1000).collect();
-    apps.sort_by_key(|(_, time)| -time);
+    let mut apps: Vec<_> = spent.into_iter().filter(|(app, time)| *time >= 1000 || viewed.get(app).is_some_and(|v| *v >= MINUTE)).collect();
+    apps.sort_by_key(|(app, time)| (-time, -viewed.get(app).copied().unwrap_or(0)));
     apps.truncate(40);
     let apps: Vec<_> = apps
         .into_iter()
         .map(|(app, time)| {
             let (cpu, gpu, memory) = average.get(&app).copied().unwrap_or_default();
-            json!({"title":title(&app),"seconds":time/1000,"game":known.contains(&app),
+            // Less than the time in front means that it was not recorded from the beginning.
+            let visible = viewed.get(&app).filter(|v| **v + MINUTE >= time).map(|v| v.max(&time) / 1000);
+            json!({"title":title(&app),"seconds":time/1000,"visible":visible,"game":known.contains(&app),
                 "cpu":round(cpu),"gpu":round(gpu),"memory":memory.map(|m|m as i64),"app":app})
         })
         .collect();
@@ -744,7 +806,7 @@ fn report(db: &Connection, days: u32, game: Option<String>, at: i64) -> Result<V
         })
         .collect();
     let daily: Vec<_> = marks.iter().zip(&daily).map(|(m, d)| json!({"day":m.0,"seconds":d.0/1000,"games":d.1/1000})).collect();
-    Ok(json!({"at":at,"days":days,"daily":daily,"apps":apps,"games":games,"game":chosen,"plays":plays,"frames":frames,
+    Ok(json!({"at":at,"days":days,"daily":daily,"apps":apps,"visible_since":since,"games":games,"game":chosen,"plays":plays,"frames":frames,
         "trend":trend(db,from,marks[days as usize].1)?,"unusual":alerts(db,at,20)?}))
 }
 
@@ -908,7 +970,22 @@ fn report_cuts_at_midnight() {
     for (at, cpu, game) in [(-60_000, 10.0, None), (0, 20.0, None), (60_000, 40.0, Some("game")), (HOUR, 90.0, None)] {
         db.execute("INSERT INTO load VALUES(?,?,NULL,50,1000,NULL,?)", params![today + at, cpu, game]).unwrap();
     }
+    // Seen beside the game for five minutes, and another program that never was in front.
+    let mut views = Views::default();
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<HashSet<_>>();
+    let mut db = db;
+    for (second, names) in [(0, set(&["editor", "player"])), (3, set(&["editor", "player"])), (33, set(&["editor", "player"])), (63, set(&["editor", "player"])), (94, set(&["editor", "player"])), (100, set(&["editor"])), (4000, set(&["editor"]))] {
+        let at = today + second * 1000;
+        if views.due(&names, at) {
+            views = views.save(&mut db, names, at).unwrap();
+        } else {
+            assert_eq!(second, 3);
+        }
+    }
     let out = report(&db, 2, None, today + 200_000).unwrap();
+    assert_eq!(out["visible_since"], today);
+    assert_eq!((&out["apps"][0]["visible"], &out["apps"][1]["visible"]), (&Value::Null, &json!(100)), "no sleep, and nothing made up for the game");
+    assert_eq!((&out["apps"][2]["app"], &out["apps"][2]["seconds"], &out["apps"][2]["visible"]), (&json!("player"), &json!(0), &json!(100)));
     let trend = &out["trend"];
     assert_eq!((trend["step"].as_i64(), trend["points"].as_array().unwrap().len() >= 47), (Some(HOUR), true));
     let point = trend["points"].as_array().unwrap().iter().find(|p| p["at"] == today).unwrap();

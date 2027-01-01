@@ -101,11 +101,14 @@ private fun Now(r: JsonElement, online: Boolean) = Row(Modifier.fillMaxSize(), A
 private fun Apps(r: JsonElement, days: Int) = Row(Modifier.fillMaxSize(), Arrangement.spacedBy(16.dp)) {
     val apps = r["apps"].items
     val most = apps.maxOfOrNull { it["seconds"].number ?: 0.0 } ?: 0.0
-    Card(Modifier.weight(1.4f).fillMaxHeight(), "Time in front", 16.dp) {
+    Card(Modifier.weight(1.4f).fillMaxHeight(), "Active time", 16.dp) {
         if (apps.isEmpty()) Words("Nothing recorded in this time.", 15.sp, Soft, Modifier.padding(4.dp))
         Column(Modifier.verticalScroll(rememberScrollState())) {
             for (a in apps) Column(Modifier.fillMaxWidth().padding(8.dp)) {
-                Row { Words(a["title"].text ?: "", 15.sp, modifier = Modifier.weight(1f)); Words(time(a["seconds"].long ?: 0), 15.sp, Soft) }
+                Row {
+                    Words(a["title"].text ?: "", 15.sp, modifier = Modifier.weight(1f))
+                    Words(time(a["seconds"].long ?: 0) + (a["visible"].long?.let { ", ${time(it)} on screen" } ?: ""), 15.sp, Soft)
+                }
                 Spacer(Modifier.height(7.dp))
                 Bar(((a["seconds"].number ?: 0.0) / most).toFloat(), if (a["game"].flag) Orange else Blue, Modifier.fillMaxWidth())
             }

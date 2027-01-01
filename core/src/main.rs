@@ -250,6 +250,7 @@ impl Core {
             })
             .await?;
         let mut last_write = 0;
+        let mut views = activity::Views::default();
         let mut delay = 2u64;
         loop {
             let request = json!({"op":"snapshot","epoch":cursor["epoch"].as_str().unwrap_or_default(),
@@ -273,6 +274,14 @@ impl Core {
                                 cursor = saved;
                                 last_write = at;
                             }
+                            Err(e) => tracing::warn!(error=%e,"activity storage unavailable"),
+                        }
+                    }
+                    let names = activity::visible(a);
+                    if views.due(&names, at) {
+                        let open = std::mem::take(&mut views);
+                        match self.store.run(move |db| open.save(db, names, at)).await {
+                            Ok(saved) => views = saved,
                             Err(e) => tracing::warn!(error=%e,"activity storage unavailable"),
                         }
                     }
