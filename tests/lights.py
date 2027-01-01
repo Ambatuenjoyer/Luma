@@ -1,6 +1,6 @@
 """Drives Light Control's hub over its real pipe against two fake Govee lights on loopback.
 Never touches real lights, the tray app or its settings. Run: python tests/lights.py"""
-import json, sys, time
+import json, os, sys, time
 from fake_lights import *
 p = start(); n = 0
 def check(what, ok):
@@ -29,7 +29,7 @@ try:
     a.on, a.bri = 1, 33; time.sleep(4); ask(op='list'); time.sleep(1)
     check('change made elsewhere is picked up', ask(op='list')['devices'][0]['look']['brightness'] == 33)
     # DreamView: one light with segments on the left of the screen, one plain light on the right.
-    ask(op='set', id=A, split=True, area='left'); ask(op='set', id=B, area='right')
+    ask(op='set', id=A, split=True, area='left'); ask(op='set', id=B, split=False, area='right')
     ask(op='set', id=A, ambient=True); ask(op='set', id=B, ambient=True); time.sleep(1)
     check('segment light shows the left of the screen', a.stream and len(a.seg) == 10 and all(r > 150 and b_ < 60 for r, g, b_ in a.seg), )
     check('plain light shows the right of the screen', b.rgb[2] > 150 and b.rgb[0] < 60)
@@ -86,5 +86,12 @@ try:
     r = ask(op='restore', id=A)
     check('restore only selected light', r['removed'] == [] and sum(x['id'] == A for x in r['devices']) == 1)
     check('scene deleted', ask(op='scene.delete', id=s)['scenes'] == [])
+    # A light nobody has seen before: whether it takes colours along its length shows with its first effect.
+    p.kill(); p.wait(); os.remove(store); b.takes = False; b.log.clear(); p = start(); ask(op='list'); time.sleep(1)
+    def one(id): return next(x for x in ask(op='list')['devices'] if x['id'] == id)
+    ask(op='set', id=A, effect='wave', segments=12); ask(op='set', id=B, effect='wave')
+    check('a new light keeps its segments when it takes them', soon(lambda: a.stream and len(a.seg) == 12) and one(A)['split'] and one(A)['segments'] == 12)
+    check('and shows one colour when it does not', soon(lambda: not one(B)['split'], 40) and one(B)['look']['effect'] == 'wave' and soon(lambda: b.log.count('colorwc') > 5))
+    check('the other one stays as it is', one(A)['split'] and a.stream)
 finally: p.kill()
 print('%d failed' % n); sys.exit(n > 0)

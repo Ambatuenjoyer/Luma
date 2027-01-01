@@ -13,6 +13,8 @@ namespace GoveeDreamView
         void Do(string action, string path);
         string Info(string what);
         bool Has(string what);              // "keyboard", "mouse", "board": settings are only offered for what is there
+        IEnumerable<(string Id, string Name, int Count)> Lamps { get; } // with colours along their length: id, name, how many
+        void Segments(string id, int n);
         string Note { get; }                // the last thing worth telling, or what is going on now
     }
 
@@ -79,7 +81,7 @@ namespace GoveeDreamView
                     var all = new List<Row>();
                     if (Screen && _host.Has("keyboard")) all.Add(Open("keyboard", "Keyboard screen", "The GIF on the Apex Pro"));
                     all.Add(Open("picture", "Screen colors", "How the lights follow the screen"));
-                    if (_host.Has("board")) all.Add(Open("fans", "Fans and strips", "How many LEDs the mainboard drives"));
+                    if (_host.Has("board") || _host.Lamps.Any()) all.Add(Open("fans", "LEDs and segments", "How many colors each light shows"));
                     all.Add(Open("more", "More", "Rarely needed"));
                     return all;
                 case "keyboard" when Screen:
@@ -99,8 +101,9 @@ namespace GoveeDreamView
                         Percent("smoothing", "Smoothing (%)", c.Smoothing, 0, .95, v => c.Smoothing = v)
                     };
                 case "fans":
-                    title = "Fans and strips";
-                    var fans = new List<Row>();
+                    title = "LEDs and segments";
+                    var fans = _host.Lamps.Select(l => Number("lamp:" + l.Id, l.Name + ", segments", l.Count, 1, Math.Max(30, l.Count), 1, v => _host.Segments(l.Id, (int)v))).ToList();
+                    if (!_host.Has("board")) return fans;
                     int there = int.TryParse(_host.Info("headers"), out var h) && h > 0 ? h : c.Headers.Length;
                     for (int i = 0; i < there; i++)
                     {
@@ -172,6 +175,9 @@ namespace GoveeDreamView
         public void Changed(string what) => Note = "changed " + what;
         public void Do(string action, string path) => Note = action + (path == "" ? "" : " " + path);
         public string Info(string what) => "test " + what;
+        private int _segments = 10;
+        public IEnumerable<(string Id, string Name, int Count)> Lamps => Has("") ? new[] { ("a", "Shelf", _segments) } : new (string, string, int)[0];
+        public void Segments(string id, int n) => _segments = n;
         public bool Has(string what) => Environment.GetEnvironmentVariable("LIGHTCONTROL_TEST_BARE") == null;
     }
 }

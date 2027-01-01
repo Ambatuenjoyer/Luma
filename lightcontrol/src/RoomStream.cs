@@ -20,7 +20,8 @@ namespace GoveeDreamView
     {
         public static readonly string[] Effects = { "breathe", "cycle", "wave", "candle" };
         public static readonly string[] Areas = { "all", "left", "right", "top", "bottom" };
-        private const int Segments = 10, PlainEveryMs = 120;
+        public const int MaxSegments = 84; // more do not fit into one packet
+        private const int PlainEveryMs = 120;
 
         private sealed class Target
         {
@@ -28,7 +29,7 @@ namespace GoveeDreamView
             public UsbLight Usb;
             public double[] Place, Gain; public int Vivid = 100;
             public string Id, Ip, Area;
-            public bool Split, Flip;
+            public bool Split, Flip; public int Segments; public long CountUntil;
             public LightLook Look;
             public int Sent = -1;            // brightness last sent
             public long Started, LastPlain = -1000;
@@ -68,7 +69,7 @@ namespace GoveeDreamView
                     _targets[d.Id] = t = new Target { Id = d.Id, Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, _port), Started = _clock.ElapsedMilliseconds };
                 }
                 t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray(); t.Vivid = d.Vivid;
-                t.Area = d.Area; t.Split = d.Split; t.Flip = d.Flip; t.Look = look;
+                t.Area = d.Area; t.Split = d.Split; t.Segments = d.Count; t.Flip = d.Flip; t.Look = look;
                 if (_worker == null) { _worker = new Thread(Run) { IsBackground = true, Name = "room-stream" }; _worker.Start(); }
             }
         }
@@ -96,6 +97,9 @@ namespace GoveeDreamView
                 return !_targets.TryGetValue(id, out var t) || t.Armed == 0 || t.Split && now - t.SentAt > 3000 ? 0 : now - t.Steady;
             }
         }
+
+        // For a minute the last segment is red and the others are blue, to see whether their number is right.
+        public void Count(string id) { lock (_gate) if (_targets.TryGetValue(id, out var t)) t.CountUntil = _clock.ElapsedMilliseconds + 60000; }
 
         public void Remove(string id)
         {
@@ -169,7 +173,7 @@ namespace GoveeDreamView
             if (t.Sent != t.Look.Brightness) { t.Client.SetBrightness(t.Look.Brightness); t.Sent = t.Look.Brightness; }
             if (!t.Split && now - t.LastPlain < PlainEveryMs) return;
 
-            int n = t.Split ? Segments : 1;
+            int n = t.Split ? t.Segments : 1;
             var want = new double[n * 3];
             if (Same(want)) { }
             else if (t.Look.Effect.StartsWith(ScriptMark))
@@ -192,6 +196,7 @@ namespace GoveeDreamView
             var rgb = t.Now.Select(v => (byte)Math.Max(0, Math.Min(255, v))).ToArray();
             if (t.Split)
             {
+                if (now < t.CountUntil) for (int i = 0; i < n; i++) { rgb[i * 3] = (byte)(i == n - 1 ? 255 : 0); rgb[i * 3 + 1] = 0; rgb[i * 3 + 2] = (byte)(i < n - 1 ? 90 : 0); }
                 // Without colours for a while (no network, an effect that hung) it may have left the stream mode.
                 if (now - t.SentAt > 10000) { t.Client.EnterStream(); t.Steady = now; }
                 t.Client.SendColors(rgb, n); t.SentAt = now; return;

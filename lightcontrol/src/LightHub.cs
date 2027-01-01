@@ -33,6 +33,9 @@ namespace GoveeDreamView
         public string Icon { get; set; }
         public string Area { get; set; } = "all"; // which part of the screen DreamView shows here
         public bool Split { get; set; }           // takes DreamView packets: one colour per segment
+        public bool Try { get; set; }             // new here: whether it takes them is found out with its first effect
+        public int Segments { get; set; }         // how many; 0 = as usual for its model
+        [ScriptIgnore] public int Count => Segments > 0 ? Segments : GoveeModels.Segments(Sku);
         public bool Flip { get; set; }            // mounted the other way round
         public LightLook Look { get; set; } = new LightLook();
         public bool Own { get; set; }             // USB only: Luma lights it. Off until the person sets something.
@@ -153,7 +156,7 @@ namespace GoveeDreamView
         private static LightDevice New(string id, string ip, string sku) => new LightDevice
         {
             Id = id, Ip = ip, Sku = sku, Name = "Govee " + (sku.Length > 0 ? sku : ip),
-            Icon = sku.StartsWith("H61") ? "strip" : "bulb", Split = sku == "H6609"
+            Icon = sku.StartsWith("H61") ? "strip" : "bulb", Split = true, Try = true
         };
 
         // ---- requests from the pipe -------------------------------------------------------
@@ -318,7 +321,8 @@ namespace GoveeDreamView
             if (q.ContainsKey("name")) { d.Name = Name(q, null); meta = true; }
             if (q.ContainsKey("icon")) { var i = Str(q, "icon"); if (!Icons.Contains(i)) throw new ArgumentException("Unknown icon."); d.Icon = i; meta = true; }
             if (q.ContainsKey("area")) { var a = Str(q, "area"); if (!RoomStream.Areas.Contains(a)) throw new ArgumentException("Unknown area."); d.Area = a; meta = true; }
-            if (q.ContainsKey("split")) { d.Split = Bool(q, "split"); meta = true; }
+            if (q.ContainsKey("split")) { d.Split = Bool(q, "split"); d.Try = false; meta = true; }
+            if (q.ContainsKey("segments")) { d.Segments = Range(q, "segments", 0, RoomStream.MaxSegments); meta = true; }
             if (q.ContainsKey("flip")) { d.Flip = Bool(q, "flip"); meta = true; }
             if (q.ContainsKey("place")) { d.Place = Numbers(q, "place", 4); if (d.Place != null && (d.Place[2] < .01 || d.Place[3] < .01 || d.Place[0] + d.Place[2] > 1.001 || d.Place[1] + d.Place[3] > 1.001)) { d.Place = null; throw new ArgumentException("place must lie inside the picture."); } meta = true; }
             if (q.ContainsKey("gain")) { d.Gain = Numbers(q, "gain", 3); meta = true; }
@@ -424,7 +428,7 @@ namespace GoveeDreamView
             ["devices"] = _store.Devices.Select(d => new Dictionary<string, object>
             {
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
-                ["area"] = d.Area, ["split"] = d.Split, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["screen"] = Settings?.Screen == true && d.Id == OledScreen.Keyboard, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
+                ["area"] = d.Area, ["split"] = d.Split, ["segments"] = d.Count, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["screen"] = Settings?.Screen == true && d.Id == OledScreen.Keyboard, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
                 ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["vivid"] = d.Vivid,
                 ["look"] = Show(d.Look, Following(d))
             }).ToList(),
@@ -573,7 +577,7 @@ namespace GoveeDreamView
         // Alexa, Home Assistant or the Govee app may take a light that shows an effect here. It then belongs to them until an
         // effect is started again. While it streams, a light still reports its last plain colour, and whether it takes the stream.
 
-        private sealed class Watch { public LightLook First, Last; public int Off, Color, Left; }
+        private sealed class Watch { public LightLook First, Last; public int Off, Color, Left, Silent; }
         private readonly Dictionary<string, Watch> _watch = new Dictionary<string, Watch>();
         private Watch Watching(LightDevice d)
         {
@@ -589,13 +593,21 @@ namespace GoveeDreamView
             // Without segments the effect itself is made of plain colours.
             w.Color = d.Split && (now.Color != w.First.Color || now.Kelvin != w.First.Kelvin) ? w.Color + 1 : 0;
             if (w.Off > 1 || w.Color > 1) Yield(d, now);
+            else if (d.Try && d.Split && ++w.Silent > 2) Plain(d); // it never said that it takes the stream
         }
         private void Streams(LightDevice d, string pt)
         {
             if (pt != "uwABsgEJ" && pt != "uwABsgAI") return; // BB 00 01 B2 01 09: takes the stream; 00 08: does not
             var w = Watching(d); if (w == null) return;
             w.Left = pt == "uwABsgAI" ? w.Left + 1 : 0;
-            if (w.Left > 1 && w.Last != null) Yield(d, w.Last);
+            if (d.Try && w.Left == 0) { d.Try = false; Log.Write(d.Sku + ": takes colors along its length, " + d.Count + " of them"); Save(); }
+            if (d.Try && w.Left > 1) Plain(d);
+            else if (w.Left > 1 && w.Last != null) Yield(d, w.Last);
+        }
+        private void Plain(LightDevice d)
+        {
+            Log.Write(d.Sku + ": takes one color only");
+            d.Split = d.Try = false; _watch.Remove(d.Id); _stream.Set(d, d.Look); Save();
         }
         private void Yield(LightDevice d, LightLook now)
         {
@@ -603,6 +615,24 @@ namespace GoveeDreamView
             _watch.Remove(d.Id); _stream.Remove(d.Id);
             now.Effect = ""; now.Ambient = false; d.Look = now; _dirty = true;
             Save();
+        }
+
+        // ---- for the settings -------------------------------------------------------------
+
+        public List<(string Id, string Name, int Count)> Long() // lights with colours along their length: id, name, how many
+        {
+            lock (_gate) return _store.Devices.Where(d => !d.Usb && d.Split).Select(d => (d.Id, d.Name, d.Count)).ToList();
+        }
+        // Returns false while the light shows no effect, for then it cannot show the count either.
+        public bool Count(string id, int segments)
+        {
+            lock (_gate)
+            {
+                var d = Find(id); d.Segments = segments; Save();
+                if (!Moving(d)) return false;
+                _stream.Set(d, d.Look); _stream.Count(id);
+                return true;
+            }
         }
 
         // ---- input checks -----------------------------------------------------------------
