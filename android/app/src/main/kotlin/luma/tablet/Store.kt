@@ -91,6 +91,11 @@ class Store(context: Context, private val vault: Vault = KeystoreVault) {
         get() = file.getLong("heard", 0)
         set(id) = file.edit().putLong("heard", id).apply()
 
+    /** Which of the PC's desktop pictures the kept copy is. */
+    var desktop: String?
+        get() = file.getString("desktop", null)
+        set(id) = file.edit().putString("desktop", id).apply()
+
     /** Whether somebody here wants Luma Server to manage this tablet. */
     var managed: Boolean
         get() = file.getBoolean("managed", false)

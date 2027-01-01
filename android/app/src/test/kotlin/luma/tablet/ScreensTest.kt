@@ -250,15 +250,22 @@ class ScreensTest {
         val hub = paired().also { it.save(Options(covers = true)) }
         wallpaper("wallpaper-game", hub, now / 60_000 + 6) { hub.covers.ready("steam-0 wide") != null }
     }
-    @Test fun showcaseOfAProgram() {
-        val hub = paired()
+    private fun jpeg() = java.io.ByteArrayOutputStream().also { landscape().compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+    private fun keptDesktop(hub: Hub) = hub.also { kotlinx.coroutines.runBlocking { it.desktop.keep("a", jpeg()) } }
+    @Test fun showcaseOfTheDesktop() {
+        val hub = keptDesktop(paired())
         hub.seen = Seen(Status.Online, JsonObject((state as JsonObject) + mapOf("game" to JsonNull, "play" to JsonNull)))
-        val b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888); val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        p.shader = android.graphics.LinearGradient(0f, 0f, 256f, 256f, 0xFFFFB02E.toInt(), 0xFFE5397E.toInt(), android.graphics.Shader.TileMode.CLAMP)
-        android.graphics.Canvas(b).drawCircle(128f, 128f, 120f, p)
-        p.shader = null; p.color = 0xFF5B3FD6.toInt(); android.graphics.Canvas(b).drawCircle(128f, 128f, 62f, p)
-        hub.icon = "firefox" to b.asImageBitmap()
-        wallpaper("wallpaper-program", hub, now / 60_000 + 6) { true }
+        wallpaper("wallpaper-desktop", hub, now / 60_000 + 6) { hub.desktop.picture != null }
+        rule.onNodeWithText("34%").assertExists(); rule.onNodeWithText("Firefox", substring = true, ignoreCase = true).assertDoesNotExist()
+    }
+    @Test fun showcaseWhileThePcIsOff() {
+        val hub = keptDesktop(paired(Status.Offline))
+        wallpaper("wallpaper-off", hub, now / 60_000) { hub.desktop.picture != null }
+        rule.onNodeWithText("34%").assertDoesNotExist(); rule.onNodeWithText("Sample game").assertDoesNotExist()
+        val later = Desktop(ApplicationProvider.getApplicationContext(), hub.store)
+        kotlinx.coroutines.runBlocking { later.open() }
+        assertEquals("kept for the next start", 3840, later.picture?.width)
+        later.drop(); assertNull(hub.store.desktop)
     }
     @Test fun sleepAsksFirst() {
         val hub = paired()
@@ -277,10 +284,9 @@ class ScreensTest {
     }
     @Test fun subjects() {
         fun of(text: String) = subject(Json.parseToJsonElement(text), games)
-        assertEquals(Subject("Sample game", "x.exe", "steam-0", true), of("""{"game":"x.exe","play":{"name":"Sample Game!"}}""")!!.copy(title = "Sample game"))
-        assertEquals(Subject("Right", "x", "steam-9", true), of("""{"game":"x","playing":{"title":"Right","id":"steam-9"},"play":{"name":"Wrong"}}"""))
-        assertEquals(Subject("Firefox", "firefox", null, false), of("""{"game":null,"foreground":"firefox"}"""))
-        assertNull(of("""{"game":null,"foreground":null}"""))
+        assertEquals(Subject("Sample game", "steam-0"), of("""{"game":"x.exe","play":{"name":"Sample Game!"}}""")!!.copy(title = "Sample game"))
+        assertEquals(Subject("Right", "steam-9"), of("""{"game":"x","playing":{"title":"Right","id":"steam-9"},"play":{"name":"Wrong"}}"""))
+        assertNull(of("""{"game":null,"foreground":"steam","front":{"app":"steam","title":"Steam"}}"""))
     }
     @Test @Config(qualifiers = "w712dp-h1138dp-port-360dpi") fun upright() = picture("home-upright") { Everything(paired(), Tab.Home, Quiet.No) {} }
 }

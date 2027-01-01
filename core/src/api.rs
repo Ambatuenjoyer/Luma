@@ -10,6 +10,7 @@ use axum::{
     routing::{delete, get, post},
     Extension, Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
@@ -194,6 +195,26 @@ async fn icon(State(core): State<Core>, axum::extract::Path(name): axum::extract
     }
 }
 
+/// What the desktop looks like, for a device to show while nothing runs. Agent makes the picture, the pipe is too small for it.
+async fn wallpaper(State(core): State<Core>) -> Response {
+    let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_secs(12), agent(json!({"op":"wallpaper"}))).await else {
+        return reject(StatusCode::SERVICE_UNAVAILABLE, "agent_unreachable");
+    };
+    let file = core.root.join("wallpaper.jpg");
+    match (reply["id"].as_str(), tokio::task::spawn_blocking(move || std::fs::read(file)).await) {
+        (Some(id), Ok(Ok(data))) => Json(json!({"id":id,"jpg":STANDARD.encode(data)})).into_response(),
+        _ => reject(StatusCode::NOT_FOUND, "no_wallpaper"),
+    }
+}
+
+/// A picture of a Steam game from Steam's own store on this PC. Newer games have none at a known web address.
+async fn art(axum::extract::Path((game, kind)): axum::extract::Path<(String, String)>) -> Response {
+    match tokio::task::spawn_blocking(move || games::art(&game, &kind)).await {
+        Ok(Some(data)) => Json(json!({"jpg":STANDARD.encode(data)})).into_response(),
+        _ => reject(StatusCode::NOT_FOUND, "no_picture"),
+    }
+}
+
 /// What a lamp can show apart from a colour. Asked for once, as the list hardly changes.
 async fn effects() -> Response {
     match tokio::time::timeout(Duration::from_secs(5), agent(json!({"op":"lighting.effects"}))).await {
@@ -316,6 +337,8 @@ pub fn router(core: Core) -> Router {
         .route("/v1/self",delete(leave))
         .route("/v1/pass",post(pass))
         .route("/v1/icon/{name}",get(icon))
+        .route("/v1/wallpaper",get(wallpaper))
+        .route("/v1/art/{game}/{kind}",get(art))
         .route("/v1/lights/effects",get(effects))
         .route("/v1/events",get(stream))
         .route("/v1/games",get(||async{

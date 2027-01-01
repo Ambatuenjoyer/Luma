@@ -97,6 +97,7 @@ namespace GoveeDreamView
                             display_generation = Volatile.Read(ref generation),
                             uptime = Activity.GetTickCount64() / 1000, apps = Apps(), allowed,
                             hotkeys = Hotkeys.Read().Select(h => new { id = h.Key, h.Value.name, h.Value.keys }).ToArray(),
+                            wallpaper = DesktopPicture.Id(),
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
                             lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"], lights = Lamps(lights) }
                         };
@@ -108,6 +109,9 @@ namespace GoveeDreamView
                     case "app.icon":
                         var png = ProgramIcon.Read(Convert.ToInt32(q["pid"]));
                         return png == null ? new { error = "no_icon" } : (object)new { png };
+                    case "wallpaper":
+                        var background = DesktopPicture.Save();
+                        return background == null ? new { error = "no_wallpaper" } : (object)new { id = background };
                     case "lighting.apply":
                         var result = hub.Handle(new Dictionary<string, object> { ["op"] = "scene.apply", ["id"] = id });
                         return new { scene = result["scene"], dirty = result["dirty"] };

@@ -17,10 +17,10 @@ class Pc:
     def __init__(self, code):
         self.question, self.answer = None, 'waiting' # What the PC would show, and what its owner pressed.
         self.code, self.tokens, self.commands, self.lock, self.streams = code, set(), [], threading.Condition(), []
-        self.revision, start = 1, now()
+        self.revision, start, self.shown = 1, now(), False
         self.state = {
             'host': {'name': 'Sample PC', 'api': 1, 'wake': {'mac': '0123456789ab', 'broadcast': '10.0.2.255'}}, 'uptime': 15000, 'outputs_at': start,
-            'modules': {'agent': 'ready', 'frames': 'ready'}, 'game': None, 'play': None, 'allowed': ['editor'], 'hotkeys': [{'id': 'Ctrl-Shift-M', 'name': 'Mute Discord', 'keys': 'Ctrl+Shift+M'}],
+            'modules': {'agent': 'ready', 'frames': 'ready'}, 'game': None, 'play': None, 'allowed': ['editor'], 'wallpaper': 'one', 'hotkeys': [{'id': 'Ctrl-Shift-M', 'name': 'Mute Discord', 'keys': 'Ctrl+Shift+M'}],
             'hardware': {'at': start, 'cpu': {'percent': 34, 'temperature': None}, 'memory': {'used': 15400000000, 'total': 34000000000},
                          'gpu': {'percent': 91, 'temperature': 68, 'memory_used': 7900000000, 'memory_total': 12800000000}},
             'volume': {'level': 66, 'muted': False}, 'display': {'active': 'Desk Gaming', 'profiles': [{'name': 'Desk Gaming'}, {'name': 'TV Gaming'}]},
@@ -58,7 +58,7 @@ class Pc:
             return {'status': 'failed', 'error': 'invalid_parameters_or_confirmation'}
         return {'status': 'ok', 'result': {}, 'execution': len(self.commands)}
 
-    def icon(self):
+    def picture(self):
         """A plain orange square."""
         part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
         rows = (b'\0' + b'\xf0\x65\x2a' * 64) * 64
@@ -219,8 +219,9 @@ def serve(pc):
             path = self.path.split('?')[0]
             if path == '/v1/events':
                 return self.events()
-            if path == '/v1/icon/sample.exe':
-                return self.reply(200, {'name': 'sample.exe', 'png': base64.b64encode(pc.icon()).decode()})
+            if path == '/v1/wallpaper':
+                pc.shown = True
+                return self.reply(200, {'id': 'one', 'jpg': base64.b64encode(pc.picture()).decode()})
             answer = {'/v1/lights/effects': lambda: [{'id': 'html:a', 'name': 'Aurora', 'favorite': True}], '/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
                       '/v1/activity/recap': lambda: {'seconds': 90000, 'games_seconds': 40000, 'before': None, 'daily': [{'day': f'2026-12-{21 + i}', 'seconds': 9000, 'games': 4000} for i in range(7)],
                           'changed': [], 'crashes': 1, 'power_losses': 0, 'games': [], 'apps': []},
@@ -460,6 +461,7 @@ def main(apk):
     ok('let in with one click, and shows what the PC measures')
     find('Sample song'); find('66%')
     ok('shows what is playing')
+    wait(lambda: pc.shown, "fetches the PC's desktop background")
     shot('home')
     tap('Pause')
     wait(lambda: not pc.state['media']['playing'], 'pauses the music on the PC')

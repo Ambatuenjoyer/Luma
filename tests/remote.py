@@ -221,6 +221,7 @@ try:
     check(ask(c, 'POST', 'commands', {'op': 'system.shutdown', 'confirm': True}, given['token'])[0] == 403, 'shutting down is not part of it')
     check(ask(c, 'POST', 'commands', {'op': 'system.sleep'}, given['token'])[0] == 400, 'sleep has to be confirmed')
     check(ask(c, 'GET', 'icon/nothing', token=given['token'])[0] == 404, 'pictures only of what runs')
+    check(ask(c, 'GET', 'art/steam-1/wide', token=given['token'])[0] == 404, 'and only of games Steam has')
     check(ask(c, 'DELETE', 'self', token=given['token'])[0] == 204, 'a device can remove itself')
     check(ask(c, 'GET', 'state', token=given['token'])[0] == 401, 'and is gone then')
     devices.remove(given['id'])

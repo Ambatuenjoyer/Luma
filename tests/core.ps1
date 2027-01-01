@@ -224,6 +224,25 @@ $page=Ask-Pages @{op='setup.do';id='devices.apps';key='program';path="$env:Syste
 Assert-True ($page.picked -and @($page.settings).Count -eq 3) 'a program can be added'
 [void](Ask-Pages @{op='setup.do';id='devices.app:Notepad';key='forget'})
 Assert-True (!(Get-Content "$homeDir\apps.json" -Raw).Contains('notepad.exe')) 'and removed'
+# The desktop's background, for the tablet. Three monitors side by side would see only the middle of this one.
+Add-Type -AssemblyName System.Drawing,System.Windows.Forms
+Add-Type 'using System.Runtime.InteropServices; public static class Desk { [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a,uint b,string c,uint d); }'
+$wide=New-Object Drawing.Bitmap 4000,1000
+$draw=[Drawing.Graphics]::FromImage($wide);$draw.Clear([Drawing.Color]::Red);$draw.FillRectangle([Drawing.Brushes]::Lime,1000,0,2000,1000);$draw.Dispose()
+$wide.Save("$env:TEMP\luma-wide.png");$wide.Dispose()
+Set-ItemProperty 'HKCU:\Control Panel\Desktop' WallpaperStyle 22
+Assert-True ([Desk]::SystemParametersInfoW(20,0,"$env:TEMP\luma-wide.png",3)) 'the test sets a background'
+$before=$null
+for($i=0;$i -lt 20;$i++){
+    $seen=(Invoke-RestMethod "$base/state" -Headers $owner).state.wallpaper
+    if($seen -and $seen -eq $before){break};$before=$seen;Start-Sleep 2
+}
+$picture=Invoke-RestMethod "$base/wallpaper" -Headers $owner -TimeoutSec 15
+$look=New-Object Drawing.Bitmap (New-Object IO.MemoryStream (,[Convert]::FromBase64String($picture.jpg)))
+$main=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+$corner=$look.GetPixel(3,3)
+Assert-True ($picture.id -eq $seen -and [Math]::Abs($look.Width/$look.Height-$main.Width/$main.Height) -lt 0.02 -and $corner.G -gt 200 -and $corner.R -lt 60) "devices get the part on the main monitor ($($look.Width) x $($look.Height), $corner)"
+$look.Dispose()
 # A hotkey: saved with the page, pressed by a command, and seen by Windows.
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading;

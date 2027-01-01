@@ -67,6 +67,8 @@ Use the Authorization header with a Bearer token on every route, including the W
 | POST /setup/{id}/restore | owner | Put it back, `{"programs":false}` |
 | POST /pass | read, paired devices only | Access of its own to Luma Server, for the time in which the PC is away. See below |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
+| GET /wallpaper | read | Background of the desktop |
+| GET /art/{game}/{kind} | read | Picture of a Steam game, `wide` or `tall` |
 | GET /lights/effects | read | What a lamp can show apart from a colour: `id`, `name` and `favorite` |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
 | DELETE /self | any device | Remove itself |
@@ -124,6 +126,8 @@ Somebody between the two shows the device another certificate, so neither proof 
 While access is on, Core also sends `luma-core 1 F` to the broadcast address on UDP port 17644 every ten seconds. Some network cards wake a sleeping PC for any connection attempt, so a device that has heard this should stop trying when it no longer does, and wait for the next one. The message proves nothing. Only the certificate does.
 
 `GET /v1/icon/{name}` returns `{"name":"…","png":"<base64>"}`, the icon of the program in front or of the running game, by its name in `state.foreground` or `state.game`. Nothing else can be asked for.
+
+`GET /v1/wallpaper` returns `{"id":"…","jpg":"<base64>"}`, the desktop's background at most 3840 x 1600 large, and only the main monitor's part of a picture that spans several. `state.wallpaper` has the id of the current one, null without a picture, so a device asks only when that changes. `GET /v1/art/steam-440/wide` or `tall` returns `{"jpg":"<base64>"}` from the pictures Steam keeps on this PC.
 
 ## Commands and state
 
