@@ -202,5 +202,10 @@ jobs:
         if: github.ref_name == 'nightly'
         run: |
           version=$(sed 's/^\xEF\xBB\xBF//' version.json | jq -r .version)
-          gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly Luma-Setup.exe Luma.zip version.json Luma-Tablet.apk --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma ${version/-nightly./ nightly }" --notes "The newest build of the nightly branch."
+          # Once GitHub failed after the old release was gone, which left none to install or update from.
+          for wait in 20 60 0; do
+            gh release delete nightly --cleanup-tag --yes || true
+            gh release create nightly Luma-Setup.exe Luma.zip version.json Luma-Tablet.apk --target "$GITHUB_SHA" --prerelease --latest=false --title "Luma ${version/-nightly./ nightly }" --notes "The newest build of the nightly branch." && exit
+            sleep $wait
+          done
+          exit 1

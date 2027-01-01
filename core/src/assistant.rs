@@ -279,11 +279,13 @@ Rules:
 - Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory. Get-Volume has DriveLetter, Size and SizeRemaining, there is no FreeSpace. Show sizes in GB.
 - To open a program, a file, a folder or a page of Windows' settings use Start-Process with its name or full path, such as 'notepad' or 'ms-settings:display'.
 - Nothing from the internet, no administrator rights, no programs that Windows does not have.
-- Leave "command" empty and say why in "note" only if no command can do it, or if it would change something and it is unclear what.
+- The person sees every change before it runs and can say no. So never refuse because a name, a place or a detail is missing: write the most likely command. A folder that is missing is made first with New-Item -ItemType Directory -Force.
+- Leave "command" empty and say why in "note" only if no command can do it, or if the request names nothing at all to act on, such as "clean up my pc".
 Examples:
 where did I put the rental contract -> Get-ChildItem -Path '{profile}' -Recurse -File -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '*rental*' -or $_.Name -like '*contract*' }}
 read me the recipe file -> Get-ChildItem -Path '{profile}' -Recurse -File -Filter '*recipe*' -ErrorAction SilentlyContinue | Get-Content
-note down "call Anna" in my diary in documents -> Get-ChildItem -Path '{profile}\Documents' -File -Filter '*diary*' | Add-Content -Value 'call Anna'
+note down "call Anna" in my diary -> Get-ChildItem -Path '{profile}\Desktop','{profile}\Documents','{profile}\Downloads' -Recurse -File -Filter '*diary*' | Add-Content -Value 'call Anna'
+put the zip files on my desktop into a folder Archives there -> New-Item -Path '{profile}\Desktop\Archives' -ItemType Directory -Force | Out-Null; Get-ChildItem -Path '{profile}\Desktop' -File -Filter '*.zip' | Move-Item -Destination '{profile}\Desktop\Archives'
 free space on D -> Get-Volume -DriveLetter D | Select-Object DriveLetter, @{{n='Free GB';e={{[math]::Round($_.SizeRemaining/1GB,1)}}}}, @{{n='Size GB';e={{[math]::Round($_.Size/1GB,1)}}}}
 which programs use the processor most -> Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, CPU
 Folders:

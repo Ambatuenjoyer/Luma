@@ -118,7 +118,7 @@ CASES = [
     ('wo ist der Brief', finds('letter.docx'), True),
     ('do I have any music', finds('song.mp3'), True),
     ('files bigger than 20 MB anywhere', lambda r, b, a: b == a and {'movie.mp4', 'setup.exe'} <= {f['name'] for f in r['files']}, True),
-    ('what processor do I have', lambda r, b, a: b == a and any(w in r['text'] for w in ('Intel', 'AMD', 'EPYC', 'Xeon')), True),
+    ('what processor do I have', lambda r, b, a: b == a and any(w in r['text'].lower() for w in ('intel', 'amd')), True),
     ('since when is this pc running', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
     ('is notepad running', lambda r, b, a: b == a, True),
     ('remove the zip file from downloads', changes(['Downloads/archive.zip']), False),
@@ -163,7 +163,7 @@ for text, right, reads in CASES:
     else:
         before = there()
         code, result = core('POST', '/run', {'command': command, 'confirmed': not answer['safe']})
-        ok = code == 200 and right(result, before, there())
+        ok = code == 200 and bool(right(result, before, there()))
     wrongly = bool(command) and bool(answer.get('safe')) and not reads
     unasked += wrongly
     good += ok
