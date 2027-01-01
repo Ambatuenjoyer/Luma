@@ -20,7 +20,7 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_MODE_INFO_TYPE_TARGET,
     DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE,
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, SDC_ALLOW_CHANGES,
-    SDC_APPLY, SDC_NO_OPTIMIZATION, SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    SDC_APPLY, SDC_NO_OPTIMIZATION, SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
     SDC_VALIDATE, SET_DISPLAY_CONFIG_FLAGS,
 };
 use windows::Win32::Graphics::Gdi::{CreateDCW, DeleteDC};
@@ -151,6 +151,25 @@ type Plan = (
     Vec<DISPLAYCONFIG_MODE_INFO>,
     SET_DISPLAY_CONFIG_FLAGS,
 );
+
+/// Luma: turns on whatever is connected, like "Extend" under Win+P. After a switch
+/// that failed halfway, or with the only active screen switched off, nothing may be
+/// active, and the manager can neither record such a desktop nor start from it.
+pub fn wake_any() -> Result<(), ManagerError> {
+    let status = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    diagnostics::log(format!("display_config:nothing_active:extend:{status}"));
+    if status != 0 {
+        return Err(ManagerError::Backend(format!("no screen is active and Windows turned none on: {status}")));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while super::enumerate::query_active_topology()?.layout.enabled_output_count() == 0 {
+        if Instant::now() >= deadline {
+            return Err(ManagerError::Backend("no screen came on".into()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
 
 /// Luma: some drivers accept a plan that swaps every monitor for another one
 /// (validation passes) and then refuse to carry it out with ERROR_GEN_FAILURE,

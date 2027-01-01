@@ -223,6 +223,10 @@ pub struct Engine {
 }
 
 fn perform(manager: &mut Manager, name: &str) -> Result<(),ManagerError> {
+    if manager.get_layout()?.enabled_output_count()==0 {
+        crate::monarch_windows::wake_any()?;
+        manager.invalidate_backend_cache()?;
+    }
     // The manager also compares monitors that are off, and then sends Windows
     // the layout that is already there, which it may refuse.
     if let Some(p)=manager.config().profiles.iter().find(|p|p.name==name) {
