@@ -15,16 +15,20 @@ use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 #[derive(Clone)]
-struct Client {
-    id: String,
+pub struct Client {
+    pub id: String,
     scopes: Vec<String>,
     digest: Vec<u8>,
     network: bool,
 }
 
 impl Client {
+    pub fn owner(&self) -> bool {
+        self.id == "$owner"
+    }
+
     fn permits(&self, scope: &str) -> bool {
-        self.id == "$owner" || self.scopes.iter().any(|s| s == scope)
+        self.owner() || self.scopes.iter().any(|s| s == scope)
     }
 }
 
@@ -79,7 +83,13 @@ async fn authenticate(State(core): State<Core>, mut req: Request, next: Next) ->
         };
         client
     };
-    if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") || req.uri().path().starts_with("/v1/remote") || req.uri().path().starts_with("/v1/server") || req.uri().path().starts_with("/v1/setup") || req.uri().path().starts_with("/v1/assistant") {
+    let asks = matches!((req.method().as_str(), req.uri().path()), ("GET", "/v1/assistant") | ("POST", "/v1/assistant/ask" | "/v1/assistant/run"));
+    if asks && !client.owner() {
+        // What a device may run is decided in assistant::run.
+        if !client.permits("assistant") {
+            return reject(StatusCode::FORBIDDEN, "missing_scope");
+        }
+    } else if req.uri().path().starts_with("/v1/settings") || req.uri().path().starts_with("/v1/devices") || req.uri().path().starts_with("/v1/routines") || req.uri().path().starts_with("/v1/remote") || req.uri().path().starts_with("/v1/server") || req.uri().path().starts_with("/v1/setup") || req.uri().path().starts_with("/v1/assistant") {
         if client.id != "$owner" {
             return reject(StatusCode::FORBIDDEN, "owner_required");
         }

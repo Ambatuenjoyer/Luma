@@ -1,10 +1,11 @@
-//! "Ask Luma": a language model on this PC turns a request into one PowerShell command.
+//! Luma AI: a language model on this PC turns a request into one PowerShell command.
 //! What only reads may run at once. Everything else is shown first, and Core refuses it without that confirmation.
 //! The model sees the request and the names of a few folders. It gets no files, no results and no network.
-//! Only the owner on this PC can use it: there is no scope for it, and the network refuses the owner credential.
+//! A paired device with the scope "assistant" can ask as well. It can only run what was just written for it,
+//! so its token is no way to send commands of one's own.
 use super::*;
 use anyhow::Context;
-use axum::{extract::State, http::StatusCode, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
+use axum::{extract::{Extension, State}, http::StatusCode, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use http_body_util::{BodyExt, Full, Limited};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -51,6 +52,8 @@ pub struct Assistant {
     turn: Semaphore,
     fetching: Mutex<Option<tokio::task::JoinHandle<()>>>,
     trouble: Mutex<Option<String>>,
+    /// The latest command written for each device.
+    offered: Mutex<std::collections::HashMap<String, String>>,
     leash: frames::Leash,
 }
 
@@ -68,7 +71,7 @@ fn length(path: &Path) -> u64 { path.metadata().map_or(0, |m| m.len()) }
 
 impl Assistant {
     pub fn new(root: &Path) -> Self {
-        Self { folder: root.join("ai"), engine: Default::default(), turn: Semaphore::new(1), fetching: Default::default(), trouble: Default::default(), leash: frames::Leash::new() }
+        Self { folder: root.join("ai"), engine: Default::default(), turn: Semaphore::new(1), fetching: Default::default(), trouble: Default::default(), offered: Default::default(), leash: frames::Leash::new() }
     }
 
     fn settings(&self) -> Settings {
@@ -296,14 +299,22 @@ fn failed(core: &Core, e: anyhow::Error) -> Response {
 #[serde(deny_unknown_fields)]
 struct Request { text: String }
 
-async fn ask(State(core): State<Core>, Json(request): Json<Request>) -> Response {
+async fn ask(State(core): State<Core>, Extension(client): Extension<api::Client>, Json(request): Json<Request>) -> Response {
     let text = request.text.trim();
     if text.is_empty() || text.chars().count() > 1000 { return refuse(StatusCode::BAD_REQUEST, "invalid_text"); }
     if !core.assistant.installed() { return refuse(StatusCode::CONFLICT, "not_installed"); }
     if !playing(&core).is_null() { return refuse(StatusCode::CONFLICT, "game_running"); }
     let Ok(_turn) = core.assistant.turn.try_acquire() else { return refuse(StatusCode::CONFLICT, "busy"); };
     match core.assistant.translate(&core, text).await {
-        Ok(found) => Json(found).into_response(),
+        Ok(found) => {
+            if !client.owner() {
+                let mut offered = core.assistant.offered.lock().unwrap();
+                if offered.len() > 50 { offered.clear(); } // Devices that were removed.
+                let command = found["command"].as_str().unwrap_or_default().to_owned();
+                offered.insert(client.id, command);
+            }
+            Json(found).into_response()
+        }
         Err(e) => failed(&core, e),
     }
 }
@@ -317,9 +328,17 @@ struct Run {
     confirmed: bool,
 }
 
-async fn run(State(core): State<Core>, Json(request): Json<Run>) -> Response {
+async fn run(State(core): State<Core>, Extension(client): Extension<api::Client>, Json(request): Json<Run>) -> Response {
+    // On its own, so that a tablet that loses its connection does not stop a change halfway.
+    tokio::spawn(carry_out(core, client, request)).await.unwrap_or_else(|_| refuse(StatusCode::INTERNAL_SERVER_ERROR, "powershell_failed"))
+}
+
+async fn carry_out(core: Core, client: api::Client, request: Run) -> Response {
     let assistant = core.assistant.clone();
     let Ok(_turn) = assistant.turn.try_acquire() else { return refuse(StatusCode::CONFLICT, "busy"); };
+    if !client.owner() && assistant.offered.lock().unwrap().get(&client.id).is_none_or(|c| c.is_empty() || *c != request.command) {
+        return refuse(StatusCode::FORBIDDEN, "not_offered");
+    }
     // Looked at again here: what the caller says about it does not count.
     let found = match powershell(&assistant.leash, "check", &json!({"command":request.command}), 30).await {
         Ok(found) => found,
@@ -328,8 +347,10 @@ async fn run(State(core): State<Core>, Json(request): Json<Run>) -> Response {
     if found["valid"] != true { return refuse(StatusCode::BAD_REQUEST, "invalid_command"); }
     let safe = found["safe"] == true;
     if !safe && !request.confirmed { return refuse(StatusCode::FORBIDDEN, "needs_confirmation"); }
+    // Once: a second tap must not do it twice.
+    if !client.owner() { assistant.offered.lock().unwrap().remove(&client.id); }
     let kept = assistant.folder.join("kept").join(now().to_string());
-    tracing::info!(safe, "assistant runs a command"); // Not which one: names of files do not belong in the log.
+    tracing::info!(safe, here = client.owner(), "assistant runs a command"); // Not which one: names of files do not belong in the log.
     match powershell(&assistant.leash, "run", &json!({"command":request.command,"keep":kept}), if safe { 60 } else { 600 }).await {
         Ok(mut done) => { done["keep"] = json!(kept); Json(done).into_response() }
         Err(e) if e.to_string() == "took_too_long" => refuse(StatusCode::GATEWAY_TIMEOUT, if safe { "took_too_long" } else { "stopped_halfway" }),
@@ -399,9 +420,15 @@ pub async fn watch(core: Core) -> Result<()> {
     }
 }
 
+async fn state(State(core): State<Core>, Extension(client): Extension<api::Client>) -> Response {
+    let mut now = core.assistant.status(&core);
+    if !client.owner() { now["folder"] = Value::Null; }
+    Json(now).into_response()
+}
+
 pub fn routes() -> Router<Core> {
     Router::new()
-        .route("/v1/assistant", get(|State(c): State<Core>| async move { Json(c.assistant.status(&c)) }).post(install).put(choose).delete(remove))
+        .route("/v1/assistant", get(state).post(install).put(choose).delete(remove))
         .route("/v1/assistant/ask", post(ask))
         .route("/v1/assistant/run", post(run))
 }

@@ -304,6 +304,28 @@ class ScreensTest {
         assertEquals("kept for the next start", 3840, later.picture?.width)
         later.drop(); assertNull(hub.store.desktop)
     }
+    @Test fun assistant() {
+        val hub = paired()
+        var next by mutableStateOf(hub)
+        picture("ai-not-allowed") { Everything(next, Tab.Ai, Quiet.No) {} }
+        rule.onNodeWithText("Ask the PC").assertExists()
+        hub.store.pairing = hub.pairing!!.copy(scopes = scopes + "assistant")
+        val own = Hub(ApplicationProvider.getApplicationContext(), hub.store).also { it.seen = hub.seen }
+        fun shown(name: String) { rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap(name) }
+        own.assistant.ready = Json.parseToJsonElement("""{"installed":false,"downloading":true,"size":7490975914,"have":2200000000}"""); next = own; shown("ai-download")
+        own.assistant.ready = Json.parseToJsonElement("""{"installed":true,"downloading":false,"game":null}"""); shown("ai-start"); rule.onNodeWithText("Which programs use the most memory").assertExists()
+        own.assistant.text = "delete the screenshots on my desktop"
+        own.assistant.take(Json.parseToJsonElement("""{"valid":true,"safe":false,"undo":true,"unsure":[],"note":"Deletes all screenshots on the desktop.","command":"Get-ChildItem -Path 'C:\\Users\\You\\Desktop' -File -Filter '*screenshot*' | Remove-Item"}"""))
+        shown("ai-review"); rule.onNodeWithText("Recycle Bin", substring = true).assertExists(); rule.onNodeWithText("Run").assertIsEnabled()
+        own.assistant.take(Json.parseToJsonElement("""{"valid":true,"safe":false,"undo":false,"unsure":["Stop-Process"],"note":"Ends Notepad.","command":"Stop-Process -Name notepad"}"""))
+        shown("ai-warning"); rule.onNodeWithText("Luma cannot undo this: Stop-Process").assertExists()
+        own.assistant.take(Json.parseToJsonElement("""{"valid":true,"safe":true,"undo":true,"unsure":[],"note":"Finds large PDF files from last month.","command":"Get-ChildItem -Path 'C:\\Users\\You' -Recurse -File -Filter *.pdf -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.Length -gt 10MB }"}"""))
+        assertEquals(Assistant.Stage.Running, own.assistant.stage)
+        own.assistant.show(Json.parseToJsonElement("""{"files":[{"name":"invoice 2026.pdf","path":"C:\\Users\\You\\Downloads\\invoice 2026.pdf","size":12582912,"at":"2026-12-28 18:20"},{"name":"Plans","path":"C:\\Users\\You\\Documents\\Plans","size":-1,"at":"2026-12-02 09:11"}],"count":2,"text":"","errors":[],"deleted":0,"kept":0}"""))
+        shown("ai-files"); rule.onNodeWithText("2 results.").assertExists(); rule.onNodeWithText("invoice 2026.pdf").assertExists()
+        assertEquals("Done. 3 in the Recycle Bin.", outcome(Json.parseToJsonElement("""{"deleted":3}"""), false))
+        own.assistant.take(Json.parseToJsonElement("""{"command":"","note":"Cannot book a flight."}""")); shown("ai-no"); rule.onNodeWithText("No command fits", substring = true).assertExists()
+    }
     @Test fun sleepAsksFirst() {
         val hub = paired()
         picture("home") { Everything(hub, Tab.Home, Quiet.No) {} }

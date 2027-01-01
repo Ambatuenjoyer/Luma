@@ -169,6 +169,9 @@ class Core(pairing: Pairing) {
         reply["result"]
     }
 
+    /** For everything that is no command, such as a question to Luma AI. Sent once, like a command. */
+    suspend fun post(path: String, value: JsonObject, seconds: Long): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request(path).post(body(value)).build(), seconds) }
+
     /** Tells the PC that this device is not paired any more. */
     suspend fun leave() { runInterruptible(Dispatchers.IO) { http.ask(request("self").delete().build(), 5) } }
 

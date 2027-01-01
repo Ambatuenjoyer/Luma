@@ -69,6 +69,12 @@ With [Home Assistant on Luma Server](CORE.md#luma-server) its lamps and scenes a
 
 The page shows a change at once and what the lamp reports after about eight seconds. Luma asks its lamps every few seconds, Home Assistant asks Govee lamps every 30.
 
+## Luma AI
+
+**Luma AI** sends a request in words to the [model on the PC](CORE.md#luma-ai), which writes one command for it. What only looks things up runs at once. Anything else is shown and waits for *Run*, with a warning where Luma cannot undo it. Files that it finds are listed with their place on the PC. Nothing runs on the tablet, and nothing goes anywhere but to the PC.
+
+It needs the PC to be on and no game to run. The model is set up on the PC, with the sparkles in its top bar. A tablet that was paired before this existed asks the PC for that right once. Whoever holds the unlocked tablet can use it, so remove it under **Tablet and phone** on the PC if it gets lost.
+
 ## Security
 
 The connection is TLS with the certificate pinned at pairing, as described in [CORE.md](CORE.md#pairing). The token is encrypted with a key in Android's Keystore and is not part of backups. Pictures of games are loaded from Steam, which can be switched off.

@@ -484,6 +484,8 @@ Expect-Code 403 {Run $a.command $false}
 Assert-True ((Get-Content "$env:TEMP\luma-asked.txt") -eq 'old') 'Core does not run it without a yes'
 $r=Run $a.command $true
 Assert-True ((Get-Content "$env:TEMP\luma-asked.txt") -eq 'new' -and $r.kept -eq 1 -and (Get-Content "$($r.keep)\001 luma-asked.txt") -eq 'old') 'with a yes it runs and keeps the old file'
+python -u "$PSScriptRoot\remote.py" $token assistant | Out-Host
+if ($LASTEXITCODE) { throw 'Luma AI from a tablet failed' }
 Assert-True (@(Get-Process llama-server).Count -eq 1) 'the model stays loaded for the next request'
 $asked=Start-Copy "$env:TEMP\luma-play\Epic Games\Some Game\LumaFirst.exe"
 try {

@@ -65,6 +65,7 @@ class Hub(val context: Application, val store: Store) {
     internal var server: Server? = store.pass?.let(::Server); private set
     internal val core get() = link?.core
     val lights = Lights(this, scope)
+    val assistant = Assistant(this, scope)
     var hasServer by mutableStateOf(server != null); private set
     var past by mutableStateOf<Past?>(null)
     /** Why the tablet has no access to the server, or got nothing from it. Null while all is well. */
@@ -428,7 +429,7 @@ class Hub(val context: Application, val store: Store) {
         inviting = false
         server?.let { old -> scope.launch { runCatching { old.leave() }; old.close() } }
         server = null; store.pass = null; hasServer = false; past = null; serverTrouble = null
-        link = null; desktop.drop(); sleepy = false; lights.clear()
+        link = null; desktop.drop(); sleepy = false; lights.clear(); assistant.forget()
         store.pairing = null; pairing = null
         seen = Seen(); games = null; scripts = emptyList(); waking = 0
     }

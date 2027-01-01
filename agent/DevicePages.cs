@@ -400,7 +400,7 @@ namespace GoveeDreamView
         {
             if (id == "devices" && key == "pair")
             {
-                var scopes = new List<string> { "read", "apps", "media", "lighting", "display", "audio", "sleep" };
+                var scopes = new List<string> { "read", "apps", "media", "lighting", "display", "audio", "sleep", "assistant" };
                 if (scripts) scopes.Add("scripts");
                 paired = Rows(Ask("GET", "remote"), "devices").Count();
                 var reply = Ask("POST", "remote/pairing", new { scopes });

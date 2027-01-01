@@ -1,0 +1,19 @@
+name: Look
+on:
+  push:
+    branches: [claude/project-thread-261ue9]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: cmd
+        run: call shell\build.cmd || exit /b 1
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\p | Out-Null
+          Start-Process local\shell\luma-shell.exe '--preview C:\p' -Wait
+          foreach ($n in 'bar-1920','bar-one-1024','bar-media-1920','ai-empty','ai-typed','ask-review') { "PIC $n " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\p\$n.png")) }
