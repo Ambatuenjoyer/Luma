@@ -1,0 +1,396 @@
+//! "Ask Luma": a language model on this PC turns a request into one PowerShell command.
+//! What only reads may run at once. Everything else is shown first, and Core refuses it without that confirmation.
+//! The model sees the request and the names of a few folders. It gets no files, no results and no network.
+//! Only the owner on this PC can use it: there is no scope for it, and the network refuses the owner credential.
+use super::*;
+use anyhow::Context;
+use axum::{extract::State, http::StatusCode, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
+use http_body_util::{BodyExt, Full, Limited};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Instant;
+use tokio::process::{Child, Command};
+
+/// Exactly these files or none. The program runs on any graphics card (Vulkan).
+struct Part { url: &'static str, name: &'static str, size: u64, sha256: &'static str }
+const ENGINE: Part = Part {
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b9222/llama-b9222-bin-win-vulkan-x64.zip",
+    name: "llama-b9222.zip",
+    size: 32_674_762,
+    sha256: "71d896955c0ae3576f6fd147f4ca197aa6a839ed7693651c14fe74014cef954e",
+};
+const MODEL: Part = Part {
+    url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/46c7e1df907ca15264d495d74c1205136a0ef746/Qwen3.5-9B-Q6_K.gguf",
+    name: "Qwen3.5-9B-Q6_K.gguf",
+    size: 7_460_000_000,
+    sha256: "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59",
+};
+const ENGINE_FOLDER: &str = "llama-b9222";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    /// Another model in llama.cpp's format (.gguf). Empty: the one Luma downloads.
+    model: Option<PathBuf>,
+    context: u32,
+    idle_minutes: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self { Self { model: None, context: 8192, idle_minutes: 5 } }
+}
+
+struct Engine { child: Child, port: u16, key: String, model: PathBuf, used: Instant }
+
+pub struct Assistant {
+    folder: PathBuf,
+    engine: Mutex<Option<Engine>>,
+    /// One request at a time.
+    turn: Semaphore,
+    fetching: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    trouble: Mutex<Option<String>>,
+    leash: frames::Leash,
+}
+
+fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(0x0800_0000).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    command
+}
+
+fn system(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join(name)
+}
+
+fn length(path: &Path) -> u64 { path.metadata().map_or(0, |m| m.len()) }
+
+impl Assistant {
+    pub fn new(root: &Path) -> Self {
+        Self { folder: root.join("ai"), engine: Default::default(), turn: Semaphore::new(1), fetching: Default::default(), trouble: Default::default(), leash: frames::Leash::new() }
+    }
+
+    fn settings(&self) -> Settings {
+        std::fs::read(self.folder.join("settings.json")).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+    }
+
+    fn program(&self) -> PathBuf { self.folder.join(ENGINE_FOLDER).join("llama-server.exe") }
+    fn model(&self) -> PathBuf { self.settings().model.unwrap_or_else(|| self.folder.join(MODEL.name)) }
+    fn installed(&self) -> bool { self.program().is_file() && self.model().is_file() }
+    fn fetching(&self) -> bool { self.fetching.lock().unwrap().as_ref().is_some_and(|t| !t.is_finished()) }
+
+    fn parts(&self) -> Vec<&'static Part> {
+        let mut parts = vec![];
+        if !self.program().is_file() { parts.push(&ENGINE); }
+        if self.settings().model.is_none() && !self.model().is_file() { parts.push(&MODEL); }
+        parts
+    }
+
+    fn status(&self, core: &Core) -> Value {
+        let parts = self.parts();
+        let have: u64 = parts.iter().map(|p| length(&self.folder.join(p.name)).max(length(&self.folder.join(format!("{}.part", p.name))))).sum();
+        json!({
+            "installed": self.installed(), "downloading": self.fetching(), "size": parts.iter().map(|p| p.size).sum::<u64>(), "have": have,
+            "error": *self.trouble.lock().unwrap(), "loaded": self.engine.lock().unwrap().is_some(), "game": playing(core),
+            "model": self.model().file_stem().map(|n| n.to_string_lossy().into_owned()), "folder": self.folder,
+        })
+    }
+
+    /// Ends the program, which is what surely gives the graphics memory back.
+    fn unload(&self, why: &str) {
+        if let Some(mut engine) = self.engine.lock().unwrap().take() {
+            let _ = engine.child.start_kill();
+            tracing::info!(why, "assistant unloaded");
+        }
+    }
+
+    async fn fetch(&self, part: &Part) -> Result<()> {
+        std::fs::create_dir_all(&self.folder)?;
+        let (file, unfinished) = (self.folder.join(part.name), self.folder.join(format!("{}.part", part.name)));
+        // Windows' own curl. It goes on where an earlier try ended.
+        if length(&unfinished) < part.size {
+            let mut child = quiet(system("curl.exe"))
+                .args(["--fail", "--location", "--silent", "--proto", "=https", "--proto-redir", "=https", "--retry", "5", "--speed-limit", "1000", "--speed-time", "60", "--continue-at", "-", "--output"])
+                .arg(&unfinished).arg(part.url).spawn().context("curl")?;
+            self.leash.hold(&child);
+            anyhow::ensure!(child.wait().await?.success(), "download_failed");
+        }
+        let (path, wanted) = (unfinished.clone(), part.sha256);
+        let right = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let mut hash = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+            Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>() == wanted)
+        }).await??;
+        if !right {
+            std::fs::remove_file(&unfinished)?;
+            anyhow::bail!("wrong_file");
+        }
+        std::fs::rename(unfinished, file)?;
+        Ok(())
+    }
+
+    async fn install(&self) -> Result<()> {
+        for part in self.parts() {
+            self.fetch(part).await?;
+            if part.name != ENGINE.name { continue; }
+            let (zip, new) = (self.folder.join(part.name), self.folder.join("new"));
+            let _ = std::fs::remove_dir_all(&new);
+            std::fs::create_dir_all(&new)?;
+            let mut child = quiet(system("tar.exe")).arg("-xf").arg(&zip).arg("-C").arg(&new).spawn().context("tar")?;
+            anyhow::ensure!(child.wait().await?.success() && new.join("llama-server.exe").is_file(), "cannot_unpack");
+            std::fs::rename(new, self.folder.join(ENGINE_FOLDER))?;
+            std::fs::remove_file(zip)?;
+        }
+        Ok(())
+    }
+
+    /// The running program, started if needed. Ready as soon as the model is loaded.
+    async fn engine(&self, core: &Core) -> Result<(u16, String)> {
+        let model = self.model();
+        let settings = self.settings();
+        let (port, key) = {
+            let mut slot = self.engine.lock().unwrap();
+            if slot.as_mut().is_some_and(|e| e.model != model || !matches!(e.child.try_wait(), Ok(None))) { *slot = None; }
+            match slot.as_mut() {
+                Some(engine) => { engine.used = Instant::now(); (engine.port, engine.key.clone()) }
+                None => {
+                    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+                    let key = db::secret()?;
+                    let child = quiet(self.program()).current_dir(self.folder.join(ENGINE_FOLDER)).arg("--model").arg(&model)
+                        .args(["--host", "127.0.0.1", "--parallel", "1", "--jinja", "--no-webui", "--offline"])
+                        .args(["--port", &port.to_string(), "--ctx-size", &settings.context.to_string()])
+                        .env("LLAMA_API_KEY", &key).spawn().context("engine")?; // Not on the command line, which every program can read.
+                    self.leash.hold(&child);
+                    *slot = Some(Engine { child, port, key: key.clone(), model, used: Instant::now() });
+                    (port, key)
+                }
+            }
+        };
+        let until = Instant::now() + Duration::from_secs(180);
+        loop {
+            if let Ok((200, _)) = talk(port, &key, "GET", "/health", None, 3).await { return Ok((port, key)); }
+            anyhow::ensure!(playing(core).is_null(), "game_running");
+            let gone = !self.engine.lock().unwrap().as_mut().is_some_and(|e| matches!(e.child.try_wait(), Ok(None)));
+            anyhow::ensure!(!gone && Instant::now() < until, "model_failed");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    async fn translate(&self, core: &Core, text: &str) -> Result<Value> {
+        let mut talk_so_far = vec![json!({"role":"system","content":brief()}), json!({"role":"user","content":text})];
+        for last in [false, true] {
+            let (port, key) = self.engine(core).await?;
+            let (code, reply) = talk(port, &key, "POST", "/v1/chat/completions", Some(json!({
+                "messages": talk_so_far, "temperature": 0, "max_tokens": 700, "chat_template_kwargs": {"enable_thinking": false},
+                "response_format": {"type": "json_schema", "json_schema": {"name": "command", "strict": true, "schema": {
+                    "type": "object", "additionalProperties": false, "required": ["note", "command"],
+                    "properties": {"note": {"type": "string", "maxLength": 200}, "command": {"type": "string", "maxLength": 1500}}}}},
+            })), 120).await?;
+            anyhow::ensure!(code == 200, "model_failed");
+            if let Some(engine) = self.engine.lock().unwrap().as_mut() { engine.used = Instant::now(); }
+            let said = reply["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned();
+            let answer: Value = serde_json::from_str(&said).unwrap_or_default();
+            let command = answer["command"].as_str().unwrap_or_default().trim();
+            if command.is_empty() {
+                return Ok(json!({"command":"", "note":answer["note"]}));
+            }
+            let mut found = powershell(&self.leash, "check", &json!({"command":command}), 30).await?;
+            if found["valid"] == true {
+                found["command"] = json!(command);
+                found["note"] = answer["note"].clone();
+                return Ok(found);
+            }
+            if last { return Ok(json!({"command":"", "note":"", "error":"no_working_command", "detail":found["error"]})); }
+            talk_so_far.push(json!({"role":"assistant","content":said}));
+            talk_so_far.push(json!({"role":"user","content":format!("PowerShell refuses this: {} Correct the command.", found["error"].as_str().unwrap_or_default())}));
+        }
+        unreachable!()
+    }
+}
+
+fn playing(core: &Core) -> Value { core.snapshot()["state"]["game"].clone() }
+
+async fn talk(port: u16, key: &str, method: &str, path: &str, body: Option<Value>, seconds: u64) -> Result<(u16, Value)> {
+    let work = async {
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        let (mut send, line) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await?;
+        tokio::spawn(async move { let _ = line.await; });
+        let request = hyper::Request::builder().method(method).uri(path).header("host", "127.0.0.1")
+            .header("authorization", format!("Bearer {key}")).header("content-type", "application/json")
+            .body(Full::new(hyper::body::Bytes::from(body.map(|b| b.to_string()).unwrap_or_default())))?;
+        let reply = send.send_request(request).await?;
+        let code = reply.status().as_u16();
+        let data = Limited::new(reply.into_body(), 1 << 20).collect().await.map_err(|e| anyhow::anyhow!(e))?.to_bytes();
+        Ok((code, serde_json::from_slice(&data).unwrap_or_default()))
+    };
+    tokio::time::timeout(Duration::from_secs(seconds), work).await?
+}
+
+/// Runs assistant.ps1, which lies beside Core.
+async fn powershell(leash: &frames::Leash, mode: &str, input: &Value, seconds: u64) -> Result<Value> {
+    let script = std::env::current_exe()?.with_file_name("assistant.ps1");
+    let mut child = quiet(system(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).arg(mode)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context("powershell")?;
+    leash.hold(&child);
+    let mut stdin = child.stdin.take().context("stdin")?;
+    stdin.write_all(input.to_string().as_bytes()).await?;
+    drop(stdin);
+    let mut out = Vec::new();
+    let mut stdout = child.stdout.take().context("stdout")?.take(1 << 20);
+    tokio::time::timeout(Duration::from_secs(seconds), stdout.read_to_end(&mut out)).await.context("took_too_long")??;
+    serde_json::from_slice(&out).context("powershell_failed")
+}
+
+fn folder(id: &windows::core::GUID) -> Option<String> {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT}};
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text
+    }
+}
+
+fn brief() -> String {
+    use windows::Win32::UI::Shell::*;
+    let places: String = [("Profile", &FOLDERID_Profile), ("Desktop", &FOLDERID_Desktop), ("Documents", &FOLDERID_Documents), ("Downloads", &FOLDERID_Downloads),
+        ("Pictures", &FOLDERID_Pictures), ("Videos", &FOLDERID_Videos), ("Music", &FOLDERID_Music)].into_iter()
+        .filter_map(|(name, id)| Some(format!("{name}: {}\n", folder(id)?))).collect();
+    format!(r#"You turn a request into one command for Windows PowerShell 5.1. Reply with JSON: "note" is one short sentence in the language of the request that says what the command does, "command" is the command.
+Rules:
+- Only what was asked for. Never delete, move, overwrite or change anything that the request does not name.
+- To find files, let the command output the file objects themselves, for example with Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue and Where-Object. Do not format them or pick properties.
+- Use full cmdlet names and the full paths below, in single quotes. If no place is named, search the profile folder.
+- Prefer one pipeline without variables. Use Get-Date with AddDays or AddMonths for times and units such as 10MB for sizes.
+- To write text into a file use Set-Content, never > or .NET methods. Create a file with New-Item or Set-Content without -Force.
+- Use no programs that Windows does not have, nothing from the internet, and no administrator rights.
+- If the request is unclear, is not something a command can do, or is too large for one command, leave "command" empty and say why in "note".
+Folders:
+{places}"#)
+}
+
+fn refuse(code: StatusCode, error: &str) -> Response { (code, Json(json!({"error":error}))).into_response() }
+
+fn failed(core: &Core, e: anyhow::Error) -> Response {
+    tracing::warn!(error=?e, "assistant");
+    if !playing(core).is_null() { return refuse(StatusCode::CONFLICT, "game_running"); }
+    let text = e.to_string();
+    let known = ["model_failed", "took_too_long", "powershell_failed", "game_running"].into_iter().find(|k| text == *k);
+    refuse(StatusCode::BAD_GATEWAY, known.unwrap_or("model_failed"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request { text: String }
+
+async fn ask(State(core): State<Core>, Json(request): Json<Request>) -> Response {
+    let text = request.text.trim();
+    if text.is_empty() || text.chars().count() > 1000 { return refuse(StatusCode::BAD_REQUEST, "invalid_text"); }
+    if !core.assistant.installed() { return refuse(StatusCode::CONFLICT, "not_installed"); }
+    if !playing(&core).is_null() { return refuse(StatusCode::CONFLICT, "game_running"); }
+    let Ok(_turn) = core.assistant.turn.try_acquire() else { return refuse(StatusCode::CONFLICT, "busy"); };
+    match core.assistant.translate(&core, text).await {
+        Ok(found) => Json(found).into_response(),
+        Err(e) => failed(&core, e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    command: String,
+    /// The person has seen exactly this command and said yes.
+    #[serde(default)]
+    confirmed: bool,
+}
+
+async fn run(State(core): State<Core>, Json(request): Json<Run>) -> Response {
+    let assistant = core.assistant.clone();
+    let Ok(_turn) = assistant.turn.try_acquire() else { return refuse(StatusCode::CONFLICT, "busy"); };
+    // Looked at again here: what the caller says about it does not count.
+    let found = match powershell(&assistant.leash, "check", &json!({"command":request.command}), 30).await {
+        Ok(found) => found,
+        Err(e) => return failed(&core, e),
+    };
+    if found["valid"] != true { return refuse(StatusCode::BAD_REQUEST, "invalid_command"); }
+    let safe = found["safe"] == true;
+    if !safe && !request.confirmed { return refuse(StatusCode::FORBIDDEN, "needs_confirmation"); }
+    let kept = assistant.folder.join("kept").join(now().to_string());
+    tracing::info!(safe, "assistant runs a command"); // Not which one: names of files do not belong in the log.
+    match powershell(&assistant.leash, "run", &json!({"command":request.command,"keep":kept}), if safe { 60 } else { 600 }).await {
+        Ok(mut done) => { done["keep"] = json!(kept); Json(done).into_response() }
+        Err(e) if e.to_string() == "took_too_long" => refuse(StatusCode::GATEWAY_TIMEOUT, if safe { "took_too_long" } else { "stopped_halfway" }),
+        Err(e) => { tracing::warn!(error=?e, "assistant"); refuse(StatusCode::BAD_GATEWAY, "powershell_failed") }
+    }
+}
+
+async fn install(State(core): State<Core>) -> Response {
+    let assistant = core.assistant.clone();
+    if !assistant.fetching() && !assistant.installed() {
+        *assistant.trouble.lock().unwrap() = None;
+        let own = assistant.clone();
+        *assistant.fetching.lock().unwrap() = Some(tokio::spawn(async move {
+            if let Err(e) = own.install().await {
+                tracing::warn!(error=?e, "assistant download");
+                *own.trouble.lock().unwrap() = Some(if e.to_string() == "wrong_file" { "wrong_file" } else { "download_failed" }.into());
+            }
+        }));
+    }
+    (StatusCode::ACCEPTED, Json(assistant.status(&core))).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice { model: Option<PathBuf> }
+
+async fn choose(State(core): State<Core>, Json(choice): Json<Choice>) -> Response {
+    let fits = |p: &PathBuf| p.is_absolute() && p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf"));
+    if choice.model.as_ref().is_some_and(|p| !fits(p)) { return refuse(StatusCode::BAD_REQUEST, "not_a_model"); }
+    let settings = Settings { model: choice.model, ..core.assistant.settings() };
+    let saved = std::fs::create_dir_all(&core.assistant.folder)
+        .and_then(|_| std::fs::write(core.assistant.folder.join("settings.json"), serde_json::to_vec_pretty(&settings).unwrap_or_default()));
+    if saved.is_err() { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "cannot_save"); }
+    core.assistant.unload("another model");
+    Json(core.assistant.status(&core)).into_response()
+}
+
+/// Removes the download. Copies of overwritten files and the settings stay.
+async fn remove(State(core): State<Core>) -> Response {
+    let assistant = &core.assistant;
+    let task = assistant.fetching.lock().unwrap().take();
+    if let Some(task) = task { task.abort(); let _ = task.await; }
+    assistant.unload("removed");
+    tokio::time::sleep(Duration::from_millis(500)).await; // Windows lets go of the files a moment later.
+    for part in [&ENGINE, &MODEL] {
+        for name in [part.name.to_owned(), format!("{}.part", part.name)] { let _ = std::fs::remove_file(assistant.folder.join(name)); }
+    }
+    let _ = std::fs::remove_dir_all(assistant.folder.join(ENGINE_FOLDER));
+    Json(assistant.status(&core)).into_response()
+}
+
+/// Frees the graphics memory when a game starts or nobody has asked for a while.
+pub async fn watch(core: Core) -> Result<()> {
+    let kept = core.assistant.folder.join("kept");
+    let _ = tokio::task::spawn_blocking(move || {
+        for old in std::fs::read_dir(kept).into_iter().flatten().flatten() {
+            let made = old.file_name().to_string_lossy().parse::<i64>();
+            if made.is_ok_and(|at| now() - at > 30 * 86_400_000) { let _ = std::fs::remove_dir_all(old.path()); }
+        }
+    }).await;
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Some(used) = core.assistant.engine.lock().unwrap().as_ref().map(|e| e.used) else { continue };
+        if !playing(&core).is_null() { core.assistant.unload("a game runs"); continue; }
+        let free = core.assistant.turn.available_permits() > 0;
+        if free && used.elapsed() > Duration::from_secs(60 * core.assistant.settings().idle_minutes) { core.assistant.unload("idle"); }
+    }
+}
+
+pub fn routes() -> Router<Core> {
+    Router::new()
+        .route("/v1/assistant", get(|State(c): State<Core>| async move { Json(c.assistant.status(&c)) }).post(install).put(choose).delete(remove))
+        .route("/v1/assistant/ask", post(ask))
+        .route("/v1/assistant/run", post(run))
+}

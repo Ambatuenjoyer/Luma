@@ -111,11 +111,11 @@ async fn sweep(path: &std::path::Path) {
 }
 
 // Ends PresentMon together with Core, however Core ends. Otherwise an update would find its file in use.
-struct Leash(windows_sys::Win32::Foundation::HANDLE);
+pub struct Leash(windows_sys::Win32::Foundation::HANDLE);
 unsafe impl Send for Leash {}
 unsafe impl Sync for Leash {}
 impl Leash {
-    fn new() -> Self {
+    pub fn new() -> Self {
         use windows_sys::Win32::System::JobObjects::*;
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -125,7 +125,7 @@ impl Leash {
             Self(job)
         }
     }
-    fn hold(&self, child: &Child) {
+    pub fn hold(&self, child: &Child) {
         if let Some(process) = child.raw_handle() {
             unsafe { windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, process) };
         }
