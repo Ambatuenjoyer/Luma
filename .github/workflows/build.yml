@@ -149,8 +149,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { android: 29, image: default } # What Samsung left on the Tab S4.
-          - { android: 36, image: google_apis }
+          - { android: 29, image: default, gpu: swiftshader_indirect } # What Samsung left on the Tab S4.
+          - { android: 36, image: google_apis, gpu: swangle_indirect } # The other one brought the emulator itself down in three of five runs.
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -167,7 +167,7 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd -n tablet -k "$image"
           printf 'hw.lcd.width=2560\nhw.lcd.height=1600\nhw.lcd.density=360\nhw.keyboard=yes\nhw.ramSize=3072\nhw.initialOrientation=landscape\n' >> "$ANDROID_AVD_HOME/tablet.avd/config.ini"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          nohup "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot -gpu ${{ matrix.gpu }} > emulator.log 2>&1 &
           timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
       - name: Pair, press buttons, turn the PC off and wake it
         run: python3 -u tests/tablet.py Luma-Tablet.apk
