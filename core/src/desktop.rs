@@ -20,7 +20,7 @@ pub fn connect(core: Core) -> std::io::Result<()> {
                     agent(json!({"op":"outputs.take"}))).await else {return;};
                 if !reply["ticket"].is_string() {core.output_refresh.notify_one();return;}
                 let result = match serde_json::from_value::<commands::Command>(reply["command"].clone()) {
-                    Ok(cmd) if cmd.op.output() && cmd.valid()=>commands::execute(&core,cmd).await,
+                    Ok(cmd) if cmd.op.output() && cmd.valid()=>commands::execute(&core,cmd,true).await,
                     _=>json!({"status":"failed","error":"invalid_action"}),
                 };
                 let _ = tokio::time::timeout(Duration::from_secs(3),agent(json!({

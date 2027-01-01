@@ -622,6 +622,36 @@ async fn look_back(State(core): State<Core>, Query(ask): Query<Ask>) -> Response
     }
 }
 
+// ---- Lamps that somebody has set here, past Home Assistant
+
+/// The lamps that were set by hand since the last look. What was before the first one is old.
+pub fn newer(before: Option<&Value>, now: &Value) -> Vec<String> {
+    let Some(before) = before else { return vec![] };
+    now.as_object().into_iter().flatten().filter(|(id, at)| before[id.as_str()] != **at).map(|(id, _)| id.clone()).collect()
+}
+
+/// The server ends the automations that are at work on them. Without a server or Home Assistant nothing happens.
+pub async fn hands(core: Core, lamps: Vec<String>) {
+    let Some(link) = core.server.link() else { return };
+    let work = async { Line::to(&link).await?.ask("POST", "/v1/lights/hands", Some(&json!(lamps))).await };
+    match tokio::time::timeout(Duration::from_secs(8), work).await {
+        Ok(Ok((200, reply))) if reply["ended"].as_array().is_some_and(|e| !e.is_empty()) => {
+            tracing::info!(automations=%reply["ended"], "ended for a lamp that was set by hand");
+            let _ = tokio::time::timeout(Duration::from_secs(3), agent(json!({"op":"lighting.again","ids":lamps}))).await;
+        }
+        Ok(Ok(_)) => {} // Also a server from before it could do this.
+        _ => tracing::info!("the server was not told of a lamp that was set by hand"),
+    }
+}
+
+#[test]
+fn lamps_set_by_hand() {
+    let now = json!({"a":5,"b":7});
+    assert!(newer(None, &now).is_empty() && newer(Some(&now), &now).is_empty() && newer(Some(&Value::Null), &Value::Null).is_empty());
+    assert_eq!(newer(Some(&json!({"a":5,"b":6})), &now), ["b"]);
+    assert_eq!(newer(Some(&json!({})), &now), ["a", "b"]);
+}
+
 // ---- Tablets that the server manages. What can be asked for is the server's business, see its README. All for the owner.
 
 fn escape(text: &str) -> String {
