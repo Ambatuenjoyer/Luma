@@ -187,7 +187,7 @@ class Finder {
     // A request in words comes first, two words may just as well be a name.
     int words = 0;
     for (size_t i = 0; i < text.size(); i++) if (!iswspace(text[i]) && (!i || iswspace(text[i - 1]))) words++;
-    if (words > 1) out.insert(words > 2 ? out.begin() : out.end(), {L"Ask Luma", L"Local AI writes a command", AskLuma, icon::Edit});
+    if (words > 1) out.insert(words > 2 ? out.begin() : out.end(), {L"Ask Luma AI", L"Writes a command for it", AskLuma, icon::Sparkles});
     return out;
   }
   // Replies with WM_FOUND: wParam is the request number, lParam an owned vector.

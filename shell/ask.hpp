@@ -1,4 +1,4 @@
-// "Ask Luma": sends a request in words to Core, where a local model turns it into a PowerShell command. See docs/CORE.md.
+// "Ask Luma AI": sends a request in words to Core, where a local model turns it into a PowerShell command. See docs/CORE.md.
 // Core decides what may run without a yes, and refuses the rest. This only shows it and passes the yes on.
 #pragma once
 #include "activity.hpp"

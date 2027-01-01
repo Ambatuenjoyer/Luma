@@ -28,7 +28,7 @@ The services script builds with Cargo.lock, runs Rust tests and exercises the Ag
 
 ## Local access
 
-Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter or open shell endpoint: commands come only from the owner, see [Ask Luma](#ask-luma). Nothing is sent anywhere, unless you connect a server of your own as described under [Luma Server](#luma-server). Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
+Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter or open shell endpoint: a paired device can only run what [Luma AI](#luma-ai) has just written for it. Nothing is sent anywhere, unless you connect a server of your own as described under [Luma Server](#luma-server). Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
 
 Use Windows PowerShell under the installing account. This example keeps the owner credential in memory. Do not paste it into logs or browser code.
 
@@ -54,9 +54,10 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /commands | read | Commands, required scope, ID, timeout and confirmation |
 | POST /commands | command scope | Execution result or explicit failure |
 | GET /games | read | Installed Steam games with their IDs |
-| GET, POST, PUT or DELETE /assistant | owner | Ask Luma: state, download it, choose another model with `{"model":"C:\\x.gguf"}` (`null` for Luma's own), or remove the download. See [below](#ask-luma) |
-| POST /assistant/ask | owner | Turn `{"text":"…"}` into a command. Nothing runs |
-| POST /assistant/run | owner | Run `{"command":"…","confirmed":false}` |
+| GET /assistant | assistant | [Luma AI](#luma-ai): whether it is there, its download, and whether a game keeps it off |
+| POST, PUT or DELETE /assistant | owner | Download it, choose another model with `{"model":"C:\\x.gguf"}` (`null` for Luma's own), or remove the download |
+| POST /assistant/ask | assistant | Turn `{"text":"…"}` into a command. Nothing runs |
+| POST /assistant/run | assistant | Run `{"command":"…","confirmed":false}` |
 | GET /scripts | read | IDs of approved scripts |
 | GET /activity | read | Latest 100 foreground or game session rows and latest 100 rows of load |
 | GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
@@ -156,6 +157,8 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
 | sleep | `{"op":"system.sleep","confirm":true}` | Only this command, and without the question at the PC. The device should ask instead |
 
+The scope `assistant` has no command here. It allows [Luma AI](#luma-ai), and with that, in effect, anything you could do at the PC without administrator rights.
+
 hotkeys.json lies beside apps.json too and is edited in Luma's settings under **Tablet and phone, Hotkeys**: `{"Ctrl-Shift-M":{"name":"Mute Discord","keys":"Ctrl+Shift+M"}}`. A request names an entry and can never send keys of its own. `state.hotkeys` lists them as `{id,name,keys}`. "ok" means that Windows took the keys, not that a program did something with them. `front_is_administrator` comes when the program in front has more rights than Luma, because Windows drops the keys then. `input_blocked` comes for example while the PC is locked. Ctrl+Alt+Del and Win+L cannot be pressed by any program, and some games ignore simulated keys.
 
 scripts.json lies beside apps.json. The owner writes the program and every argument, a request only names the entry:
@@ -210,14 +213,15 @@ With `back` Core notes what was there before each step, also across a restart. I
 
 Each run has up to 16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
 
-## Ask Luma
+## Luma AI
 
-Type a request of two words or more into search and choose **Ask Luma**. A language model on this PC writes one PowerShell command for it. The first use offers the download: [llama.cpp](https://github.com/ggml-org/llama.cpp) b9222 (MIT, Vulkan, so any graphics card) and Qwen3.5-9B Q6_K (Apache 2.0), 7.5 GB together, from GitHub and Hugging Face. Both are checked against a fixed SHA-256. Everything lies in `%LOCALAPPDATA%\Luma\core\ai`.
+Click the sparkles in the top bar and type a request, or type one of two words or more into search and choose **Ask Luma AI**. The tablet has a page for it too. A language model on this PC writes one PowerShell command for it. The first use offers the download: [llama.cpp](https://github.com/ggml-org/llama.cpp) b9222 (MIT, Vulkan, so any graphics card) and Qwen3.5-9B Q6_K (Apache 2.0), 7.5 GB together, from GitHub and Hugging Face. Both are checked against a fixed SHA-256. Everything lies in `%LOCALAPPDATA%\Luma\core\ai`.
 
 - **Model.** Core starts `llama-server.exe` for the first question, on a free loopback port with a random key, and ends it after five minutes without one or as soon as a game runs. While a game runs, questions get 409 `game_running`. `settings.json` in that folder has `model` (any .gguf file), `context` and `idle_minutes`. The model gets the request and the paths of the usual folders, never files or results.
 - **Checking.** `core/src/assistant.ps1` reads the command with PowerShell's own parser. `safe` means that every part of it is on a list of things that only read. Those run at once. All others need `"confirmed":true`, which the search window sends after Enter on the command it shows. Core checks again when it runs, so a caller cannot claim that a command is safe. A command that PowerShell would refuse goes back to the model once.
 - **Undoing.** While a command runs, `Remove-Item` goes to the Recycle Bin and refuses drives without one. `Set-Content`, `Copy-Item`, `Move-Item` and the others that overwrite files copy the old file to `ai\kept\<time>` first, with its place in `where.txt`, for 30 days. `undo` is false, and the window warns and names the parts in `unsure`, when a command does anything beyond that, such as starting programs or calling .NET.
-- **Limits.** This protects against a model that gets it wrong, not against somebody who can already run programs as you. Reading commands stop after a minute, others after ten, and may then be half done. Commands run with your rights, without administrator rights. There is no scope for a tablet to use any of this.
+- **Limits.** This protects against a model that gets it wrong, not against somebody who can already run programs as you. Reading commands stop after a minute, others after ten, and may then be half done. Commands run with your rights, without administrator rights.
+- **Tablets.** A device that was let in with *Allow* or a code has the scope `assistant`. It is asked about changes as the PC's window does, and may run the same things, also those that cannot be undone. Core only accepts the latest command that was written for that device (`not_offered` otherwise), once. So its token alone sends no commands of somebody's own, but whoever holds the unlocked tablet can ask for anything. A tablet paired before this existed asks the PC again first. A change that has begun goes on when the tablet loses its connection. The download can only be started and removed at the PC.
 
 `tests/assistant.py` tries the checks and the undoing, `tests/core.ps1` the rest with a stand-in for the model. `tests/ask_model.py` asks the real model on a build machine and counts what it gets right.
 

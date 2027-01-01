@@ -45,7 +45,7 @@ fun SettingsScreen(hub: Hub) {
                     Words(p.address, 14.sp, Soft)
                     Spacer(Modifier.height(10.dp))
                     Words(condition(hub, ticking(1000)), 15.sp, Soft, lines = 2)
-                    val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "sleep" to "sleep", "scripts" to "scripts")
+                    val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "sleep" to "sleep", "scripts" to "scripts", "assistant" to "Luma AI")
                     Words("May control: " + names.filter { it.first in p.scopes }.joinToString { it.second }.ifEmpty { "nothing, only look" }, 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 3)
                     Words(serverWords(hub), 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 2)
                     hub.kept?.let { (at, deck) ->

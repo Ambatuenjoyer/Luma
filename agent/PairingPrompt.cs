@@ -74,7 +74,7 @@ namespace GoveeDreamView
                 Line("Allow \"" + name + "\" to control this PC?", 13, 20, 28, ForeColor);
                 Line("The same number has to be on its screen:", 10, 54, 22, soft);
                 Line(number.Insert(3, " "), 30, 80, 58, ForeColor);
-                Line("It can then start games, control media, sound, lights and displays, and put the PC to sleep. You can remove it in Luma's settings.", 9, 146, 56, soft);
+                Line("It can then start games, control media, sound, lights and displays, put the PC to sleep, and use Luma AI, which runs commands on this PC. You can remove it in Luma's settings.", 9, 146, 56, soft);
                 void Push(string text, int left, Color back, Color fore, bool allow)
                 {
                     var b = new Button { Text = text, Left = S(left), Top = S(216), Width = S(190), Height = S(40), FlatStyle = FlatStyle.Flat, BackColor = back,

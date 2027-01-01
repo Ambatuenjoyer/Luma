@@ -9,7 +9,7 @@ namespace luma {
 enum class Act {
   None, Launcher, Desktop, Clock, Quick, Mute, Volume, Network, Bluetooth, Sound, Settings, Notifications,
   Back, LightsPage, LightsAll, LightToggle, LightOpen, LightBrightness, LightColor, LightHue, LightSat, LightKelvin,
-  LightFollow, LightIcon, Field, ScenesPage, SceneApply, SceneOpen, SceneNew, SceneUpdate, SceneDelete, Search, Result, AskGo, AskKept,
+  LightFollow, LightIcon, Field, ScenesPage, SceneApply, SceneOpen, SceneNew, SceneUpdate, SceneDelete, Search, LumaAI, Result, AskGo, AskKept,
   SetupOpen, SetupDo, SetupPage, // The settings of the lighting engine. SetupPage: a row that leads to another page of them
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
@@ -48,6 +48,7 @@ struct Ask {
   unsigned long long since = 0; // when Review came up
 };
 struct Query { std::wstring text; Ask ask; std::vector<Found> found; int pick = 0;
+  bool ai = false; // Only for Luma AI, opened from its icon.
   // Only for the Start menu, which is the search window with more around it.
   bool start = false; std::vector<Found> pins, all, recent; int tab = 0, scroll = 0; Act confirm = Act::None; std::wstring user;
   std::vector<Found>& list() { return !text.empty() ? found : tab ? recent : all; }
@@ -364,10 +365,10 @@ class Painter {
 
     float limit = middle + w + 20; // Parts are left out, least important last in line, where the bar is short.
     // Shortcuts sit bare on the glass, so the pills stay the things with a value.
-    for (auto [g, act] : {std::pair{icon::Bell, Act::Notifications}, {icon::Down, Act::Downloads}, {icon::Snip, Act::Snip}, {icon::Clipboard, Act::Clipboard}, {icon::Gear, Act::LumaSettings}}) {
+    for (auto [g, act] : {std::pair{icon::Bell, Act::Notifications}, {icon::Down, Act::Downloads}, {icon::Snip, Act::Snip}, {icon::Clipboard, Act::Clipboard}, {icon::Gear, Act::LumaSettings}, {icon::Sparkles, Act::LumaAI}}) {
       if (width < 1200 && (act == Act::Snip || act == Act::Clipboard)) continue;
       control({x - 28, Top, x, Bottom}, act, 0, 0, 14);
-      c.glyph(g, {x - 28, Top, x, Bottom}, c.theme.text, .9f, 14);
+      c.glyph(g, {x - 28, Top, x, Bottom}, c.theme.text, .9f, g[0] == 1 ? 17.f : 14.f); // Tabler leaves a margin around its icons.
       if (act == Act::Notifications && m.unseen) c.dot(x - 8, Top + 7, 3, 0xFF6B5E);
       if (act == Act::Downloads && (m.downloading || m.downloaded)) c.dot(x - 8, Top + 7, 3, m.downloading ? 0x25B7EF : 0x5FD39A);
       x -= 30;
@@ -696,7 +697,7 @@ class Painter {
     c.text(f.note, {370, y, SearchWidth - 20, y + 46}, Align::Right, .5f, false, -1);
   }
   static float search_width(Query const& q) { return q.start ? StartWidth : SearchWidth; }
-  static float search_height(Query const& q) { return q.start ? StartHeight : q.ask.state ? ask_height(q) : q.text.empty() ? 56.f : 64 + (std::max)(1, int(q.found.size())) * 48.f + 12; }
+  static float search_height(Query const& q) { return q.start ? StartHeight : q.ask.state ? ask_height(q) : q.text.empty() || q.ai ? 56.f : 64 + (std::max)(1, int(q.found.size())) * 48.f + 12; }
   void search(Query const& q) { on_glass(search_width(q), search_height(q), [&] { if (q.start) start(q); else results(q); }); }
   void typed(Query const& q, float width) {
     plate({0, 0, width, 52});
@@ -776,15 +777,16 @@ class Painter {
   }
   void results(Query const& q) {
     plate({0, 0, SearchWidth, 56});
-    c.glyph(icon::Search, {10, 0, 54, 56}, c.theme.text, .7f, 17);
-    if (q.text.empty()) c.text(L"Search apps, settings and files", {64, 0, SearchWidth - 20, 56}, Align::Left, .45f, false, 3);
+    c.glyph(q.ai ? icon::Sparkles : icon::Search, {10, 0, 54, 56}, c.theme.text, .7f, q.ai ? 20.f : 17.f);
+    if (q.text.empty()) c.text(q.ai ? L"Ask Luma AI to find, create or tidy something" : L"Search apps, settings and files", {64, 0, SearchWidth - 20, 56}, Align::Left, .45f, false, 3);
     std::wstring shown = q.text; // A long request shows its end, where the typing goes on.
-    while (shown.size() > 20 && c.measure(shown, false, 3) > SearchWidth - 82) shown.erase(0, 4);
+    while (shown.size() > 20 && c.measure(shown, false, 3) > SearchWidth - (q.ai ? 162 : 82)) shown.erase(0, 4);
     if (!q.text.empty()) c.text(shown, {58, 0, SearchWidth - 20, 56}, Align::Left, 1, false, 3);
     float at = 58 + (q.text.empty() ? 0 : (std::min)(c.measure(shown, false, 3) + 1, SearchWidth - 80));
     c.fill({at, 17, at + 1.5f, 39}, 0, c.theme.accent);
     if (q.text.empty()) return;
     if (q.ask.state) { asking(q); return; }
+    if (q.ai) { control({SearchWidth - 92, 12, SearchWidth - 12, 44}, Act::Result, 0, .14f); c.text(L"Ask   \x21B5", {SearchWidth - 92, 12, SearchWidth - 12, 44}, Align::Center, 1, true, -1); return; }
     plate({0, 64, SearchWidth, search_height(q)});
     if (q.found.empty()) c.text(L"Nothing found", {0, 70, SearchWidth, 118}, Align::Center, .6f);
     for (int i = 0; i < int(q.found.size()); i++) found_row(q, i, 70 + i * 48.f);

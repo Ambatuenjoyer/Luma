@@ -57,7 +57,7 @@ private val glyphs = mapOf(
     "terminal-2" to 0xebef, "power" to 0xeb0d, "apps" to 0xebb6, "bolt" to 0xea38, "pencil" to 0xeb04, "plus" to 0xeb0b, "x" to 0xeb55,
     "check" to 0xea5e, "search" to 0xfdaa, "chevron-left" to 0xea60, "chevron-right" to 0xea61, "alert-triangle" to 0xea06,
     "rocket" to 0xec45, "trash" to 0xeb41, "refresh" to 0xeb13, "device-tv" to 0xea8d, "music" to 0xeafc, "star" to 0xeb2e, "world" to 0xeb54,
-    "folder" to 0xeaad, "photo" to 0xeb0a, "brand-steam" to 0xed6f, "brand-discord" to 0xece3, "brand-spotify" to 0xed03, "brand-youtube" to 0xec90,
+    "folder" to 0xeaad, "file" to 0xeaa4, "photo" to 0xeb0a, "brand-steam" to 0xed6f, "brand-discord" to 0xece3, "brand-spotify" to 0xed03, "brand-youtube" to 0xec90,
     "microphone" to 0xeaf0, "moon" to 0xeaf8, "sun" to 0xeb30, "eye" to 0xea9a, "video" to 0xed22, "message" to 0xeaef, "lock" to 0xeae2,
     "sparkles" to 0xf6d7, "flame" to 0xec2c, "wifi" to 0xeb52, "wifi-off" to 0xecfa, "plug-connected" to 0xf00a, "cpu" to 0xef8e, "server" to 0xeb1f, "keyboard" to 0xebd6,
 )

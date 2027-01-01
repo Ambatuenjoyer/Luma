@@ -99,7 +99,8 @@ constexpr wchar_t Apps[] = L"\xE80A", Bell[] = L"\xEA8F", Wifi[] = L"\xE701", Wi
   Delete[] = L"\xE74D", Add[] = L"\xE710", Save[] = L"\xE74E", Check[] = L"\xE73E", Search[] = L"\xE721", File[] = L"\xE8A5", Clipboard[] = L"\xE77F", Snip[] = L"\xF407",
   Down[] = L"\xE896", Folder[] = L"\xE8B7", Close[] = L"\xE711", Up[] = L"\xE70E", Chevron[] = L"\xE70D", Game[] = L"\xE7FC", Calendar[] = L"\xE787",
   Clock[] = L"\xE823", Image[] = L"\xEB9F", Movie[] = L"\xE8B2", Music[] = L"\xE8D6", Zip[] = L"\xF012", Box[] = L"\xE7B8", Flip[] = L"\xE8AB", User[] = L"\xE77B",
-  Play[] = L"\xF5B0", Pause[] = L"\xF8AE", Previous[] = L"\xF8AC", Skip[] = L"\xF8AD";
+  Play[] = L"\xF5B0", Pause[] = L"\xF8AE", Previous[] = L"\xF8AC", Skip[] = L"\xF8AD",
+  Sparkles[] = L"\1\xF6D7"; // Tabler, as on the tablet
 }
 
 inline unsigned mix(unsigned a, unsigned b, float t) {

@@ -15,6 +15,7 @@ now = lambda: int(time.time() * 1000)
 
 class Pc:
     def __init__(self, code):
+        self.ran = [] # What Luma AI was allowed to do.
         self.question, self.answer = None, 'waiting' # What the PC would show, and what its owner pressed.
         self.code, self.tokens, self.commands, self.lock, self.streams = code, set(), [], threading.Condition(), []
         self.revision, start, self.shown, self.own = 1, now(), False, False
@@ -212,11 +213,16 @@ def serve(pc):
                 elif pc.answer == 'allowed':
                     pc.question, token = None, secrets.token_hex(32)
                     pc.tokens.add(token)
-                    self.reply(200, {'status': 'ok', 'id': 'tablet-2', 'token': token, 'scopes': ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep']})
+                    self.reply(200, {'status': 'ok', 'id': 'tablet-2', 'token': token, 'scopes': ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep', 'assistant']})
                 else:
                     self.reply(200, {'status': 'waiting'})
             elif not self.known():
                 pass
+            elif self.path == '/v1/assistant/ask':
+                self.reply(200, {'valid': True, 'safe': False, 'undo': True, 'unsure': [], 'note': 'Makes a sample folder.', 'command': "New-Item -ItemType Directory 'C:\\Sample'"})
+            elif self.path == '/v1/assistant/run':
+                pc.ran.append(body)
+                self.reply(200, {'files': [{'name': 'Sample', 'path': 'C:\\Sample', 'size': -1, 'at': '2027-01-01 12:00'}], 'count': 1, 'text': '', 'errors': [], 'deleted': 0, 'kept': 0})
             elif self.path == '/v1/pass':
                 if 'server' not in pc.state:
                     return self.reply(404, {'error': 'no_server'})
@@ -237,7 +243,7 @@ def serve(pc):
                 return self.reply(200, {'id': 'one', 'jpg': base64.b64encode(pc.picture()).decode()})
             answer = {'/v1/lights/1F:80:C5:32:32:36:72:4E/effect': lambda: {'effect': 'html:a', 'name': 'Aurora', 'own': pc.own, 'error': '', 'missing': [],
                           'settings': [{'key': 'mode', 'label': 'Direction', 'type': 'combobox', 'min': 0, 'max': 100, 'values': ['Left', 'Right'], 'value': 'Left' if pc.own else 'Right'}]},
-                      '/v1/lights/effects': lambda: [{'id': 'html:a', 'name': 'Aurora', 'favorite': True}], '/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
+                      '/v1/lights/effects': lambda: [{'id': 'html:a', 'name': 'Aurora', 'favorite': True}], '/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/assistant': lambda: {'installed': True, 'downloading': False, 'game': None}, '/v1/activity/report': pc.report,
                       '/v1/activity/recap': lambda: {'seconds': 90000, 'games_seconds': 40000, 'before': None, 'daily': [{'day': f'2026-12-{21 + i}', 'seconds': 9000, 'games': 4000} for i in range(7)],
                           'changed': [], 'crashes': 1, 'power_losses': 0, 'games': [], 'apps': []},
                       '/v1/activity/timeline': lambda: [{'at': now() - 60000, 'until': None, 'kind': 'driver', 'title': 'Sample card', 'text': 'Updated to 2.0, was 1.0'}],
@@ -543,6 +549,16 @@ def main(apk):
     shot('lights')
     tap('Use the shared settings again')
     wait(lambda: pc.commands[-1] == {'op': 'lighting.set', 'id': '1F:80:C5:32:32:36:72:4E', 'light': {'shared': True}}, 'and gives that up again')
+    tap('Luma AI')
+    write('What should Luma AI', 'folder') # Enter asks.
+    find("New-Item -ItemType Directory 'C:\\Sample'")
+    if pc.ran:
+        raise SystemExit('FAILED a change ran without a yes')
+    shot('assistant')
+    time.sleep(1)
+    tap('Run')
+    wait(lambda: pc.ran == [{'command': "New-Item -ItemType Directory 'C:\\Sample'", 'confirmed': True}], 'Luma AI shows a change and makes it after a yes')
+    find('1 result')
     tap('Server')
     find('Sample service')
     ok('shows Unraid and services from Luma Server')

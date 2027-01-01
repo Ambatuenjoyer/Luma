@@ -1,6 +1,7 @@
 """Pairs with a running Core over the network and checks what a paired device may do.
 
-  remote.py TOKEN    the owner's token, see docs/CORE.md
+  remote.py TOKEN              the owner's token, see docs/CORE.md
+  remote.py TOKEN assistant    only Luma AI, with the stand-in for the model that tests/core.ps1 sets up
 
 Needs only Python. It is also the reference for a client: see pair() below.
 Turns network access on and leaves it as it was."""
@@ -160,6 +161,44 @@ def wait(want, seconds=15):
     raise SystemExit(f'FAILED waiting, last seen: {r}')
 
 
+def assistant():
+    """What a device may do with Luma AI."""
+    before = owner('GET', 'remote')[1]
+    adapter, device = before['adapters'][0], None
+    try:
+        owner('PUT', 'remote', {'enabled': True, 'adapter': adapter['id']})
+        wait(lambda r: r['listening'])
+        code = owner('POST', 'remote/pairing', {'scopes': ['read', 'assistant']})[1]['code']
+        device = pair('%s:%d' % (adapter['address'], before['port']), code, 'Asks Luma AI')[1]
+        c = Pinned('%s:%d' % (adapter['address'], before['port']), device['pin'])
+        c.sock.settimeout(60)
+        def go(method, path, body=None):
+            return ask(c, method, 'assistant' + path, body, device['token'])
+        status, now = go('GET', '')
+        check(status == 200 and now['installed'] and now['folder'] is None, 'a tablet sees whether Luma AI is ready')
+        for method, body in ('POST', {}), ('PUT', {'model': None}), ('DELETE', None):
+            check(go(method, '', body)[0] == 403, f'{method} stays with the owner')
+        status, found = go('POST', '/ask', {'text': 'where is windows'})
+        check(status == 200 and found['safe'], 'it can ask')
+        status, done = go('POST', '/run', {'command': found['command']})
+        check(status == 200 and done['count'] == 1, 'and look things up')
+        found = go('POST', '/ask', {'text': 'test-write'})[1]
+        check(go('POST', '/run', {'command': found['command']})[1] == {'error': 'needs_confirmation'}, 'a change needs a yes there too')
+        check(go('POST', '/run', {'command': 'Get-Date', 'confirmed': True})[1] == {'error': 'not_offered'}, 'it cannot send a command of its own')
+        status, done = go('POST', '/run', {'command': found['command'], 'confirmed': True})
+        check(status == 200 and not done['errors'], 'with a yes the change is made')
+        check(go('POST', '/run', {'command': found['command'], 'confirmed': True})[1] == {'error': 'not_offered'}, 'once')
+        c.close()
+    finally:
+        if device:
+            owner('DELETE', 'devices/' + device['id'])
+        owner('PUT', 'remote', {'enabled': before['enabled'], 'adapter': before['adapter']})
+
+
+if sys.argv[2:] == ['assistant']:
+    assistant()
+    sys.exit()
+
 status, before = owner('GET', 'remote')
 check(status == 200 and not before['enabled'] and not before['listening'], 'network access is off at first')
 check(before['adapters'], 'there is an adapter with a private address')
@@ -213,7 +252,7 @@ try:
     check(status == 429 and reply['retry_in'] > 60, 'one question at a time')
     check(press('Allow') == digits, 'the PC shows the same six digits')
     status, given = answer(host, asked, tablet['pin'])
-    check(status == 200 and given['scopes'] == ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep'], 'Allow pairs it')
+    check(status == 200 and given['scopes'] == ['read', 'apps', 'media', 'lighting', 'display', 'audio', 'sleep', 'assistant'], 'Allow pairs it')
     devices.append(given['id'])
     check(answer(host, asked, tablet['pin'], 0)[0] == 410, 'an answer is fetched once')
     c = Pinned(host, tablet['pin'])
@@ -245,6 +284,7 @@ try:
     c = Pinned(host, tablet['pin'])
     status, frame = ask(c, 'GET', 'state', token=tablet['token'])
     check(status == 200 and frame['state']['host']['wake']['mac'] == adapter['mac'], 'state, with the address to wake this PC')
+    check(ask(c, 'GET', 'assistant', token=tablet['token'])[0] == 403, 'Luma AI needs its own scope')
     for path in 'settings', 'routines', 'remote':
         check(ask(c, 'GET', path, token=tablet['token'])[0] == 403, f'{path} stays with the owner')
     ops = {x['op']: x for x in ask(c, 'GET', 'commands', token=tablet['token'])[1]}
