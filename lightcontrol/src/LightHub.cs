@@ -390,9 +390,9 @@ namespace GoveeDreamView
                     else if (look.On && look.Effect != "") _again[d.Id] = look;
                     else { _again.Remove(d.Id); d.Look.Effect = ""; d.Look.Ambient = false; } // its colour it tells itself
                     _dirty = true;
+                    _later.Change(2000, Timeout.Infinite);
                 }
             Open(Bool(q, "leased"));
-            _later.Change(2000, Timeout.Infinite);
         }
 
         private LightLook Wanted(LightDevice d) => _again.TryGetValue(d.Id, out var look) ? look : d.Look;

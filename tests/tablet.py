@@ -300,8 +300,11 @@ def adb(*args, check=True):
 
 def screen():
     """Everything on the screen as (texts, middle, enabled)."""
+    tries = []
     for _ in range(8):
-        adb('shell', 'rm -f /sdcard/w.xml; uiautomator dump /sdcard/w.xml', check=False)
+        began = time.time()
+        said = adb('shell', 'rm -f /sdcard/w.xml; uiautomator dump /sdcard/w.xml 2>&1', check=False).decode(errors='replace').strip()
+        tries.append(f'{time.time() - began:.1f} s: {said}')
         raw = adb('exec-out', 'cat /sdcard/w.xml', check=False)
         if raw.startswith(b'<?xml'):
             found = []
@@ -314,6 +317,11 @@ def screen():
                 return found
             adb('shell', 'input tap %d %d' % hint[1])
         time.sleep(1)
+    # It wants a second without any change. What changes, and whose window it is, says why it never got one.
+    shot('failed')
+    print('\n'.join(tries))
+    for what in ('dumpsys window | grep -E "mCurrentFocus|mFocusedApp"', 'timeout 6 uiautomator events 2>&1 | cut -c1-400 | tail -n 25', 'uptime', 'logcat -d -t 400 *:W | cut -c1-250 | tail -n 60'):
+        print('--   ', what, '\n' + adb('shell', what, check=False).decode(errors='replace').strip(), flush=True)
     raise SystemExit('FAILED the screen cannot be read')
 
 

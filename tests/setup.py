@@ -132,15 +132,17 @@ dock, tool, scripts = LUMA / 'dock.txt', LUMA / 'plugins' / 'ci.json', LUMA / 'c
 lamps, effect = LIGHTS / 'lights.json', LIGHTS / 'effects' / 'ci-lamp.html'
 own = {p: p.read_bytes() if p.exists() else None for p in (dock, tool, scripts, lamps, effect)}
 put(effect, '<title>CI lamp</title><canvas></canvas>')
-put(lamps, json.dumps({'Devices': [{'Id': '1F:80:C5:32:32:36:61:C3', 'Ip': '127.0.0.9', 'Sku': 'H61C3', 'Name': 'CI lamp', 'Icon': 'strip', 'Split': True, 'Look': {'On': True, 'Effect': 'wave'}}]}))
+def lamp(): put(lamps, json.dumps({'Devices': [{'Id': '1F:80:C5:32:32:36:61:C3', 'Ip': '127.0.0.9', 'Sku': 'H61C3', 'Name': 'CI lamp', 'Icon': 'strip', 'Split': True, 'Look': {'On': True, 'Effect': 'wave'}}]}))
 check(ask('PUT', 'server', {'address': serve(), 'code': CODE})[0] == 204, 'connected')
 try:
     wait('the first copy is made by itself', lambda: copies)
     put(tool, '{"name":"CI","items":[]}')
     put(scripts, '{"ci":{"path":"C:\\\\Windows\\\\System32\\\\whoami.exe"}}')
+    lamp() # Agent may have written its own list meanwhile
     check(ask('POST', 'setup')[0] == 204, 'and one when asked')
     number = len(copies) - 1
     first = copies[number]
+    check('CI lamp' in json.dumps(first['files']['lights/lights.json']), 'with the lamp in it')
     check(not any(word in name for name in first['files'] for word in ('dpapi', 'sqlite', 'pfx')), 'no keys in it: ' + ', '.join(first['files']))
     seen = ask('GET', f'setup/{number}')[1]
     check({p['name'] for p in seen['programs']} >= {'ci', 'ci.json'}, 'programs are named')
