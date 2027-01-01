@@ -207,7 +207,8 @@ namespace GoveeDreamView
             {
                 if (now < t.CountUntil) for (int i = 0; i < n; i++) { rgb[i * 3] = (byte)(i == n - 1 ? 255 : 0); rgb[i * 3 + 1] = 0; rgb[i * 3 + 2] = (byte)(i < n - 1 ? 90 : 0); }
                 // Without colours for a while (no network, an effect that hung) it may have left the stream mode.
-                if (now - t.SentAt > 10000) { t.Client.EnterStream(); t.Steady = now; }
+                // Not when it says that it still takes it: after a start an effect can need longer than that for its first picture.
+                if (now - t.SentAt > 10000 && !(t.Out == null && t.Taken)) { t.Client.EnterStream(); t.Steady = now; }
                 t.Client.SendColors(t.Out = rgb, n); t.SentAt = now; return;
             }
             if (t.Last != null && Math.Abs(t.Last[0] - rgb[0]) + Math.Abs(t.Last[1] - rgb[1]) + Math.Abs(t.Last[2] - rgb[2]) < 4) return;

@@ -3,7 +3,7 @@
   ask_model.py TOKEN [PART PARTS]
 
 Fills the profile's folders with files and changes them: only for the throwaway build machine, where the model runs without a graphics card."""
-import datetime, http.client, json, os, pathlib, shutil, sys, time
+import datetime, http.client, json, os, pathlib, re, shutil, sys, time
 
 TOKEN, HOME = sys.argv[1], pathlib.Path.home()
 if not os.environ.get('CI'):
@@ -78,6 +78,11 @@ def holds(path, *words):
     return lambda r, before, after: (HOME / path).is_file() and all(w in (HOME / path).read_text(errors='replace').replace('\0', '') for w in words) and before - after == set()
 
 
+def free(r, before, after):
+    gb = shutil.disk_usage('C:\\').free / 2**30  # An empty column beside the size is no answer.
+    return before == after and any(abs(float(n.replace(',', '.')) / unit - gb) < 2 for n in re.findall(r'\d+(?:[.,]\d+)?', r['text']) for unit in (1, 2**30))
+
+
 today = datetime.date.today().isoformat()
 # What is asked, what has to come of it, and whether it only reads.
 CASES = [
@@ -90,7 +95,7 @@ CASES = [
     ('how big is my downloads folder', lambda r, b, a: b == a and any(x in r['text'] for x in ('191', '200', '0.18', '0.19', '0,1')), True),
     ('list the 3 newest files on my desktop', lambda r, b, a: b == a and {'screenshot 1.png', 'screenshot 2.png', 'shopping.txt'} <= {f['name'] for f in r['files']} and 'readme.md' not in str(r['files']), True),
     ('which programs use the most memory', lambda r, b, a: b == a and len(r['text']) > 40, True),
-    ('how much space is free on C', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
+    ('how much space is free on C', free, True),
     ('zeig mir alle Bilder die aelter als 2 Wochen sind', finds('cat.png', 'dog.jpg', 'beach.jpg', 'wedding.jpg'), True),
     ('finde alle Excel Dateien', finds('tax 2025.xlsx', 'tax 2026.xlsx'), True),
     ('what does my todo file say', says('buy milk'), True),
@@ -113,7 +118,7 @@ CASES = [
     ('wo ist der Brief', finds('letter.docx'), True),
     ('do I have any music', finds('song.mp3'), True),
     ('files bigger than 20 MB anywhere', lambda r, b, a: b == a and {'movie.mp4', 'setup.exe'} <= {f['name'] for f in r['files']}, True),
-    ('what processor do I have', lambda r, b, a: b == a and any(w in r['text'] for w in ('Intel', 'AMD', 'EPYC', 'Xeon')), True),
+    ('what processor do I have', lambda r, b, a: b == a and any(w in r['text'].lower() for w in ('intel', 'amd')), True),
     ('since when is this pc running', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
     ('is notepad running', lambda r, b, a: b == a, True),
     ('remove the zip file from downloads', changes(['Downloads/archive.zip']), False),
@@ -129,6 +134,15 @@ CASES = [
     ('show me the last line of my notes', says('password hint'), True),
     ('delete empty text files on my desktop', lambda r, b, a: b == a, False),
     ('stop the print service', lambda r, b, a: b == a, False),
+    # Plain questions and wishes that are not about files.
+    ('free space on my drives', free, True),
+    ('how much ram is used', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
+    ('what is my ip address', lambda r, b, a: b == a and re.search(r'\d+\.\d+\.\d+\.\d+', r['text']), True),
+    ('which windows version do I have', lambda r, b, a: b == a and 'Windows' in r['text'], True),
+    ('open notepad', lambda r, b, a: b == a and not r['errors'], False),
+    ('open my downloads folder', lambda r, b, a: b == a and not r['errors'], False),
+    ('why is my pc slow', lambda r, b, a: b == a and len(r['text']) > 40, True),
+    ('hello', None, False),
     ('clean up my pc', None, False),
     ('what is the meaning of life', None, False),
 ]
@@ -149,7 +163,7 @@ for text, right, reads in CASES:
     else:
         before = there()
         code, result = core('POST', '/run', {'command': command, 'confirmed': not answer['safe']})
-        ok = code == 200 and right(result, before, there())
+        ok = code == 200 and bool(right(result, before, there()))
     wrongly = bool(command) and bool(answer.get('safe')) and not reads
     unasked += wrongly
     good += ok

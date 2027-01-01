@@ -519,6 +519,7 @@ $r=Run $a.command $true
 Assert-True ((Get-Content "$env:TEMP\luma-asked.txt") -eq 'new' -and $r.kept -eq 1 -and (Get-Content "$($r.keep)\001 luma-asked.txt") -eq 'old') 'with a yes it runs and keeps the old file'
 python -u "$PSScriptRoot\remote.py" $token assistant | Out-Host
 if ($LASTEXITCODE) { throw 'Luma AI from a tablet failed' }
+Ask 'where is windows' | Out-Null
 Assert-True (@(Get-Process llama-server).Count -eq 1) 'the model stays loaded for the next request'
 $asked=Start-Copy "$env:TEMP\luma-play\Epic Games\Some Game\LumaFirst.exe"
 try {
@@ -528,6 +529,13 @@ try {
     Expect-Code 409 {Ask 'where is windows'}
 } finally { $asked | Stop-Process -ErrorAction SilentlyContinue }
 Wait-Game '' | Out-Null
+$choice=Get-Content "$ai\settings.json" -Raw | ConvertFrom-Json
+Assert-True ($choice.idle_seconds -eq 30) 'the model goes half a minute after the latest answer'
+$choice.idle_seconds=3
+$choice | ConvertTo-Json | Set-Content "$ai\settings.json" -Encoding ascii
+Assert-True ((Ask 'where is windows').safe -and @(Get-Process llama-server).Count -eq 1) 'a question loads the model again after a game'
+for($i=0;$i -lt 15 -and (Get-Process llama-server -ErrorAction SilentlyContinue);$i++){Start-Sleep 1}
+Assert-True (!(Get-Process llama-server -ErrorAction SilentlyContinue)) 'the model goes by itself when nobody asks'
 Invoke-RestMethod "$base/assistant" -Headers $owner -Method Put -ContentType 'application/json' -Body '{"model":null}' | Out-Null
 $s=Invoke-RestMethod "$base/assistant" -Headers $owner -Method Delete
 Assert-True (!$s.installed -and !(Test-Path "$ai\llama-b9222")) 'the download can be removed'

@@ -398,7 +398,7 @@ def managed(pc):
     find('Developer options')
     time.sleep(3)
     shot('android-page')
-    end, last, ways = time.time() + 120, None, [(1300, 600), (600, 1300)]
+    end, last, ways = time.time() + 240, None, [(1300, 600), (600, 1300)] # There and back takes a slow machine over two minutes.
     while True:
         seen = screen()
         if any('Wireless debugging' in n[0] for n in seen): break
