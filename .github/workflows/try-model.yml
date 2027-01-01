@@ -11,22 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: python tests\assistant.py
-  look:
-    runs-on: windows-2022
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - shell: cmd
-        run: call shell\build.cmd
-      - shell: powershell
-        run: |
-          New-Item -ItemType Directory local\shots -Force | Out-Null
-          Start-Process local\shell\luma-shell.exe -ArgumentList '--preview', (Resolve-Path local\shots).Path -Wait
-          foreach ($f in Get-ChildItem local\shots\ask-*.png) { "PNG $($f.Name) " + [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)) }
   model:
     if: contains(github.event.head_commit.message, '[model]')
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     runs-on: windows-2022
-    timeout-minutes: 75
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - shell: powershell
@@ -39,7 +31,7 @@ jobs:
           Add-Type -AssemblyName System.Security
           $token = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\Luma\core\owner.dpapi"),$null,'CurrentUser'))
           $env:PYTHONUTF8 = 1
-          python -u tests\ask_model.py $token
+          python -u tests\ask_model.py $token ${{ matrix.part }} 4
           $code = $LASTEXITCODE
           Get-Content "$env:LOCALAPPDATA\Luma\core\core.log" -Tail 15
           exit $code

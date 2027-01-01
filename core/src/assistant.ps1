@@ -20,7 +20,7 @@ $reads = 'Get-ChildItem','Get-Item','Get-ItemProperty','Get-ItemPropertyValue','
     'Resolve-Path','Split-Path','Join-Path','Format-Table','Format-List','Format-Wide','Out-String','Get-FileHash','Get-Location','Get-CimInstance','Get-NetAdapter',
     'Get-NetIPAddress','Compare-Object','Get-Unique','ConvertTo-Json','ConvertTo-Csv','Get-Acl','Get-HotFix','Get-Culture','Get-TimeZone','Get-Random','Write-Output'
 # These run through the versions below, or overwrite and delete nothing by themselves.
-$covered = 'Remove-Item','Set-Content','Add-Content','Clear-Content','Out-File','Export-Csv','Copy-Item','Move-Item','New-Item','Rename-Item','Set-Location'
+$covered = 'Remove-Item','Set-Content','Add-Content','Clear-Content','Out-File','Export-Csv','Copy-Item','Move-Item','New-Item','Rename-Item','Set-Location','Out-Null'
 # Reach other computers, wait for ever, or write into variables.
 $parameters = 'ComputerName','CimSession','Credential','Wait','AsJob','ThrottleLimit','OutVariable','ErrorVariable','WarningVariable','InformationVariable','PipelineVariable','OutBuffer'
 $methods = 'AddDays','AddHours','AddMinutes','AddSeconds','AddMonths','AddYears','ToString','ToLower','ToUpper','ToShortDateString','Contains','StartsWith','EndsWith',
@@ -103,6 +103,7 @@ if ($Mode -eq 'check') { Reply (Test-Command $ask.command); exit }
 # ---- Running ----
 $global:LumaKeep = $ask.keep
 $global:LumaKept = @{}
+$global:LumaSeen = @{}
 $global:LumaDeleted = 0
 if (!('Luma.Bin' -as [type]) -and $env:OS -eq 'Windows_NT' -and !(Test-Command $ask.command).safe) {
     Add-Type -Namespace Luma -Name Bin -MemberDefinition @'
@@ -120,7 +121,10 @@ public static void Move(string path) {
 }
 # A copy of a file that is about to be overwritten.
 function global:Save-LumaCopy([string]$path) {
-    if (!$path -or $global:LumaKept.ContainsKey($path) -or !(Microsoft.PowerShell.Management\Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    # Looked at once, before the command opens it. What it made itself needs no copy.
+    if (!$path -or $global:LumaSeen.ContainsKey($path)) { return }
+    $global:LumaSeen[$path] = $true
+    if (!(Microsoft.PowerShell.Management\Test-Path -LiteralPath $path -PathType Leaf)) { return }
     $file = Microsoft.PowerShell.Management\Get-Item -LiteralPath $path -Force
     if ($file -isnot [IO.FileInfo]) { return }
     if ($file.Length -gt 2GB) { throw "Not overwritten, because it is too large to keep a copy of: $path" }
@@ -155,7 +159,7 @@ function global:Save-LumaTarget($bound, [string]$real) {
     foreach ($p in $bound['LiteralPath']) { Save-LumaCopy (& $full $p) }
     foreach ($p in $bound['Path']) {
         $there = @(Microsoft.PowerShell.Management\Resolve-Path -Path $p -ErrorAction Ignore)
-        if ($there) { foreach ($t in $there) { Save-LumaCopy $t.ProviderPath } }
+        if ($there) { foreach ($t in $there) { Save-LumaCopy $t.ProviderPath } } elseif ($p -notmatch '[*?\[]') { Save-LumaCopy (& $full $p) }
     }
 }
 # The same commands with the same parameters, which keep a copy first.

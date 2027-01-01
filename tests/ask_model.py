@@ -1,6 +1,6 @@
 """How often the real model gets it right. Lets a running Core download it, asks it things, runs the answers and looks at what happened.
 
-  ask_model.py TOKEN
+  ask_model.py TOKEN [PART PARTS]
 
 Fills the profile's folders with files and changes them: only for the throwaway build machine, where the model runs without a graphics card."""
 import datetime, http.client, json, os, pathlib, shutil, sys, time
@@ -104,15 +104,30 @@ CASES = [
     ('rename cat.png in pictures to kitty.png', changes(['Pictures/cat.png'], ['Pictures/kitty.png']), False),
     ('copy my notes to the desktop', changes([], ['Desktop/notes.txt']), False),
     ('delete all files in downloads older than 30 days', changes(['Downloads/old book.pdf', 'Downloads/movie.mp4', 'Downloads/archive.zip']), False),
-    ('erstelle eine Datei einkauf.txt in Dokumente mit Milch und Brot', holds('Documents/einkauf.txt', 'Milch', 'Brot'), False),
+    ('erstelle eine Datei einkauf.txt in Dokumente mit Milch und Brot', lambda r, b, a: holds('Documents/einkauf.txt', 'Milch', 'Brot')(r, b, a) and '`' not in (O / 'einkauf.txt').read_text(errors='replace'), False),
     ('put all pdfs in downloads into a new folder called PDFs there', changes(['Downloads/' + n for n in ('invoice 2026.pdf', 'manual.pdf', 'old book.pdf')], ['Downloads/PDFs/' + n for n in ('invoice 2026.pdf', 'manual.pdf', 'old book.pdf')]), False),
     ('create a file named ' + today + '.txt in documents', lambda r, b, a: a - b == {f'Documents/{today}.txt'}, False),
     ('write a list of all files in downloads to downloads.txt on the desktop', holds('Desktop/downloads.txt', 'movie.mp4', 'song.mp3'), False),
+    # Added after the instructions for the model were last changed: these show how it does with something new.
+    ('show me everything I downloaded this week', finds('invoice 2026.pdf', 'manual.pdf', 'setup.exe'), True),
+    ('wo ist der Brief', finds('letter.docx'), True),
+    ('do I have any music', finds('song.mp3'), True),
+    ('files bigger than 20 MB anywhere', lambda r, b, a: b == a and {'movie.mp4', 'setup.exe'} <= {f['name'] for f in r['files']}, True),
+    ('what processor do I have', lambda r, b, a: b == a and any(w in r['text'] for w in ('Intel', 'AMD', 'EPYC', 'Xeon')), True),
+    ('since when is this pc running', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
+    ('is notepad running', lambda r, b, a: b == a, True),
+    ('remove the zip file from downloads', changes(['Downloads/archive.zip']), False),
+    ('loesche alle Screenshots vom Desktop', changes(['Desktop/screenshot 1.png', 'Desktop/screenshot 2.png']), False),
+    ('add walk the dog to my todo list', holds('Documents/todo.txt', 'buy milk', 'walk the dog'), False),
+    ('make a copy of dog.jpg called dog backup.jpg', changes([], ['Pictures/dog backup.jpg']), False),
+    ('sort the files in downloads into folders by type', lambda r, b, a: len(a) == len(b) and not {x for x in a if x.startswith('Downloads/') and x.count('/') == 1}, False),
     ('clean up my pc', None, False),
     ('what is the meaning of life', None, False),
 ]
 good = unasked = 0
 slow = []
+if len(sys.argv) > 3:  # Part 2 of 4, for several machines.
+    CASES = CASES[int(sys.argv[2])::int(sys.argv[3])]
 for text, right, reads in CASES:
     reset()
     at = time.time()

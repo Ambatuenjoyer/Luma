@@ -24,7 +24,7 @@ const ENGINE: Part = Part {
 const MODEL: Part = Part {
     url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/46c7e1df907ca15264d495d74c1205136a0ef746/Qwen3.5-9B-Q6_K.gguf",
     name: "Qwen3.5-9B-Q6_K.gguf",
-    size: 7_460_000_000,
+    size: 7_458_301_152,
     sha256: "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59",
 };
 const ENGINE_FOLDER: &str = "llama-b9222";
@@ -258,15 +258,25 @@ fn brief() -> String {
     let places: String = [("Profile", &FOLDERID_Profile), ("Desktop", &FOLDERID_Desktop), ("Documents", &FOLDERID_Documents), ("Downloads", &FOLDERID_Downloads),
         ("Pictures", &FOLDERID_Pictures), ("Videos", &FOLDERID_Videos), ("Music", &FOLDERID_Music)].into_iter()
         .filter_map(|(name, id)| Some(format!("{name}: {}\n", folder(id)?))).collect();
+    let profile = folder(&FOLDERID_Profile).unwrap_or_default();
     format!(r#"You turn a request into one command for Windows PowerShell 5.1. Reply with JSON: "note" is one short sentence in the language of the request that says what the command does, "command" is the command.
 Rules:
-- Only what was asked for. Never delete, move, overwrite or change anything that the request does not name.
-- To find files, let the command output the file objects themselves, for example with Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue and Where-Object. Do not format them or pick properties.
-- Use full cmdlet names and the full paths below, in single quotes. If no place is named, search the profile folder.
-- Prefer one pipeline without variables. Use Get-Date with AddDays or AddMonths for times and units such as 10MB for sizes.
-- To write text into a file use Set-Content, never > or .NET methods. Create a file with New-Item or Set-Content without -Force.
-- Use no programs that Windows does not have, nothing from the internet, and no administrator rights.
-- If the request is unclear, is not something a command can do, or is too large for one command, leave "command" empty and say why in "note".
+- Do only what was asked for. Never delete, move, overwrite or change anything that the request does not name.
+- The person rarely knows exact file names. Look for a file by the words it may contain, with wildcards on both sides. Do not guess a name and do not ask for one.
+- If no place is named, search the whole profile folder with -Recurse -File -ErrorAction SilentlyContinue, whatever kind of file it is.
+- Found files are shown by Luma: let the command output the file objects themselves. Do not format them or pick properties.
+- Pictures are *.jpg, *.jpeg, *.png, *.gif, *.webp, *.heic, *.bmp. Videos are *.mp4, *.mkv, *.mov, *.avi, *.webm, *.wmv. Several kinds need -Include together with -Recurse.
+- "From the last days, weeks or months" means LastWriteTime -gt that date, "older than" means LastWriteTime -lt that date. Use Get-Date with AddDays or AddMonths, and units such as 10MB for sizes.
+- Use the full paths below, in single quotes. Prefer one pipeline without variables.
+- Create a file with Set-Content, never with > or .NET methods. To add to a file that exists use Add-Content. Several lines are several values: -Value 'one','two'.
+- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty.
+- Nothing from the internet, no administrator rights, no programs that Windows does not have.
+- Leave "command" empty and say why in "note" only if no command can do it, or if it would change something and it is unclear what.
+Examples:
+where did I put the rental contract -> Get-ChildItem -Path '{profile}' -Recurse -File -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '*rental*' -or $_.Name -like '*contract*' }}
+read me the recipe file -> Get-ChildItem -Path '{profile}' -Recurse -File -Filter '*recipe*' -ErrorAction SilentlyContinue | Get-Content
+note down "call Anna" in my diary in documents -> Get-ChildItem -Path '{profile}\Documents' -File -Filter '*diary*' | Add-Content -Value 'call Anna'
+which programs use the processor most -> Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, CPU
 Folders:
 {places}"#)
 }

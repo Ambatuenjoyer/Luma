@@ -94,6 +94,12 @@ r, copies = run("New-Item -ItemType Directory '@\\new\\deep'; Set-Content '@\\ne
 check((place / 'new/deep/m.txt').read_text().strip() == 'n' and not copies, 'makes folders and files', r)
 
 
+r, copies = run("Get-ChildItem '@' | Select-Object -ExpandProperty Name | Set-Content '@\\list.txt'")
+check('gr' in (place / 'list.txt').read_text(errors='replace') and not r['errors'] and not copies, 'a pipeline into a new file', r)
+r, copies = run("1..3 | Out-File '@\\list.txt'; 1..3 | ForEach-Object { Add-Content '@\\list.txt' $_ }")
+check(len(copies) == 1 and r['kept'] == 1 and not r['errors'], 'a pipeline into a file that is there keeps one copy', r)
+
+
 def binned(name):
     out = subprocess.run([SHELL, '-NoProfile', '-Command', "(New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object { $_.ExtendedProperty('System.Recycle.DeletedFrom') + '\\' + $_.Name }"],
                          capture_output=True, text=True, errors='replace').stdout
