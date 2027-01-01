@@ -24,7 +24,7 @@ The services script builds with Cargo.lock, runs Rust tests and exercises the Ag
 
 ## Local access
 
-Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter or shell endpoint. Nothing is sent anywhere, unless you connect a server of your own as described under [Luma Server](#luma-server). Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
+Core listens on 127.0.0.1 port 17643. Access from the network is separate, off by default and described below. There is no browser CORS, token query parameter or open shell endpoint: commands come only from the owner, see [Ask Luma](#ask-luma). Nothing is sent anywhere, unless you connect a server of your own as described under [Luma Server](#luma-server). Do not proxy this local port onto a network. Same-user native applications are trusted. A compromise of this Windows user also compromises local controls. Tokens made with POST /devices grant a subset of access to native clients on this PC. They do not work from the network.
 
 Use Windows PowerShell under the installing account. This example keeps the owner credential in memory. Do not paste it into logs or browser code.
 
@@ -50,6 +50,9 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /commands | read | Commands, required scope, ID, timeout and confirmation |
 | POST /commands | command scope | Execution result or explicit failure |
 | GET /games | read | Installed Steam games with their IDs |
+| GET, POST, PUT or DELETE /assistant | owner | Ask Luma: state, download it, choose another model with `{"model":"C:\\x.gguf"}` (`null` for Luma's own), or remove the download. See [below](#ask-luma) |
+| POST /assistant/ask | owner | Turn `{"text":"…"}` into a command. Nothing runs |
+| POST /assistant/run | owner | Run `{"command":"…","confirmed":false}` |
 | GET /scripts | read | IDs of approved scripts |
 | GET /activity | read | Latest 100 foreground or game session rows and latest 100 rows of load |
 | GET /activity/report | read | Load, time, games, frame rates and what is unusual. See Activity below |
@@ -202,6 +205,17 @@ Luma's settings make these as well, under **Games and rules**. The trigger and w
 With `back` Core notes what was there before each step, also across a restart. It puts back only what is still as the rule left it, so whatever you changed during the game stays. A display arrangement that is not saved as a profile cannot be brought back, so save the usual one too. When one game follows another, the first one's settings are put back before the second one's are made.
 
 Each run has up to 16 sequential steps, stops on failure, and can be cancelled between steps. No nested routines, power, close or settings steps. An active ID cannot overlap itself. Automatic triggers have a 30 second cooldown per routine. Inspect routine.finished and command.finished events. SQLite retains the last 500 routine outcomes. A disconnected Agent does not cause automatic command replay.
+
+## Ask Luma
+
+Type a request of two words or more into search and choose **Ask Luma**. A language model on this PC writes one PowerShell command for it. The first use offers the download: [llama.cpp](https://github.com/ggml-org/llama.cpp) b9222 (MIT, Vulkan, so any graphics card) and Qwen3.5-9B Q6_K (Apache 2.0), 7.5 GB together, from GitHub and Hugging Face. Both are checked against a fixed SHA-256. Everything lies in `%LOCALAPPDATA%\Luma\core\ai`.
+
+- **Model.** Core starts `llama-server.exe` for the first question, on a free loopback port with a random key, and ends it after five minutes without one or as soon as a game runs. While a game runs, questions get 409 `game_running`. `settings.json` in that folder has `model` (any .gguf file), `context` and `idle_minutes`. The model gets the request and the paths of the usual folders, never files or results.
+- **Checking.** `core/src/assistant.ps1` reads the command with PowerShell's own parser. `safe` means that every part of it is on a list of things that only read. Those run at once. All others need `"confirmed":true`, which the search window sends after Enter on the command it shows. Core checks again when it runs, so a caller cannot claim that a command is safe. A command that PowerShell would refuse goes back to the model once.
+- **Undoing.** While a command runs, `Remove-Item` goes to the Recycle Bin and refuses drives without one. `Set-Content`, `Copy-Item`, `Move-Item` and the others that overwrite files copy the old file to `ai\kept\<time>` first, with its place in `where.txt`, for 30 days. `undo` is false, and the window warns and names the parts in `unsure`, when a command does anything beyond that, such as starting programs or calling .NET.
+- **Limits.** This protects against a model that gets it wrong, not against somebody who can already run programs as you. Reading commands stop after a minute, others after ten, and may then be half done. Commands run with your rights, without administrator rights. There is no scope for a tablet to use any of this.
+
+`tests/assistant.py` tries the checks and the undoing, `tests/core.ps1` the rest with a stand-in for the model. `tests/ask_model.py` asks the real model on a build machine and counts what it gets right.
 
 ## Activity
 

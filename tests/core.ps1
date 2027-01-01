@@ -431,6 +431,71 @@ $tool=$seen.apps | Where-Object {$_.app -eq 'lumatool'}
 $first=$seen.apps | Where-Object {$_.app -eq 'lumafirst'}
 Assert-True ($seen.visible_since -and $tool.visible -ge $tool.seconds+8) 'a program beside the one in front counts as on screen'
 Assert-True ($null -ne $first.visible -and $first.visible -le $first.seconds+8) 'a covered one does not'
+# Ask Luma, with a small stand-in for llama-server.exe that always has the same answers.
+Add-Type -OutputType WindowsApplication -OutputAssembly "$env:TEMP\llama-server.exe" -TypeDefinition @'
+using System; using System.IO; using System.Net; using System.Net.Sockets; using System.Text;
+static class Fake {
+    static void Main(string[] a) {
+        var listener = new TcpListener(IPAddress.Loopback, int.Parse(a[Array.IndexOf(a, "--port") + 1]));
+        System.Threading.Thread.Sleep(1500); // Loading the model.
+        listener.Start();
+        while (true) using (var client = listener.AcceptTcpClient()) {
+            var s = client.GetStream(); var head = new StringBuilder(); int b;
+            while (!head.ToString().EndsWith("\r\n\r\n") && (b = s.ReadByte()) >= 0) head.Append((char)b);
+            int length = 0; bool known = false;
+            foreach (var line in head.ToString().Split('\n')) {
+                if (line.ToLower().StartsWith("content-length:")) length = int.Parse(line.Substring(15));
+                if (line.Trim().EndsWith("Bearer " + Environment.GetEnvironmentVariable("LLAMA_API_KEY"))) known = true;
+            }
+            var body = new byte[length]; for (int at = 0; at < length; ) at += s.Read(body, at, length - at);
+            var text = Encoding.UTF8.GetString(body);
+            string command = text.Contains("PowerShell refuses this") ? "Get-Date" : text.Contains("test-wrong") ? "Get-Nonsense" : text.Contains("test-write") ? "Set-Content '" + Path.Combine(Path.GetTempPath(), "luma-asked.txt").Replace("\\", "\\\\") + "' 'new'" : text.Contains("test-none") ? "" : "Get-Item 'C:\\\\Windows'";
+            string said = ("{\"note\":\"n\",\"command\":\"" + command + "\"}").Replace("\\", "\\\\").Replace("\"", "\\\"");
+            var reply = Encoding.UTF8.GetBytes(!known ? "{}" : head.ToString().StartsWith("GET /health") ? "{\"status\":\"ok\"}" : "{\"choices\":[{\"message\":{\"content\":\"" + said + "\"}}]}");
+            var top = Encoding.ASCII.GetBytes("HTTP/1.1 " + (known ? "200 OK" : "401 No") + "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + reply.Length + "\r\n\r\n");
+            s.Write(top, 0, top.Length); s.Write(reply, 0, reply.Length);
+        }
+    }
+}
+'@
+function Ask($text) { Invoke-RestMethod "$base/assistant/ask" -Method Post -Headers $owner -ContentType 'application/json' -Body (@{text=$text}|ConvertTo-Json) -TimeoutSec 60 }
+function Run($command,$yes) { Invoke-RestMethod "$base/assistant/run" -Method Post -Headers $owner -ContentType 'application/json' -Body (@{command=$command;confirmed=$yes}|ConvertTo-Json) -TimeoutSec 60 }
+Expect-Code 409 {Ask 'anything'}
+Expect-Code 403 {Invoke-RestMethod "$base/assistant" -Headers @{Authorization="Bearer $((Send-Json devices @{id='asker';scopes=@('read','apps','scripts')}).token)"}}
+Invoke-RestMethod "$base/devices/asker" -Headers $owner -Method Delete | Out-Null
+$ai="$homeDir\ai"
+New-Item -ItemType Directory -Force "$ai\llama-b9222" | Out-Null
+Copy-Item "$env:TEMP\llama-server.exe" "$ai\llama-b9222"
+Set-Content "$env:TEMP\other.gguf" 'x'
+Expect-Code 400 {Invoke-RestMethod "$base/assistant" -Headers $owner -Method Put -ContentType 'application/json' -Body '{"model":"C:\\Windows\\win.ini"}'}
+$s=Invoke-RestMethod "$base/assistant" -Headers $owner -Method Put -ContentType 'application/json' -Body (@{model="$env:TEMP\other.gguf"}|ConvertTo-Json)
+Assert-True ($s.installed -and $s.model -eq 'other' -and !$s.loaded) 'another model can be chosen'
+$a=Ask 'where is windows'
+Assert-True ($a.safe -and $a.command -eq "Get-Item 'C:\Windows'") 'a request becomes a command'
+$r=Run $a.command $false
+Assert-True ($r.count -eq 1 -and $r.files[0].path -eq 'C:\Windows') 'one that only reads runs at once'
+$a=Ask 'test-wrong'
+Assert-True ($a.command -eq 'Get-Date') 'a wrong command is written again'
+Assert-True (!(Ask 'test-none').command) 'the model may say no'
+Set-Content "$env:TEMP\luma-asked.txt" 'old'
+$a=Ask 'test-write'
+Assert-True (!$a.safe -and $a.undo) 'a change is no reading command'
+Expect-Code 403 {Run $a.command $false}
+Assert-True ((Get-Content "$env:TEMP\luma-asked.txt") -eq 'old') 'Core does not run it without a yes'
+$r=Run $a.command $true
+Assert-True ((Get-Content "$env:TEMP\luma-asked.txt") -eq 'new' -and $r.kept -eq 1 -and (Get-Content "$($r.keep)\001 luma-asked.txt") -eq 'old') 'with a yes it runs and keeps the old file'
+Assert-True (@(Get-Process llama-server).Count -eq 1) 'the model stays loaded for the next request'
+$asked=Start-Copy "$env:TEMP\luma-play\Epic Games\Some Game\LumaFirst.exe"
+try {
+    Wait-Game 'LumaFirst' | Out-Null
+    for($i=0;$i -lt 10 -and (Get-Process llama-server -ErrorAction SilentlyContinue);$i++){Start-Sleep 1}
+    Assert-True (!(Get-Process llama-server -ErrorAction SilentlyContinue)) 'a game unloads the model'
+    Expect-Code 409 {Ask 'where is windows'}
+} finally { $asked | Stop-Process -ErrorAction SilentlyContinue }
+Wait-Game '' | Out-Null
+Invoke-RestMethod "$base/assistant" -Headers $owner -Method Put -ContentType 'application/json' -Body '{"model":null}' | Out-Null
+$s=Invoke-RestMethod "$base/assistant" -Headers $owner -Method Delete
+Assert-True (!$s.installed -and !(Test-Path "$ai\llama-b9222")) 'the download can be removed'
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id
 Stop-ScheduledTask -TaskName 'Luma Agent'
