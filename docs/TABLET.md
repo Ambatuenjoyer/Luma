@@ -14,7 +14,7 @@ That is needed once. Afterwards the tablet connects by itself, also after a rest
 
 To use it as the home screen, open Settings in the app, then *Choose the home screen*. **Apps** in the sidebar has the tablet's own apps, and Settings leads to Android's settings, where another home screen can be chosen again.
 
-A newer version installs over the old one: Settings, *Get the newest version*. It does not update by itself. Home says when there is a newer one: the app asks GitHub for the newest build's number when it is opened and every six hours, and sends nothing about you. This needs the signing key described under [Security](#security).
+A newer version installs over the old one: Settings, *Get the newest version*. It updates by itself only if [Luma Server manages the tablet](#managed-by-luma-server) and that is switched on there. Home says when there is a newer one: the app asks GitHub for the newest build's number when it is opened and every six hours, and sends nothing about you. This needs the signing key described under [Security](#security).
 
 ## Waking the PC and putting it to sleep
 
@@ -25,6 +25,16 @@ The tablet sends a Wake-on-LAN packet into the home network. Nothing on the PC t
 Some network cards wake the PC for any connection attempt. So the tablet does not knock while the PC sleeps. It waits until the PC says by itself that it is awake.
 
 Restart and shutdown are missing on purpose: Core asks for approval at the PC.
+
+## Managed by Luma Server
+
+With [Luma Server](CORE.md#luma-server) connected and Android 11 or later, Settings has **Let Luma Server manage this tablet**. The PC can then install apps on it, switch them off, and change settings such as brightness and size, under **Analytics server**, **Tablets it manages**. The server also keeps this app up to date, unless that is switched off there. All of it is off until somebody sets it up here:
+
+1. Press *Set it up*, then *Open Android's page*. Allow notifications.
+2. In Android's settings, turn on **Wireless debugging** and allow it always on this network. If Android has no such page, tap the build number under *About tablet* seven times first.
+3. Tap **Wireless debugging**, then **Pair device with pairing code**. Leave that open, pull down the notifications and type the six digits into Luma's.
+
+Wireless debugging then stays on. It is encrypted and lets only paired keys in, but whoever has the server's key can do almost anything on the tablet. After a restart the app switches it on again and tells the server the new port. For that the server gives the app the right `WRITE_SECURE_SETTINGS`, which it uses for nothing else. Android asks again in another network, or when the router's hardware changes. *Stop managing* ends it and switches wireless debugging off.
 
 ## What the screens mean
 

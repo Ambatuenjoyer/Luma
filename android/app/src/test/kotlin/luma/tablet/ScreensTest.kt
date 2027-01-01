@@ -99,7 +99,7 @@ class ScreensTest {
         rule.onNodeWithText("A newer Luma is out").assertExists()
         hub.serverTrouble = "server_too_old"
         tab = Tab.Activity; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap("activity-no-server")
-        rule.onNodeWithText("Luma Server is too old", substring = true).assertExists()
+        rule.onNodeWithText("Luma Server needs an update", substring = true).assertExists()
         tab = Tab.Settings; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap("settings-newer")
         rule.onNodeWithText("Build 200 is out", substring = true).assertExists()
     }
@@ -130,6 +130,13 @@ class ScreensTest {
         val hub = away().also { it.kept = now - 86_400_000 to it.deck!! }
         picture("settings-deck") { Everything(hub, Tab.Settings, Quiet.No) {} }
         rule.onNodeWithText("Use it").assertExists()
+    }
+    @Test @Config(sdk = [34]) fun managed() {
+        val hub = away().also { it.hasServerForTest() }
+        picture("settings-manage") { Everything(hub, Tab.Settings, Quiet.No) {} }
+        rule.onNodeWithText("Set it up").assertExists()
+        hub.inviting = true; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap("settings-manage-steps")
+        rule.onNodeWithText("Open Android's page").assertExists()
     }
     @Test fun activityTimeline() {
         val day = 86_400_000L

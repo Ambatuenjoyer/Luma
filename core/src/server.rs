@@ -48,6 +48,8 @@ pub struct Server {
     /// The copy of the setup that the server has: which server, and its digest.
     pub copied: Mutex<Option<(String, Vec<u8>)>>,
     pub restored: Mutex<Value>,
+    /// The app file that is on its way to a tablet, or why the last one did not get there.
+    sending: Mutex<Value>,
 }
 
 impl Server {
@@ -57,7 +59,7 @@ impl Server {
         };
         // A damaged file means connecting again. It is no reason for Core not to start.
         let link = read().unwrap_or_else(|e| { tracing::warn!(error=%e,"server access unreadable"); None });
-        Self { path, link: Mutex::new(link), changed: Notify::new(), status: Default::default(), history: Default::default(), reports: Default::default(), copied: Default::default(), restored: Default::default() }
+        Self { path, link: Mutex::new(link), changed: Notify::new(), status: Default::default(), history: Default::default(), reports: Default::default(), copied: Default::default(), restored: Default::default(), sending: Default::default() }
     }
 
     pub fn send_now(&self) {
@@ -248,7 +250,10 @@ impl Line {
         if body.is_some() {
             request = request.header("content-type", "application/json");
         }
-        let request = request.body(Full::new(body.map(|b| Bytes::from(b.to_string())).unwrap_or_default()))?;
+        self.talk(request.body(Full::new(body.map(|b| Bytes::from(b.to_string())).unwrap_or_default()))?, 30).await
+    }
+
+    async fn talk(&mut self, request: hyper::Request<Full<Bytes>>, seconds: u64) -> Result<(u16, Value)> {
         let work = async {
             self.send.ready().await?;
             let reply = self.send.send_request(request).await?;
@@ -256,7 +261,13 @@ impl Line {
             let data = Limited::new(reply.into_body(), 4 << 20).collect().await.map_err(|e| anyhow::anyhow!(e))?.to_bytes();
             Ok((code, serde_json::from_slice(&data).unwrap_or_default()))
         };
-        tokio::time::timeout(Duration::from_secs(30), work).await?
+        tokio::time::timeout(Duration::from_secs(seconds), work).await?
+    }
+
+    async fn put_app(&mut self, tablet: &str, name: &str, file: Vec<u8>) -> Result<u16> {
+        let request = hyper::Request::post(format!("/v1/tablets/{tablet}/app?name={}", escape(name))).header("host", "luma-server")
+            .header("authorization", format!("Bearer {}", self.token.as_deref().unwrap_or_default())).body(Full::new(Bytes::from(file)))?;
+        Ok(self.talk(request, 540).await?.0)
     }
 }
 
@@ -611,6 +622,88 @@ async fn look_back(State(core): State<Core>, Query(ask): Query<Ask>) -> Response
     }
 }
 
+// ---- Tablets that the server manages. What can be asked for is the server's business, see its README. All for the owner.
+
+fn escape(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// Shorter than the time Luma Agent waits for this answer.
+async fn hand_on(core: &Core, method: &str, path: &str, body: Option<&Value>) -> Response {
+    let Some(link) = core.server.link() else {
+        return fail(StatusCode::NOT_FOUND, "no_server");
+    };
+    let work = async { Line::to(&link).await?.ask(method, path, body).await };
+    match tokio::time::timeout(Duration::from_millis(2200), work).await {
+        // The server is from before it could do this. It answers a missing tablet with a word.
+        Ok(Ok((404 | 405, reply))) if reply["error"].is_null() => fail(StatusCode::BAD_GATEWAY, "server_too_old"),
+        Ok(Ok((code, reply))) => {
+            let code = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+            if reply.is_null() { code.into_response() } else { (code, Json(reply)).into_response() }
+        }
+        _ => fail(StatusCode::BAD_GATEWAY, "server_unreachable"),
+    }
+}
+
+type Id = axum::extract::Path<String>;
+
+async fn tablets(State(core): State<Core>) -> Response {
+    hand_on(&core, "GET", "/v1/tablets", None).await
+}
+
+async fn tablet(State(core): State<Core>, axum::extract::Path(id): Id, request: axum::extract::Request) -> Response {
+    if !commands::valid_id(&id) {
+        return fail(StatusCode::BAD_REQUEST, "invalid_id");
+    }
+    let method = request.method().to_string();
+    let body = axum::body::to_bytes(request.into_body(), 4096).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    if method == "POST" && body.is_none() {
+        return fail(StatusCode::BAD_REQUEST, "invalid_value");
+    }
+    hand_on(&core, &method, &format!("/v1/tablets/{id}"), body.as_ref()).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFile {
+    path: PathBuf,
+}
+
+/// Sends an app file from this PC. That takes longer than anybody waits, so `GET /v1/server/sending` tells how it went.
+async fn send_app(State(core): State<Core>, axum::extract::Path(id): Id, Json(app): Json<AppFile>) -> Response {
+    let Some(link) = core.server.link() else {
+        return fail(StatusCode::NOT_FOUND, "no_server");
+    };
+    let fits = app.path.is_absolute() && app.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk"))
+        && std::fs::metadata(&app.path).is_ok_and(|m| m.is_file() && m.len() <= 512 << 20);
+    if !commands::valid_id(&id) || !fits {
+        return fail(StatusCode::BAD_REQUEST, "invalid_file");
+    }
+    let name = app.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    {
+        let mut sending = core.server.sending.lock().unwrap();
+        if sending["busy"] == true {
+            return fail(StatusCode::CONFLICT, "busy");
+        }
+        *sending = json!({"tablet":id,"name":name,"busy":true,"error":null});
+    }
+    tokio::spawn(async move {
+        let work = async {
+            let file = tokio::task::spawn_blocking(move || std::fs::read(app.path)).await??;
+            Line::to(&link).await?.put_app(&id, &name, file).await
+        };
+        let error = match work.await {
+            Ok(200..=299) => None,
+            Ok(409) => Some("busy"),
+            Ok(422) => Some("not_an_app"),
+            Ok(_) => Some("server_refused"),
+            Err(e) => { tracing::warn!(error=%e, "app file not sent"); Some("server_unreachable") }
+        };
+        *core.server.sending.lock().unwrap() = json!({"tablet":id,"name":name,"busy":false,"error":error});
+    });
+    StatusCode::ACCEPTED.into_response()
+}
+
 pub fn routes() -> Router<Core> {
     Router::new()
         .route("/v1/server", get(status).put(join).delete(part))
@@ -618,6 +711,10 @@ pub fn routes() -> Router<Core> {
             c.server.changed.notify_one();
             StatusCode::NO_CONTENT
         }))
+        .route("/v1/server/tablets", get(tablets))
+        .route("/v1/server/tablets/{id}", get(tablet).post(tablet).delete(tablet))
+        .route("/v1/server/tablets/{id}/app", post(send_app))
+        .route("/v1/server/sending", get(|State(c): State<Core>| async move { Json(c.server.sending.lock().unwrap().clone()) }))
         .route("/v1/activity/history", get(look_back))
 }
 
@@ -629,6 +726,11 @@ mod tests {
     fn known_proof() {
         // The same line as in Luma Server.
         assert_eq!(prove("0123456789ABCDEFGHJK", &["luma-server-pc-v1", "aa", "bb", "cc", "PC"]), "2615fdb809dd708cec82fcfc43448b71d654470be7d5bca05245e959219e9f40");
+    }
+
+    #[test]
+    fn names_in_an_address() {
+        assert_eq!(escape("Größe & Co-1.0"), "Gr%C3%B6%C3%9Fe%20%26%20Co-1.0");
     }
 
     #[test]

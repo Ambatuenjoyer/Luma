@@ -207,6 +207,7 @@ namespace GoveeDreamView
             if (id.StartsWith("rules")) { title = RulePage(id, rows); return rows; }
             if (id == "server.copies") { title = "Copies of your setup"; CopiesPage(rows); return rows; }
             if (id.StartsWith("server.copy:")) { title = CopyPage(rows, id.Substring(12)); return rows; }
+            if (id.StartsWith("server.tablet")) { title = TabletPage(id, rows); return rows; }
             if (id == "server") { title = "Analytics server"; ServerPage(rows); return rows; }
             if (id != "devices" && id != "devices.paired" && !id.StartsWith("devices.one:")) throw new ArgumentException("Unknown page.");
 
@@ -290,6 +291,7 @@ namespace GoveeDreamView
             if (error == "access_ended") Warning = "Disconnect, then connect again with a new line from its log.";
             else rows.Add(Item("button", "send", "Send now"));
             if (error == "") rows.Add(Item("page", "server.copies", "Copies of your setup", null, "Dock, lights, display profiles and more"));
+            if (error == "") rows.Add(Item("page", "server.tablets", "Tablets it manages", null, "Install apps and change settings there"));
             rows.Add(Item("button", "part", "Disconnect"));
         }
 
@@ -371,6 +373,7 @@ namespace GoveeDreamView
         private void Set(string id, Row values)
         {
             if (id.StartsWith("rules")) { SetRule(id, values); return; }
+            if (id.StartsWith("server.tablet")) { SetTablet(id, values); return; }
             if (id != "devices" || values == null || values.Count != 1) throw new ArgumentException("One value is needed.");
             var one = values.First();
             if (one.Key == "scripts" && one.Value is bool allow) { scripts = allow; return; }
@@ -405,6 +408,7 @@ namespace GoveeDreamView
                 note = "";
             }
             else if (id.StartsWith("rules")) DoRule(id, key);
+            else if (id.StartsWith("server.tablet")) return DoTablet(id, key, path);
             else if (id == "server" && key == "connect") Connect();
             else if (id == "server" && key == "send") Did(Ask("POST", "server/send"), "Sending.");
             else if (id == "server.copies" && key == "copy") Did(Ask("POST", "setup"), "Saved.");
