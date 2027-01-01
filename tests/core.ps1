@@ -75,8 +75,8 @@ function Wait-Displays($id,$done) {
 }
 # The test runner may use a headless or synthetic display. Only a profile is saved and deleted here, no output changes.
 $page=Ask-Pages @{op='setup';id='displays'}
-Assert-True ($page.title -eq 'Displays' -and @($page.settings|Where-Object type -ne 'page').Count -eq 0) 'the displays menu'
-foreach($row in $page.settings){ Assert-True (@((Ask-Pages @{op='setup';id=$row.key}).settings).Count -gt 0) "its page $($row.label)" }
+Assert-True ($page.title -eq 'Displays' -and @($page.settings|Where-Object type -notin 'page','screens').Count -eq 0) 'the displays menu'
+foreach($row in $page.settings|Where-Object type -eq 'page'){ Assert-True (@((Ask-Pages @{op='setup';id=$row.key}).settings).Count -gt 0) "its page $($row.label)" }
 Assert-True ((Ask-Pages @{op='setup.do';id='displays';key='delete'}).error) 'unknown display actions are refused'
 # Page Up alone was once refused, and the profiles from Monarch then had no shortcut that worked.
 $keys=powershell -NoProfile -Command "`$p=[Reflection.Assembly]::LoadFrom('$((Get-Process luma-agent).Path)').GetType('GoveeDreamView.DisplayPages').GetMethod('Parse',[Reflection.BindingFlags]'NonPublic,Static'); foreach(`$k in 'PageUp','PageDown','Ctrl+Alt+1','A'){ `$p.Invoke(`$null,[object[]]@([string]`$k,[uint32]0,[uint32]0)) }"
@@ -86,6 +86,15 @@ if($frame.state.display.quality -eq 'confirmed'){
     [void](Ask-Pages @{op='setup.do';id='displays.save';key='save';path='CI desk'})
     $page=Wait-Displays 'displays.profiles' {param($p) Row $p 'displays.profile:CI desk'}
     Assert-True ($page) 'the layout of now is saved as a profile, through Core'
+    [void](Wait-Displays 'displays.profile:CI desk' {param($p) Row $p 'apply'})
+    $page=Ask-Pages @{op='setup';id='displays.arrange:CI desk'}
+    $canvas=Row $page 'move'
+    Assert-True ($canvas.type -eq 'screens' -and @($canvas.values)[0] -match '^[\d-]+\|0\|0\|\d+\|\d+\|1\|') "the screens of a profile can be arranged ($(@($canvas.values)[0]))"
+    $screens=@($canvas.values|ForEach-Object{$p=$_ -split '\|';"$($p[0]),$($p[1]),$($p[2])"}) -join ';'
+    $page=Ask-Pages @{op='setup.do';id='displays.arrange:CI desk';key='move';path=$screens}
+    Assert-True (Row $page 'arrange') 'a dragged screen can be saved'
+    Assert-True ((Ask-Pages @{op='setup.do';id='displays.arrange:CI desk';key='move';path='no places'}).error) 'nonsense is refused'
+    Assert-True (!(Row (Ask-Pages @{op='setup.do';id='displays.arrange:CI desk';key='forget'}) 'arrange')) 'and put back'
     # A screen can be on with every profile. This one is the main screen of that profile, so it cannot be taken out of it.
     $screen=(@((Invoke-RestMethod "$base/state" -Headers $owner).state.display.monitors|Where-Object active)[0]).id
     [void](Wait-Displays "displays.monitor:$screen" {param($p) Row $p 'always'})
