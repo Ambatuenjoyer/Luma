@@ -12,7 +12,7 @@ namespace GoveeDreamView
         void Changed(string what);          // a setting that needs more than being stored
         void Do(string action, string path);
         string Info(string what);
-        bool Has(string what);              // "keyboard", "mouse": settings are only offered for what is there
+        bool Has(string what);              // "keyboard", "mouse", "board": settings are only offered for what is there
         string Note { get; }                // the last thing worth telling, or what is going on now
     }
 
@@ -79,6 +79,7 @@ namespace GoveeDreamView
                     var all = new List<Row>();
                     if (Screen && _host.Has("keyboard")) all.Add(Open("keyboard", "Keyboard screen", "The GIF on the Apex Pro"));
                     all.Add(Open("picture", "Screen colors", "How the lights follow the screen"));
+                    if (_host.Has("board")) all.Add(Open("fans", "Fans and strips", "How many LEDs the mainboard drives"));
                     all.Add(Open("more", "More", "Rarely needed"));
                     return all;
                 case "keyboard" when Screen:
@@ -97,6 +98,19 @@ namespace GoveeDreamView
                         Choice("aspect", "Picture width", new[] { "Automatic", "Full (32:9)", "21:9", "16:9" }, new[] { 0, 32, 21, 16 }, c.AspectMode, v => c.AspectMode = v),
                         Percent("smoothing", "Smoothing (%)", c.Smoothing, 0, .95, v => c.Smoothing = v)
                     };
+                case "fans":
+                    title = "Fans and strips";
+                    var fans = new List<Row>();
+                    int there = int.TryParse(_host.Info("headers"), out var h) && h > 0 ? h : c.Headers.Length;
+                    for (int i = 0; i < there; i++)
+                    {
+                        int at = i; bool strip = c.Headers[i] < 0;
+                        void Put(int v) { var all = (int[])c.Headers.Clone(); all[at] = v; c.Headers = all; }
+                        fans.Add(Choice("kind" + (i + 1), "Connector " + (i + 1), new[] { "Fans", "A strip" }, new[] { 0, 1 }, strip ? 1 : 0, v => { int n = Math.Abs(c.Headers[at]); Put(v == 1 ? -n : Math.Min(AuraBoard.MaxFan, n)); }));
+                        fans.Add(Number("leds" + (i + 1), strip ? "LEDs on the strip" : "LEDs per fan", Math.Abs(c.Headers[i]), 1, strip ? AuraBoard.MaxLeds : AuraBoard.MaxFan, 1, v => Put(c.Headers[at] < 0 ? -(int)v : (int)v)));
+                    }
+                    fans.Add(Button("count", "Show the count on the LEDs"));
+                    return fans;
                 case "color":
                     title = "Fine tuning";
                     return new List<Row>

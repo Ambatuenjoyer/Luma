@@ -25,7 +25,7 @@ namespace GoveeDreamView
         private byte[] _next;
         private bool _stop, _leave;
         protected volatile bool _present;
-        private volatile bool _reset;
+        private volatile bool _reset, _again;
         internal byte[] Last;                      // what was sent last, for the tests
 
         // Latest frame wins. A stalled device only holds up its own thread.
@@ -41,6 +41,8 @@ namespace GoveeDreamView
         }
         public void Release() { lock (_gate) { _next = null; _leave = true; } _wake.Set(); }
         public void Reset() { _reset = true; _wake.Set(); } // after sleep the device has forgotten everything
+
+        protected void Again() { _again = true; _wake.Set(); } // the same colours once more, now
 
         private void Run()
         {
@@ -64,6 +66,7 @@ namespace GoveeDreamView
                         if (!open) { retry = clock.ElapsedMilliseconds + 3000; continue; }
                         sent = -10000;
                     }
+                    if (_again) { _again = false; sent = -10000; }
                     // A still picture is repeated now and then, so a device that lost it catches up.
                     if (clock.ElapsedMilliseconds - sent < 2000) continue;
                     if (!Write(frame)) throw new InvalidOperationException("write refused, error " + Marshal.GetLastWin32Error());
@@ -172,17 +175,59 @@ namespace GoveeDreamView
     }
 
     // ASUS Aura USB controller on the mainboard: the board's own LEDs, then the addressable headers.
-    // How many LEDs hang on a header cannot be asked, so all of its first 60 are sent.
+    // How many LEDs hang on a header cannot be asked: the person can say it, and a usual fan is assumed until then.
     internal sealed class AuraBoard : HidLight
     {
-        private const int Strip = 60, MaxBoard = 16, MaxHeaders = 3;
-        private int _board, _headers;
+        public const string Key = "usb:aura";
+        public const int MaxHeaders = 3, MaxLeds = 120, MaxFan = 60, UsualFan = 16;
+        private const int MaxBoard = 16;
+        private int _board; private volatile int _headers;
+        private volatile int[] _send = new int[MaxHeaders];
+        public int Headers => _headers;            // 0 until the controller has described itself
         public AuraBoard()
         {
-            Id = "usb:aura"; Name = "Mainboard"; Icon = "strip"; Vid = 0x0B05; Pid = 0x1939; Interface = 2;
-            X = Same(MaxBoard, .5).Concat(Enumerable.Repeat(Even(Strip), MaxHeaders).SelectMany(v => v)).ToArray();
-            Y = Even(MaxBoard).Concat(Enumerable.Range(0, MaxHeaders).SelectMany(h => Same(Strip, (h + .5) / MaxHeaders))).ToArray();
-            Place = new[] { .8, .35, .18, .55 };
+            Id = Key; Name = "Mainboard"; Icon = "strip"; Vid = 0x0B05; Pid = 0x1939; Interface = 2;
+            Fit(new int[0]);
+            Place = new[] { 0.0, 0, 1, 1 };        // a fan has few LEDs: on a corner of the picture they would all look the same
+        }
+        // What hangs on each header: the LEDs of one fan, or those of a strip as a negative number.
+        // Every fan is a ring that shows the whole picture, so it does not matter how many are chained.
+        public void Fit(int[] what)
+        {
+            var x = Same(MaxBoard, .5).ToList(); var y = Even(MaxBoard).ToList(); var send = new int[MaxHeaders];
+            for (int h = 0; h < MaxHeaders; h++)
+            {
+                int n = h < what.Length && what[h] != 0 ? what[h] : UsualFan, one = Math.Min(MaxLeds, Math.Abs(n));
+                send[h] = n < 0 ? one : Math.Min(MaxLeds, Math.Max(80, one * 4)); // more than four fans on a header is rare, and every report takes time
+                for (int i = 0; i < MaxLeds; i++)
+                {
+                    double turn = 2 * Math.PI * (i % one) / one;
+                    x.Add(n < 0 ? Math.Min(1, (i + .5) / one) : .5 + .45 * Math.Sin(turn));
+                    y.Add(n < 0 ? (h + .5) / MaxHeaders : .5 - .45 * Math.Cos(turn));
+                }
+            }
+            X = x.ToArray(); Y = y.ToArray(); _send = send; _what = what;
+        }
+        private volatile int[] _what; private long _count; private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+        // For a minute the counted LEDs are blue, the last of them red and all others dark. Nobody can see on a
+        // ring which LED is the last one, but dark LEDs or a missing red one are plain to see.
+        public bool Count()
+        {
+            if (_headers == 0) return false;       // Luma does not light it now
+            Interlocked.Exchange(ref _count, _clock.ElapsedMilliseconds + 60000); Again();
+            return true;
+        }
+        internal static byte[] Counted(byte[] rgb, int[] what)
+        {
+            rgb = (byte[])rgb.Clone();
+            for (int h = 0; h < MaxHeaders; h++)
+                for (int i = 0, n = Math.Abs(h < what.Length && what[h] != 0 ? what[h] : UsualFan); i < MaxLeds; i++)
+                {
+                    int at = (MaxBoard + h * MaxLeds + i) * 3;
+                    rgb[at] = (byte)(i == n - 1 ? 255 : 0); rgb[at + 1] = 0; rgb[at + 2] = (byte)(i < n - 1 ? 90 : 0);
+                }
+            return rgb;
         }
         protected override void Start()
         {
@@ -198,8 +243,9 @@ namespace GoveeDreamView
         }
         protected override bool Write(byte[] rgb)
         {
+            if (_clock.ElapsedMilliseconds < Interlocked.Read(ref _count)) rgb = Counted(rgb, _what);
             bool ok = _board == 0 || Direct(4, rgb, 0, _board);
-            for (int h = 0; h < _headers; h++) ok &= Direct((byte)h, rgb, MaxBoard + h * Strip, Strip);
+            for (int h = 0; h < _headers; h++) ok &= Direct((byte)h, rgb, MaxBoard + h * MaxLeds, _send[h]);
             return ok;
         }
         private bool Direct(byte channel, byte[] rgb, int first, int count)
