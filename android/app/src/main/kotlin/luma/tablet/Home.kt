@@ -45,7 +45,7 @@ fun Home(hub: Hub, open: (Tab) -> Unit) = BoxWithConstraints(Modifier.fillMaxSiz
     val online = hub.seen.status == Status.Online
     if (maxWidth > maxHeight) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight(), Arrangement.spacedBy(16.dp)) {
-            Top(hub)
+            Top(hub, open)
             Load(hub, Modifier.fillMaxWidth())
             Quick(hub, Modifier.fillMaxWidth().weight(1f), open)
         }
@@ -54,7 +54,7 @@ fun Home(hub: Hub, open: (Tab) -> Unit) = BoxWithConstraints(Modifier.fillMaxSiz
             Player(hub, Modifier.fillMaxWidth(), online)
         }
     } else Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp)) {
-        Top(hub)
+        Top(hub, open)
         Playing(hub, Modifier.fillMaxWidth().height(340.dp), open)
         Player(hub, Modifier.fillMaxWidth(), online)
         Load(hub, Modifier.fillMaxWidth())
@@ -63,7 +63,7 @@ fun Home(hub: Hub, open: (Tab) -> Unit) = BoxWithConstraints(Modifier.fillMaxSiz
 }
 
 @Composable
-private fun Top(hub: Hub) {
+private fun Top(hub: Hub, open: (Tab) -> Unit) {
     val now = ticking(1000)
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -82,6 +82,7 @@ private fun Top(hub: Hub) {
                 Spacer(Modifier.height(10.dp))
                 Push(if (hub.waking != 0L) "Waking up" else "Wake PC", icon = "power", strong = hub.waking == 0L, on = hub.waking == 0L) { hub.wakePc() }
             }
+            if (hub.newer != null) Words("A newer Luma is out", 14.sp, Blue, Modifier.touch(label = "Update Luma", rest = Ground) { open(Tab.Settings) }.padding(8.dp, 6.dp))
             if (hub.seen.status == Status.Refused) {
                 Spacer(Modifier.height(10.dp))
                 Push("Connect again", icon = "plug-connected", strong = true, on = !hub.asking) { hub.pairing?.let { hub.askPc(it.address) } }
@@ -147,6 +148,7 @@ private fun Playing(hub: Hub, modifier: Modifier, open: (Tab) -> Unit) = Card(mo
             Icon("device-gamepad-2", 44.dp, Faint)
             Spacer(Modifier.height(14.dp))
             Words(if (state == null) "The PC is not connected" else "No game is running", 17.sp, Soft)
+            if (state == null) { Spacer(Modifier.height(6.dp)); Words(if (hub.hasServer && hub.serverTrouble == null) "Asking Luma Server." else serverWords(hub), 14.sp, Soft, Modifier.widthIn(max = 420.dp), lines = 3, align = androidx.compose.ui.text.style.TextAlign.Center) }
             if (state != null) { Spacer(Modifier.height(18.dp)); Push("Choose a game", icon = "rocket") { open(Tab.Games) } }
         }
         return@Card

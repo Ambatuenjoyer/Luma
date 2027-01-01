@@ -487,6 +487,8 @@ fn tell(core: &Core, status: &str) {
 pub async fn watch(core: Core) -> Result<()> {
     let mut failures = 0u32;
     let mut asked: Option<Instant> = None;
+    // Said before the first contact, which can take a while. A tablet would think that there is no server any more.
+    if core.server.link().is_some() { tell(&core, "starting"); }
     loop {
         let Some(link) = core.server.link() else {
             tell(&core, "disabled");

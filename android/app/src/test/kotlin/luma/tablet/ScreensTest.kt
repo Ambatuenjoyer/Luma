@@ -90,6 +90,23 @@ class ScreensTest {
         rule.onNodeWithText("Last seen", substring = true).assertExists()
         rule.onNodeWithText("34%").assertDoesNotExist()
     }
+    @Test fun saysWhyThereIsNothing() {
+        val hub = paired(Status.Offline)
+        var tab by mutableStateOf(Tab.Home)
+        hub.newer = 200
+        picture("home-no-server") { Everything(hub, tab, Quiet.No) {} }
+        rule.onNodeWithText("No access to Luma Server.", substring = true).assertExists()
+        rule.onNodeWithText("A newer Luma is out").assertExists()
+        hub.serverTrouble = "server_too_old"
+        tab = Tab.Activity; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap("activity-no-server")
+        rule.onNodeWithText("Luma Server needs an update", substring = true).assertExists()
+        tab = Tab.Settings; rule.waitForIdle(); rule.mainClock.advanceTimeBy(500); snap("settings-newer")
+        rule.onNodeWithText("Build 200 is out", substring = true).assertExists()
+    }
+    @Test fun buildNumbers() {
+        assertEquals(168, newest("\uFEFF{\r\n \"build\":  168, \"version\": \"1.2-nightly.168\"}"))
+        assertNull(newest("<html>")); assertNull(newest("{}"))
+    }
     @Test fun activityWithServer() {
         picture("activity-away") { Everything(away(), Tab.Activity, Quiet.No) {} }
         rule.onNodeWithText("The PC is away", substring = true).assertExists()

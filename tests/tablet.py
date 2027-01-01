@@ -147,7 +147,7 @@ def keep(pc):
                 self.RequestHandlerClass(tls, address, self)
 
     threading.Thread(target=Server(('0.0.0.0', PORT + 1), Handler).serve_forever, daemon=True).start()
-    pc.state['server'] = {'address': f'10.0.2.2:{PORT + 1}', 'pin': pin}
+    pc.server = {'address': f'10.0.2.2:{PORT + 1}', 'pin': pin}
 
 
 def serve(pc):
@@ -495,6 +495,8 @@ def main(apk):
     tap('Activity')
     find('Sample app')
     ok('shows activity')
+    pc.change('server.changed', server=pc.server) # Only now, while the tablet is connected.
+    wait(lambda: pc.passes, 'gets its access to Luma Server as soon as the PC has one')
     tap('History')
     find('An older app')
     ok('shows the long history from Luma Server')
