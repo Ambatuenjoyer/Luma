@@ -203,6 +203,24 @@ class ScreensTest {
         picture("lights-away") { LightsScreen(lit(Status.Offline)) }
         rule.onNodeWithText("H61C3").assertExists(); rule.onNodeWithText("Effects").assertDoesNotExist(); rule.onNodeWithText("Movie night").assertDoesNotExist()
     }
+    private val plays = Json.parseToJsonElement("""{"here":false,"effects":[{"id":"wave","name":"Wave","favorite":false},{"id":"html:b","name":"Deep sea","favorite":true}],"lamps":[
+        {"id":"1F:80:C5:32:32:36:72:4E","name":"Schranklampe","effect":"html:b","effect_name":"Deep sea","brightness":40,"playing":true},{"id":"2A:11:C5:32:32:36:72:4F","name":"Deckenlicht","effect":"wave","effect_name":"Wave","brightness":55,"playing":false}]}""")
+    @Test fun lightsOfTheServer() {
+        picture("lights-server") { LightsScreen(lit(Status.Offline).also { it.lights.take(hass, plays) }) }
+        rule.onNodeWithText("H61C3").assertDoesNotExist()
+        rule.onNodeWithText("Schranklampe").performClick(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Adjust").assertExists(); rule.onNodeWithText("DreamView").assertDoesNotExist(); snap("lights-server")
+    }
+    @Test fun wayWithoutThePc() {
+        val all = lamps(null, hass["lights"].items, away = plays["lamps"].items); val shelf = all.first { it.name == "Schranklampe" }; val ceiling = all.first { it.name == "Deckenlicht" }
+        assertEquals(3, all.size); assertEquals("html:b", shelf.look.effect); assertEquals(40, shelf.look.brightness)
+        assertEquals("one that is over does not show", false, ceiling.look.moving)
+        assertEquals("the server makes effects", Way.Server, way(ceiling, Look(effect = "wave"))); assertNull("but has no screen", way(ceiling, Look(effect = SCREEN)))
+        assertEquals("anything plain ends them there", Way.Home, way(shelf, Look(color = "#FF0000"))); assertNull(way(all.first { it.name == "Hall" }, Look(effect = "wave")))
+        val alone = lamps(null, emptyList(), away = plays["lamps"].items)
+        assertEquals("also without Home Assistant", listOf(Way.Server, Way.Server), alone.map { way(it, Look(effect = "wave")) }); assertNull(way(alone[0], Look(on = false)))
+        assertEquals("the PC goes first", listOf(null), lamps(Json.parseToJsonElement("[${this.shelf}]").items, emptyList(), away = plays["lamps"].items).map { it.server })
+    }
     @Test @Config(qualifiers = "w712dp-h1138dp-port-360dpi") fun lightsUpright() = picture("lights-upright") { LightsScreen(lit()) }
     @Test fun wayToALamp() {
         fun of(text: String) = Json.parseToJsonElement("[$text]").items

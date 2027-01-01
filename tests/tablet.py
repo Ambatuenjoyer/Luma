@@ -86,6 +86,7 @@ def keep(pc):
     context, pin = identity()
     pc.woken, pc.passes, pc.deck = 0, set(), None
     pc.lamps, pc.lit = [], set()
+    pc.plays, pc.mode, pc.wishes = '', 'Right', [] # Effects without the PC.
     pc.managed, pc.online, pc.reports, pc.accepts = False, False, [], True
 
     class Handler(BaseHTTPRequestHandler):
@@ -112,6 +113,12 @@ def keep(pc):
             if self.path == '/v1/lights': # Home Assistant knows the same lamp under another name, and one more.
                 lamp = lambda id, name, names: {'id': id, 'name': name, 'names': names, 'online': True, 'on': id in pc.lit, 'brightness': 70, 'color': '#FF8000', 'kelvin': None, 'dims': True, 'colors': True, 'whites': [2000, 9000]}
                 return self.reply(200, {'at': now(), 'scenes': [], 'lights': [lamp('light.h61b5', 'H61B5', ['1F:80:C5:32:32:36:72:4E']), lamp('light.hall', 'Hall', [])]})
+            if self.path == '/v1/effects':
+                return self.reply(200, {'here': False, 'effects': [{'id': 'wave', 'name': 'Wave', 'favorite': False}, {'id': 'html:b', 'name': 'Deep sea', 'favorite': True}],
+                    'lamps': [{'id': '1F:80:C5:32:32:36:72:4E', 'name': 'Shelf', 'effect': pc.plays, 'effect_name': 'Deep sea' if pc.plays else '', 'brightness': 70, 'playing': bool(pc.plays)}]})
+            if self.path == '/v1/effects/1F:80:C5:32:32:36:72:4E':
+                return self.reply(200, {'effect': pc.plays, 'name': 'Deep sea', 'own': pc.mode != 'Right', 'missing': [], 'error': '',
+                    'settings': [{'key': 'mode', 'label': 'Direction', 'type': 'combobox', 'min': 0, 'max': 100, 'values': ['Left', 'Right'], 'value': pc.mode}]})
             if self.path == '/v1/decks':
                 return self.reply(200, [{'at': now(), 'own': True, 'deck': pc.deck}] if pc.deck else [])
             self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
@@ -128,6 +135,11 @@ def keep(pc):
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
             pc.woken += self.path == '/v1/wake'
+            if self.path == '/v1/effects/1F:80:C5:32:32:36:72:4E':
+                pc.wishes.append(json.loads(body))
+                pc.plays = pc.wishes[-1].get('effect', pc.plays)
+                pc.mode = pc.wishes[-1].get('settings', {}).get('mode', pc.mode)
+                return self.reply(200, {})
             if self.path.startswith('/v1/lights/'):
                 pc.lamps.append((self.path[11:], json.loads(body)))
                 (pc.lit.discard if pc.lamps[-1][1].get('on') is False else pc.lit.add)(self.path[11:])
@@ -575,6 +587,17 @@ def main(apk):
     ok('sees that the PC is gone, and shows no old readings')
     find('Last seen', 90)
     ok('shows from Luma Server what the PC did last')
+    tap('Lights')
+    tap('Effects')
+    if any('DreamView' in t for n in screen() for t in n[0]):
+        raise SystemExit('FAILED offers to follow the screen of a PC that is off')
+    tap('Deep sea')
+    wait(lambda: pc.wishes == [{'effect': 'html:b'}], 'starts an effect on Luma Server while the PC is off')
+    tap('Adjust')
+    tap('Left')
+    wait(lambda: pc.wishes[-1] == {'settings': {'mode': 'Left'}}, 'and sets it there for this lamp')
+    shot('lights-away')
+    tap('Home')
     tap('Wake PC')
     find('Waking up')
     wait(lambda: pc.woken, 'asks Luma Server to wake the PC as well')

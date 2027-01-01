@@ -135,9 +135,10 @@ private enum class Part(val title: String) { Color("Color"), White("White"), Eff
 private fun OneLamp(hub: Hub, lamp: Lamp, modifier: Modifier) = Card(modifier) {
     val lights = hub.lights; val look = lamp.look
     val can = lamp.there && lamp.busy == null
-    // Effects are made by the PC.
-    val parts = listOfNotNull(Part.Color.takeIf { lamp.colors }, Part.White.takeIf { lamp.whites != null }, Part.Effect.takeIf { lamp.pc != null && hub.seen.status == Status.Online },
-        Part.Adjust.takeIf { lamp.pc != null && look.moving && hub.seen.status == Status.Online })
+    // Effects are made by the PC, and by Luma Server while it is off.
+    val moves = lamp.pc != null && hub.seen.status == Status.Online || lamp.server != null
+    val parts = listOfNotNull(Part.Color.takeIf { lamp.colors }, Part.White.takeIf { lamp.whites != null }, Part.Effect.takeIf { moves },
+        Part.Adjust.takeIf { moves && look.moving })
     var picked by remember(lamp.id) { mutableStateOf<Part?>(null) }
     val part = picked?.takeIf { it in parts } ?: (if (look.moving) Part.Effect else if ((look.kelvin ?: 0) > 0) Part.White else Part.Color).takeIf { it in parts } ?: parts.firstOrNull()
     Words(lamp.name, 24.sp); Spacer(Modifier.height(2.dp)); Words(says(lamp), 14.sp, Soft)
@@ -175,7 +176,7 @@ private fun OneLamp(hub: Hub, lamp: Lamp, modifier: Modifier) = Card(modifier) {
         }
         Part.Adjust -> Adjust(hub, lamp, can, Modifier.fillMaxWidth().weight(1f))
         Part.Effect -> LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(Triple(SCREEN, "DreamView", false)) + lights.effects, key = { it.first }) { (id, name, favorite) ->
+            items(lights.choices(lamp), key = { it.first }) { (id, name, favorite) ->
                 val lit = look.effect == id
                 Row(Modifier.fillMaxWidth().height(56.dp).semantics { selected = lit }.touch(can, name, rest = if (lit) Ink else Raised) { if (lit && look.on == true) picked = Part.Adjust else lights.set(lamp, Look(effect = id)) }.padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Words(name, 14.sp, if (lit) Color.Black else if (can) Ink else Faint, Modifier.weight(1f), lines = 2)
@@ -191,10 +192,10 @@ private fun OneLamp(hub: Hub, lamp: Lamp, modifier: Modifier) = Card(modifier) {
 @Composable
 private fun Adjust(hub: Hub, lamp: Lamp, can: Boolean, modifier: Modifier) {
     val lights = hub.lights
-    val now = lights.effect?.takeIf { it.lamp == lamp.pc && it.id == lamp.look.effect }
+    val now = lights.effect?.takeIf { it.lamp == lamp.made && it.id == lamp.look.effect }
     val latest by rememberUpdatedState(lamp)
-    LaunchedEffect(lamp.id, lamp.look.effect) { while (true) { lights.inspect(latest); delay(if (lights.effect?.let { it.lamp == latest.pc && it.id == latest.look.effect } == true) 4_000 else 700) } }
-    if (now == null) return Words(lights.silent ?: "Asking the PC…", 14.sp, Soft, lines = 2)
+    LaunchedEffect(lamp.id, lamp.look.effect) { while (true) { lights.inspect(latest); delay(if (lights.effect?.let { it.lamp == latest.made && it.id == latest.look.effect } == true) 4_000 else 700) } }
+    if (now == null) return Words(lights.silent ?: "One moment…", 14.sp, Soft, lines = 2)
     Column(modifier.verticalScroll(rememberScrollState())) {
         val html = now.id.startsWith("html:")
         Words(if (now.settings.isEmpty()) "This effect has nothing to set." else if (now.own) "Only for ${lamp.name}" else "Shared with the other lamps. A change here is only for ${lamp.name}.", 14.sp, Soft, lines = 2)

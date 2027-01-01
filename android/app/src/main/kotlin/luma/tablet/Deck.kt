@@ -146,6 +146,8 @@ fun words(error: String) = when (error) {
     "recovery_pending" -> "The PC is still undoing the last switch."
     "no_audio_output" -> "The PC has no sound output right now."
     "unknown_light_or_effect" -> "The PC does not know this lamp or effect any more."
+    "the_pc_drives_them" -> "The PC is awake and drives the lamps itself."
+    "invalid_change" -> "Luma Server does not take this value."
     "home_assistant_away" -> "Home Assistant does not answer."
     "home_assistant_refused_the_token" -> "Home Assistant does not accept the token that Luma Server has."
     "home_assistant_file" -> "Luma Server cannot read its file homeassistant.txt."

@@ -212,6 +212,10 @@ class Server(val pass: Pass) {
     /** Lamps and scenes of Home Assistant. */
     suspend fun lights(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("lights").build(), 10) }
     suspend fun light(id: String, change: JsonObject) { runInterruptible(Dispatchers.IO) { http.ask(request("lights/$id").post(body(change)).build(), 10) } }
+    /** Lamps and effects that the server can play while the PC is off. */
+    suspend fun effects(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("effects").build(), 10) }
+    suspend fun effect(lamp: String): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("effects/$lamp").build(), 10) }
+    suspend fun effect(lamp: String, change: JsonObject) { runInterruptible(Dispatchers.IO) { http.ask(request("effects/$lamp").post(body(change)).build(), 15) } }
     /** Sends the wake-up call from the server, which is wired as a rule. */
     suspend fun wake() { runInterruptible(Dispatchers.IO) { http.ask(request("wake").post(body(JsonObject(emptyMap()))).build(), 10) } }
     /** Whether the server manages this tablet, and has a connection to it. */
