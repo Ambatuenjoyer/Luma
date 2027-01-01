@@ -95,6 +95,13 @@ if($frame.state.display.quality -eq 'confirmed'){
     Assert-True (Row $page 'arrange') 'a dragged screen can be saved'
     Assert-True ((Ask-Pages @{op='setup.do';id='displays.arrange:CI desk';key='move';path='no places'}).error) 'nonsense is refused'
     Assert-True (!(Row (Ask-Pages @{op='setup.do';id='displays.arrange:CI desk';key='forget'}) 'arrange')) 'and put back'
+    # The picture on the first page. One screen alone has nowhere to go.
+    $page=Ask-Pages @{op='setup';id='displays'}
+    $canvas=$page.settings|Where-Object type -eq 'screens'
+    Assert-True ([bool]$canvas.key -eq (@($canvas.values).Count -gt 1)) "what is on now can be dragged from two screens on ($(@($canvas.values).Count) here)"
+    $one=@($canvas.values)[0] -split '\|'
+    $moved=Send-Json commands @{op='display.move';places=@(@{id=$one[0];x=0;y=0})}
+    Assert-True ($moved.status -eq 'ok' -or @($canvas.values).Count -gt 1) "and used at once ($($moved|ConvertTo-Json -Compress))"
     # A screen can be on with every profile. This one is the main screen of that profile, so it cannot be taken out of it.
     $screen=(@((Invoke-RestMethod "$base/state" -Headers $owner).state.display.monitors|Where-Object active)[0]).id
     [void](Wait-Displays "displays.monitor:$screen" {param($p) Row $p 'always'})

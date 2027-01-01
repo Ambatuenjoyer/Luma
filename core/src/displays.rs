@@ -183,24 +183,30 @@ fn touches(layout: &Layout, a: &OutputConfig) -> bool {
     })
 }
 
-fn movable(profile: &Profile) -> bool {
-    profile.layout.outputs.iter().filter(|o|o.enabled).all(|o|o.resolution.width>0 && o.clone_group.is_none())
+fn movable(layout: &Layout) -> bool {
+    layout.outputs.iter().filter(|o|o.enabled).all(|o|o.resolution.width>0 && o.clone_group.is_none())
 }
 
-fn arrange(profile: &mut Profile, places: &[commands::Spot]) -> Result<(),ManagerError> {
-    let on=profile.layout.enabled_output_count();
-    if !movable(profile) {
+/// Puts the screens of a layout where somebody dragged them. `now` is what Windows has: a screen that is missing
+/// there need not be named, and goes beside the others where the new places leave room.
+fn arrange(layout: &mut Layout, places: &[commands::Spot], now: &Layout) -> Result<(),ManagerError> {
+    if !movable(layout) {
         return Err(ManagerError::Validation("Screens that show the same picture cannot be moved here.".into()));
     }
-    let mut moved=0;
-    for o in profile.layout.outputs.iter_mut().filter(|o|o.enabled) {
-        let key=screen_key(&o.display_id);
-        if let Some(p)=places.iter().find(|p|p.id==key) {o.position=Position{x:p.x,y:p.y}; moved+=1;}
+    let mut moved=Vec::new();
+    for (i,o) in layout.outputs.iter_mut().enumerate().filter(|(_,o)|o.enabled) {
+        let named=|p:&&commands::Spot|p.id==screen_key(&o.display_id)
+            || now.outputs.iter().any(|n|screen_key(&n.display_id)==p.id && same_screen(&n.display_id,&o.display_id));
+        if let Some(p)=places.iter().find(named) {o.position=Position{x:p.x,y:p.y}; moved.push(i);}
+        else if resolve(&o.display_id,now)!=Found::Missing {moved.clear(); break;}
     }
-    if moved!=on || places.len()!=on {
-        return Err(ManagerError::Validation("The screens of this profile have changed meanwhile. Arrange them again.".into()));
+    if moved.is_empty() || places.len()!=moved.len() {
+        return Err(ManagerError::Validation("The screens have changed meanwhile. Arrange them again.".into()));
     }
-    settle(&mut profile.layout);
+    let (mut first,rest):(Vec<_>,Vec<_>)=layout.outputs.drain(..).enumerate().partition(|(i,_)|moved.contains(i));
+    first.extend(rest);
+    layout.outputs=first.into_iter().map(|(_,o)|o).collect();
+    settle(layout);
     Ok(())
 }
 
@@ -271,7 +277,7 @@ fn bindings(cfg: &AppConfig) -> Vec<Value> {
             (i < 10).then(||format!("{}+{}",base.trim(),(i+1)%10))
         } else {cfg.settings.profile_shortcuts.get(name).cloned()};
         let p=cfg.profiles.iter().find(|p|&p.name==name).unwrap();
-        let screens:Vec<_>=p.layout.outputs.iter().filter(|o|o.enabled && movable(p)).map(|o|{
+        let screens:Vec<_>=p.layout.outputs.iter().filter(|o|o.enabled && movable(&p.layout)).map(|o|{
             let called=cfg.display_fingerprints.iter().find(|f|same_screen(&o.display_id,&f.display_id)).map(|f|&f.friendly_name);
             json!({"id":screen_key(&o.display_id),"name":called,"x":o.position.x,"y":o.position.y,
                 "width":o.resolution.width,"height":o.resolution.height,"main":o.primary})
@@ -472,6 +478,7 @@ impl Engine {
                 }
             }
             Arrange => self.rearrange(id,cmd.places.as_deref().unwrap_or_default())?,
+            Move => self.shift(cmd.places.as_deref().unwrap_or_default())?,
             Always | Sometimes => self.mark(id,cmd.op==Always)?,
             Bind | Clear => manager.set_profile_audio(id,cmd.audio_id.as_deref())?,
             Delete => {
@@ -504,9 +511,10 @@ impl Engine {
         let manager=self.manager.as_ref().unwrap();
         let before=manager.config().profiles.iter().find(|p|p.name==name).cloned()
             .ok_or_else(||ManagerError::NotFound("Unknown display profile".into()))?;
-        let in_use=arranged(&before,&manager.get_layout()?);
+        let now=manager.get_layout()?;
+        let in_use=arranged(&before,&now);
         let mut after=before.clone();
-        arrange(&mut after,places)?;
+        arrange(&mut after.layout,places,&now)?;
         let put=|profile:Profile|move |config:&mut AppConfig|{
             if let Some(p)=config.profiles.iter_mut().find(|p|p.name==profile.name) {*p=profile;}
             Ok(())
@@ -517,6 +525,17 @@ impl Engine {
         let result=self.apply(name);
         if result.is_err() && !self.manager.as_ref().unwrap().has_pending_confirmation() {self.edit(put(before))?;}
         result
+    }
+
+    /// Moves the screens that are on, without touching a profile.
+    fn shift(&mut self, places:&[commands::Spot]) -> Result<(),ManagerError> {
+        let manager=self.manager.as_mut().unwrap();
+        let now=manager.get_layout()?;
+        let mut after=now.clone();
+        arrange(&mut after,places,&now)?;
+        if now.outputs.iter().all(|o|after.outputs.contains(o)) {return Ok(());}
+        manager.apply_layout(after)?;
+        manager.confirm_current_layout()
     }
 
     fn mark(&mut self, key:&str, on:bool) -> Result<(),ManagerError> {
@@ -783,22 +802,33 @@ mod tests {
 
         // What fits stays exactly where it was put, seen from the main screen.
         let mut p=desk.clone();
-        arrange(&mut p,&[at(1,100,50),at(2,5220,-400)]).unwrap();
+        let now=desk.layout.clone();
+        arrange(&mut p.layout,&[at(1,100,50),at(2,5220,-400)],&now).unwrap();
         assert_eq!((spot(&p,1),spot(&p,2)),((0,0),(5120,-450)));
         p.layout.ensure_supported().unwrap();
         assert_eq!(p.layout.outputs.len(),3);
 
         // A gap is closed, and nothing ends up on top of another screen.
-        arrange(&mut p,&[at(1,0,0),at(2,-3000,-200)]).unwrap();
+        arrange(&mut p.layout,&[at(1,0,0),at(2,-3000,-200)],&now).unwrap();
         assert_eq!(spot(&p,2),(-1440,-200));
-        arrange(&mut p,&[at(1,0,0),at(2,-300,0)]).unwrap();
+        arrange(&mut p.layout,&[at(1,0,0),at(2,-300,0)],&now).unwrap();
         assert_eq!(spot(&p,2),(-1440,0));
 
         for wrong in [vec![at(1,0,0)],vec![at(1,0,0),at(3,0,0)],vec![at(1,0,0),at(2,0,0),at(3,0,0)]] {
-            assert!(arrange(&mut desk.clone(),&wrong).is_err());
+            assert!(arrange(&mut desk.layout.clone(),&wrong,&now).is_err());
         }
+        // A screen that is missing now need not be named, and makes room for the others.
+        let without=Layout {outputs:now.outputs.iter().filter(|o|o.display_id.target_id!=2).cloned().collect()};
+        let mut p=desk.clone();
+        arrange(&mut p.layout,&[at(1,0,0)],&without).unwrap();
+        assert_eq!(p.layout.enabled_output_count(),2);
+        let third=p.layout.outputs.iter_mut().find(|o|o.display_id.target_id==3).unwrap();
+        (third.enabled,third.resolution)=(true,Resolution {width:1920,height:1080});
+        arrange(&mut p.layout,&[at(1,0,0),at(3,-1920,0)],&without).unwrap();
+        assert_eq!(spot(&p,3),(-1920,0));
+        p.layout.ensure_supported().unwrap();
         desk.layout.outputs[1].clone_group=Some("a".into());
-        assert!(arrange(&mut desk,&[at(1,0,0),at(2,-1440,0)]).is_err());
+        assert!(arrange(&mut desk.layout,&[at(1,0,0),at(2,-1440,0)],&now).is_err());
     }
 
     #[test]
