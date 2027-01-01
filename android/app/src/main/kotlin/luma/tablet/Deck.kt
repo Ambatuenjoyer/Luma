@@ -95,7 +95,8 @@ fun hotkeys(state: JsonElement?) = state["hotkeys"].items.mapNotNull { h -> h["i
 val simple = listOf(
     Key("Play", "player-play", "media.toggle"), Key("Next", "player-skip-forward", "media.next"), Key("Previous", "player-skip-back", "media.previous"),
     Key("Mute", "volume-3", "volume.mute"), Key("Louder", "volume", "volume.up"), Key("Quieter", "volume-2", "volume.down"),
-    Key("Light settings", "settings", "lighting.settings"), Key("Wake PC", "power", "wake"), Key("Sleep PC", "moon", "system.sleep"),
+    Key("Light settings", "settings", "lighting.settings"), Key("Monitors off", "device-desktop", "display.sleep"),
+    Key("Wake PC", "power", "wake"), Key("Sleep PC", "moon", "system.sleep"),
 )
 
 private val scopeOf = mapOf("display" to "display", "audio" to "audio", "volume" to "audio", "app" to "apps", "game" to "apps", "hotkey" to "apps",
@@ -105,7 +106,7 @@ fun allowed(key: Key, scopes: Set<String>) = key.op == "wake" || scopeOf[key.op.
 
 /** The part of Core that has to be there for a button to work. */
 private fun module(key: Key) = when (key.op.substringBefore('.')) {
-    "display" -> null // Core answers with the reason itself.
+    "display" -> if (key.op == "display.sleep") "agent" else null // Core answers with the reason itself.
     "audio", "volume" -> null
     "app", "lighting", "media", "system", "hotkey" -> "agent"
     else -> null

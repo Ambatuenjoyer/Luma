@@ -33,6 +33,7 @@ namespace GoveeDreamView
         {
             ui = context; this.failed = failed;
             CreateHandle(new CreateParams { Caption="Luma display shortcuts", Parent = new IntPtr(-3) });
+            ListenDark();
             expiry.Tick += (_, __) => {
                 if (!pending || DateTime.UtcNow < expires) return;
                 lock (gate) { queued = null; ticket = null; }
@@ -55,7 +56,7 @@ namespace GoveeDreamView
             if (disposed) return;
             display = Child(data,"display"); sound = Child(data,"audio"); settings = Child(data,"settings");
             if (draftSaved) Forget();
-            try { UpdateKeys(); }
+            try { if (!darkFree) ListenDark(); UpdateKeys(); }
             catch (Exception ex) { Log.Write("Display pages: " + ex.Message); }
         },null);
 
@@ -148,8 +149,43 @@ namespace GoveeDreamView
                         break;
                 }
             }
-            // Alone, only keys that type nothing: a letter would be lost to every other program. Monarch's profiles use Page Up and Page Down.
-            return key!=0 && (mods!=0x4000 || key==0x13 || key>=0x21 && key<=0x24 || key==0x2D || key>=0x60 && key<=0x87 || key==0x91);
+            return key!=0 && Free(mods,key);
+        }
+
+        // Alone, only keys that type nothing: a letter would be lost to every other program. Monarch's profiles use Page Up and Page Down.
+        private static bool Free(uint mods,uint key) =>
+            mods!=0x4000 || key==0x13 || key>=0x21 && key<=0x24 || key==0x2D || key>=0x60 && key<=0x87 || key==0x91;
+
+        // The keys that turn the monitors off. They work without Core and whoever switches the profiles.
+        private const int DarkKey=99;
+        private string dark=MonitorsOff.Keys;
+        private bool darkFree=true; // false: another program has them
+
+        private bool ListenDark()
+        {
+            UnregisterHotKey(Handle,DarkKey);
+            darkFree=dark=="" || ReadDark(dark,out var mods,out var key,out _) && RegisterHotKey(Handle,DarkKey,mods,key);
+            return darkFree;
+        }
+
+        private static bool ReadDark(string text,out uint mods,out uint key,out string clean)
+        {
+            mods=0x4000; key=0;
+            if (!Hotkeys.Parse(text,out var all,out clean) || Hotkeys.Reserved(all)) return false;
+            foreach (var held in all.Take(all.Length-1))
+                mods|=held==Keys.Menu ? 1u : held==Keys.ControlKey ? 2u : held==Keys.ShiftKey ? 4u : 8u;
+            key=(uint)all.Last();
+            return Free(mods,key);
+        }
+
+        private void SetDark(string text)
+        {
+            string before=dark, clean="";
+            if (text!="" && !ReadDark(text,out _,out _,out clean)) { Report("Luma cannot use these keys. Write them like Ctrl+Alt+End or F13.",false); return; }
+            dark=clean;
+            if (!ListenDark()) { dark=before; ListenDark(); Report(clean+" is used by another program or a profile.",false); return; }
+            try { MonitorsOff.Keys=dark; Report(dark=="" ? "No keys for it now." : dark+" turns the monitors off.",false); }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException) { Report("The keys could not be saved: "+ex.Message,false); }
         }
 
         private void UpdateKeys()
@@ -171,6 +207,7 @@ namespace GoveeDreamView
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg==0x0312 && m.WParam.ToInt32()==DarkKey) { MonitorsOff.Soon(); return; }
             if (m.Msg==0x0312 && keys.TryGetValue(m.WParam.ToInt32(),out var name)) {
                 Run("display.apply",name); return;
             }
@@ -243,6 +280,9 @@ namespace GoveeDreamView
                 if (text.Length==0 || text.Length>128) throw new ArgumentException("A name is needed.");
                 Run("display.save",text);
             }
+            else if (key=="dark") MonitorsOff.Soon();
+            else if (key=="dark_keys") SetDark(text);
+            else if (key=="dark_none") SetDark("");
             else if (key=="release") Run("display.release");
             else if (key=="restore") Run("display.restore",null,true);
             else if (key=="move") { Places(text); draftOf=id.Substring(ArrangePage.Length); draft=text; draftSaved=false; report=""; }
@@ -273,6 +313,7 @@ namespace GoveeDreamView
         {
             if (pending) return "Waiting for Windows. This can take a while.";
             if (report!="" && (wrong || DateTime.UtcNow-reported<TimeSpan.FromSeconds(20))) return report;
+            if (id=="displays.dark") return !darkFree ? dark+" is used by another program. Choose other keys." : "The PC keeps running. A key or the mouse turns them back on.";
             if (!core) return "Luma Core is not running.";
             if (display==null) return "Waiting for Luma Core.";
             if (!Known) return "Windows does not tell about the displays right now. "+TextOf(display,"error");
@@ -287,7 +328,7 @@ namespace GoveeDreamView
             if (id!="displays" && id!="displays.shortcuts") return "";
             return unusable!="" ? "Shortcuts that need Ctrl, Alt, Shift or Win as well:"+unusable :
                 conflicts!="" ? "Shortcuts used by another program:"+conflicts :
-                Flag(display,"recovery_pending") ? "The last change was not finished. Restore the previous layout to try again." :
+                Flag(display,"recovery_pending") ? "The last change was not finished. Restore the previous layout under Profiles to try again." :
                 id!="displays" ? "" : TextOf(display,"last_error")!="" ? TextOf(display,"last_error") :
                 Active()!="" ? Active()+" is in use." : "The screens are in none of the saved profiles now.";
         }
@@ -317,8 +358,8 @@ namespace GoveeDreamView
                 if (used!=null && Rows(used,"screens").Count()>1) rows.Add(Item("page",ArrangePage+TextOf(used,"name"),"Arrange the screens",null,"Drag them to where they stand"));
                 rows.Add(Item("page","displays.monitors","Monitors",null,on+" of "+monitors.Length+" on"));
                 rows.Add(Item("page","displays.sound","Sound output",null,Rows(sound,"devices").Where(d=>TextOf(d,"id")==current).Select(d=>TextOf(d,"name")).FirstOrDefault() ?? "None"));
-                rows.Add(Item("page","displays.shortcuts","Shortcuts",null,unusable!="" ? "Some do not work" : conflicts!="" ? "Some are taken by another program" : !Flag(settings,"profile_hotkeys") ? "Off" : shortcuts==0 ? "None" : shortcuts==1 ? "For 1 profile" : "For "+shortcuts+" profiles"));
-                rows.Add(Item("page","displays.restore","Previous layout",null,"Undo the last change"));
+                rows.Add(Item("page","displays.shortcuts","Shortcuts",null,unusable!="" ? "Some do not work" : conflicts!="" ? "Some are taken by another program" : !Flag(settings,"profile_hotkeys") ? "Off for the profiles" : shortcuts==1 ? "For 1 profile and monitors off" : shortcuts>1 ? "For "+shortcuts+" profiles and monitors off" : "For turning the monitors off"));
+                rows.Add(Item("button","dark","Turn the monitors off"));
                 return rows;
             }
             if (id=="displays.profiles") {
@@ -329,6 +370,7 @@ namespace GoveeDreamView
                 }
                 if (rows.Count==0) rows.Add(Item("text","",Known ? "None yet" : "Not known now"));
                 rows.Add(Item("page","displays.save","Save current layout",null,"As a new profile"));
+                rows.Add(Item("page","displays.restore","Previous layout",null,"Undo the last change"));
                 if (requested!="" && !pending) {
                     rows.Add(Item("text","","Applied again by itself",requested));
                     rows.Add(Item("button","release","Stop applying it again"));
@@ -342,8 +384,17 @@ namespace GoveeDreamView
             }
             if (id=="displays.shortcuts") {
                 title="Shortcuts";
+                rows.Add(Item("page","displays.dark","Turn the monitors off",null,dark=="" ? "None" : darkFree ? dark : dark+", used by another program"));
                 rows.AddRange(profiles.Select(p=>Item("text","",TextOf(p,"name"),TextOf(p,"shortcut")=="" ? "None" : TextOf(p,"shortcut"))));
-                if (rows.Count==0) rows.Add(Item("text","",Known ? "No profiles yet" : "Not known now"));
+                if (profiles.Length==0) rows.Add(Item("text","",Known ? "No profiles yet" : "Not known now"));
+                return rows;
+            }
+            if (id=="displays.dark") {
+                title="Turn the monitors off";
+                rows.Add(Item("text","","Keys",dark=="" ? "None" : dark));
+                rows.Add(Item("entry","dark_keys","Other keys, such as "+MonitorsOff.Usual));
+                if (dark!="") rows.Add(Item("button","dark_none","No keys for it"));
+                rows.Add(Item("button","dark","Turn them off now"));
                 return rows;
             }
             if (id=="displays.monitors") {
@@ -413,7 +464,7 @@ namespace GoveeDreamView
         public void Dispose()
         {
             disposed=true;
-            expiry.Dispose(); ClearKeys(); DestroyHandle();
+            expiry.Dispose(); ClearKeys(); UnregisterHotKey(Handle,DarkKey); DestroyHandle();
         }
     }
 }

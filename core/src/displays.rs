@@ -333,6 +333,42 @@ fn endpoint_ready(sound:&AudioSnapshot,id:&str)->bool {
     sound.unavailable_reason.is_none() && sound.devices.iter().any(|d|d.available && d.output.id==id)
 }
 
+/// When the screens last went dark or came back. A monitor that sleeps can look like one that was unplugged,
+/// and bringing its profile back would only wake it.
+struct Rest { dark:bool, since:Option<Instant> }
+static REST:std::sync::Mutex<Rest>=std::sync::Mutex::new(Rest {dark:false,since:None});
+
+impl Rest {
+    fn hear(&mut self,state:u32) {
+        let dark=state==0; // 0 off, 1 on, 2 dimmed
+        if self.dark!=dark {*self=Self {dark,since:Some(Instant::now())};}
+    }
+    /// Also for a while after waking, because monitors come back one by one.
+    fn resting(&self)->bool {
+        self.dark || self.since.is_some_and(|t|t.elapsed()<Duration::from_secs(20))
+    }
+}
+
+fn listen_for_rest() {
+    use windows_sys::{core::GUID,Win32::{System::Power::{PowerSettingRegisterNotification,DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,POWERBROADCAST_SETTING},UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK}};
+    const CONSOLE_DISPLAY_STATE:GUID=GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+    unsafe extern "system" fn heard(_:*const core::ffi::c_void,_:u32,setting:*const core::ffi::c_void)->u32 {
+        // Windows calls this once at once with the state now, and then at each change.
+        if let Some(s)=unsafe {(setting as *const POWERBROADCAST_SETTING).as_ref()} {
+            if s.DataLength>=4 {
+                let state=unsafe {std::ptr::addr_of!((*(setting as *const POWERBROADCAST_SETTING)).Data).cast::<u32>().read_unaligned()};
+                REST.lock().unwrap_or_else(|e|e.into_inner()).hear(state);
+            }
+        }
+        0
+    }
+    // Both live as long as the program.
+    let how=Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {Callback:Some(heard),Context:std::ptr::null_mut()}));
+    let mut handle=std::ptr::null_mut();
+    let code=unsafe {PowerSettingRegisterNotification(&CONSOLE_DISPLAY_STATE,DEVICE_NOTIFY_CALLBACK,how as *mut _ as _,&mut handle)};
+    if code!=0 {tracing::warn!(code,"no word from Windows when the screens go dark");}
+}
+
 impl Engine {
     fn retry_due(&self,layout:&Layout,sound:&AudioSnapshot)->bool {
         // Only when something was plugged in, switched on or off. What somebody changes in
@@ -583,7 +619,7 @@ fn cycle(core:&Core, cmd:Option<commands::Command>)->Result<Value> {
             lock
         }
     };
-    let retry=cmd.is_none() && core.snapshot()["state"]["settings"]["keep_profile"]==true;
+    let retry=cmd.is_none() && !REST.lock().unwrap_or_else(|e|e.into_inner()).resting() && core.snapshot()["state"]["settings"]["keep_profile"]==true;
     let result=cmd.as_ref().map(|command|engine.command(command)).transpose();
     let (display,sound)=engine.observe(retry)?;
     publish(core,display,sound);
@@ -601,6 +637,8 @@ pub async fn execute(core:Core, cmd:commands::Command)->Result<Value> {
 }
 
 pub async fn watch(core:Core)->Result<()> {
+    static ONCE:std::sync::Once=std::sync::Once::new();
+    ONCE.call_once(listen_for_rest);
     loop {
         let c=core.clone();
         let task=tokio::task::spawn_blocking(move||cycle(&c,None));
@@ -629,6 +667,19 @@ pub async fn watch(core:Core)->Result<()> {
 mod tests {
     use super::*;
     use monarch::{DisplayId,MonitorIdentity,OutputConfig,Position,Resolution,Rotation};
+    #[test]
+    fn a_sleeping_screen_is_not_a_missing_one() {
+        let mut rest=Rest {dark:false,since:None};
+        rest.hear(1);
+        assert!(!rest.resting()); // What Windows says at the start is no change.
+        rest.hear(0);
+        assert!(rest.resting());
+        rest.hear(1);
+        assert!(rest.resting()); // They come back one by one.
+        rest.hear(2); // Dimming is not going dark.
+        rest.since=Instant::now().checked_sub(Duration::from_secs(21));
+        assert!(rest.since.is_none() || !rest.resting());
+    }
     fn sample() -> Profile {
         Profile {
             name:"TV Gaming".into(),audio_output:None,display_options:Default::default(),

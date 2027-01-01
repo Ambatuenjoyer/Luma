@@ -106,6 +106,7 @@ registry! {
     Sometimes => ("display.not_always","owner",true,false),
     Restore => ("display.restore","display",false,true),
     Release => ("display.release","display",false,false),
+    Dark => ("display.sleep","display",false,false),
     Audio => ("audio.select","audio",true,false),
     Launch => ("app.launch","apps",true,false),
     Close => ("app.close","apps",true,true),
@@ -290,6 +291,7 @@ fn a_lamp_takes_known_changes_only() {
 #[test]
 fn accepts_named_profiles_and_opaque_audio_ids_only_in_the_right_context() {
     for value in [json!({"op":"display.apply","id":"TV Gaming"}),
+                  json!({"op":"display.sleep"}),
                   json!({"op":"display.arrange","id":"TV Gaming","places":[{"id":"69071-45312","x":-1440,"y":0}]}),
                   json!({"op":"audio.select","id":"{0.0.0.00000000}.{device}"})] {
         assert!(serde_json::from_value::<Command>(value).unwrap().valid());

@@ -75,7 +75,7 @@ function Wait-Displays($id,$done) {
 }
 # The test runner may use a headless or synthetic display. Only a profile is saved and deleted here, no output changes.
 $page=Ask-Pages @{op='setup';id='displays'}
-Assert-True ($page.title -eq 'Displays' -and @($page.settings|Where-Object type -notin 'page','screens').Count -eq 0) 'the displays menu'
+Assert-True ($page.title -eq 'Displays' -and (Row $page 'dark') -and @($page.settings|Where-Object type -notin 'page','screens','button').Count -eq 0) 'the displays menu'
 foreach($row in $page.settings|Where-Object type -eq 'page'){ Assert-True (@((Ask-Pages @{op='setup';id=$row.key}).settings).Count -gt 0) "its page $($row.label)" }
 Assert-True ((Ask-Pages @{op='setup.do';id='displays';key='delete'}).error) 'unknown display actions are refused'
 # Page Up alone was once refused, and the profiles from Monarch then had no shortcut that worked.
@@ -111,6 +111,17 @@ if($frame.state.display.quality -eq 'confirmed'){
     [void](Ask-Pages @{op='setup.do';id="displays.monitor:$screen";key='not_always'})
     [void](Wait-Displays "displays.monitor:$screen" {param($p) Row $p 'always'})
 }else{"      no display information on this machine: $($page.note)"}
+# The keys that turn the monitors off. They are not pressed here: nothing would wake this machine's screen again.
+$page=Ask-Pages @{op='setup';id='displays.dark'}
+Assert-True (($page.settings|Where-Object label -eq 'Keys').value -eq 'Ctrl+Alt+End') 'keys for turning the monitors off'
+$page=Ask-Pages @{op='setup.do';id='displays.dark';key='dark_keys';path='m'}
+Assert-True (($page.settings|Where-Object label -eq 'Keys').value -eq 'Ctrl+Alt+End') 'a letter alone is refused'
+$page=Ask-Pages @{op='setup.do';id='displays.dark';key='dark_keys';path='strg + alt+F9'}
+Assert-True (($page.settings|Where-Object label -eq 'Keys').value -eq 'Ctrl+Alt+F9') "other keys: $($page.note)"
+$page=Ask-Pages @{op='setup.do';id='displays.dark';key='dark_none'}
+Assert-True (!(Row $page 'dark_none')) 'or none'
+$page=Ask-Pages @{op='setup.do';id='displays.dark';key='dark_keys';path='Ctrl+Alt+End'}
+Assert-True (($page.settings|Where-Object label -eq 'Keys').value -eq 'Ctrl+Alt+End') 'and back'
 Expect-Code 401 {Invoke-RestMethod "$base/state"}
 Expect-Code 403 {Invoke-RestMethod "$base/state" -Headers @{Authorization="Bearer $token";Origin="http://example.test"}}
 Expect-Code 400 {Send-Json commands @{op='system.shutdown'}}
@@ -168,6 +179,7 @@ $device = Send-Json devices @{id='ci-reader';scopes=@('read')}
 $reader = @{Authorization="Bearer $($device.token)"}
 Expect-Code 403 {Invoke-RestMethod "$base/settings" -Headers $reader}
 Expect-Code 403 {Send-Json commands @{op='display.apply';id='TV Gaming'} $reader}
+Expect-Code 403 {Send-Json commands @{op='display.sleep'} $reader}
 Expect-Code 403 {Send-Json commands @{op='audio.select';id='test'} $reader}
 Expect-Code 403 {Send-Json commands @{op='media.next'} $reader}
 $report = Invoke-RestMethod "$base/activity/report?days=7" -Headers $reader
