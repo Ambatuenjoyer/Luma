@@ -2109,13 +2109,7 @@ void Search::answered(AskFeed::Reply const& r) {
   }
   a.state = Ask::Done; a.files = false; a.text.clear(); a.warning.clear();
   query.found.clear(); query.scroll = 0;
-  for (auto v : d.GetNamedArray(L"files")) {
-    auto o = v.GetObject();
-    std::wstring path(o.GetNamedString(L"path"));
-    double size = o.GetNamedNumber(L"size", -1);
-    auto cut = path.find_last_of(L'\\');
-    query.found.push_back({std::wstring(o.GetNamedString(L"name")), (size >= 0 ? bytes(size) + L"  \x00B7  " : std::wstring()) + path.substr(0, cut), path, size < 0 ? icon::Folder : icon::File, nullptr, true});
-  }
+  query.found = AskFeed::files(d);
   a.files = !query.found.empty(); query.pick = a.files ? 0 : -1;
   a.text = AskFeed::wrap(word(L"text"), 86, a.files ? 4 : 400);
   if (a.text.size() == 1 && a.text[0].empty()) a.text.clear();
@@ -2637,7 +2631,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     }
     save(L"dock-programs", Painter::dock_width(own, 1800), DockHeight, 2, [&](Painter p) { p.dock(own, 1800); });
   }
-  Query q{L"pa", some({{L"Paint", L"microsoft.paint"}, {L"Control Panel", L"systemsettings"}})};
+  Query q{L"pa", {}, some({{L"Paint", L"microsoft.paint"}, {L"Control Panel", L"systemsettings"}})};
   q.found.push_back({L"Packing list.txt", L"Documents", L"", icon::File, nullptr, true});
   save(L"search", Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); });
   auto asked = [&](wchar_t const* name) { save(name, Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); }); };

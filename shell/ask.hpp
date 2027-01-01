@@ -40,6 +40,16 @@ class AskFeed {
     }
     return out;
   }
+  static std::vector<Found> files(winrt::Windows::Data::Json::JsonObject const& d) {
+    std::vector<Found> out;
+    for (auto v : d.GetNamedArray(L"files")) {
+      auto o = v.GetObject();
+      std::wstring path(o.GetNamedString(L"path"));
+      double size = o.GetNamedNumber(L"size", -1);
+      out.push_back({std::wstring(o.GetNamedString(L"name")), (size >= 0 ? bytes(size) + L"  \x00B7  " : std::wstring()) + path.substr(0, path.find_last_of(L'\\')), path, size < 0 ? icon::Folder : icon::File, nullptr, true});
+    }
+    return out;
+  }
   static std::wstring trouble(DWORD code, std::wstring const& e, bool change) {
     if (!code) return L"Luma Core does not answer.";
     if (e == L"game_running") return L"Off while a game runs, so that it takes no graphics memory from it.";

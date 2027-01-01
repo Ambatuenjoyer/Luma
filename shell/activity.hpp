@@ -254,6 +254,7 @@ class ActivityFeed {
     for (unsigned char c : winrt::to_string(s)) { swprintf_s(hex, L"%%%02X", c); out += hex; }
     return out;
   }
+ public:
   static std::wstring token() {
     auto file = slurp(own_folder() + L"\\core\\owner.dpapi");
     DATA_BLOB in{DWORD(file.size()), reinterpret_cast<BYTE*>(file.data())}, out{};
@@ -263,6 +264,7 @@ class ActivityFeed {
     LocalFree(out.pbData);
     return s;
   }
+ private:
   static std::string get(std::wstring const& path, DWORD* status = nullptr) {
     struct Handle { HINTERNET h; ~Handle() { if (h) WinHttpCloseHandle(h); } };
     auto key = token();
