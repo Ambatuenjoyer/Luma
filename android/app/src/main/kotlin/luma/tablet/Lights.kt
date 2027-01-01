@@ -25,6 +25,20 @@ data class Lamp(val pc: String?, val home: String?, val name: String, val look: 
     val id get() = pc ?: home!!
 }
 
+/** One thing that can be set about an effect. [type] is number, hue, boolean, color, combobox, palette, or a text that is only shown. */
+data class Setting(val key: String, val label: String, val type: String, val min: Double, val max: Double, val values: List<String>, val value: JsonElement?) {
+    /** An effect names no step: short ranges get tenths, as on the PC. */
+    val whole get() = max - min >= 5
+    fun at(part: Float) = (min + (max - min) * part).let { if (whole) JsonPrimitive(Math.round(it)) else JsonPrimitive(Math.round(it * 10) / 10.0) }
+}
+
+/** The effect that [lamp] shows, with its settings for this lamp. They are not [own] while it has those that all lamps share. */
+data class Effect(val lamp: String, val id: String, val own: Boolean, val trouble: String?, val settings: List<Setting>)
+
+fun effect(lamp: String, answer: JsonElement?) = Effect(lamp, answer["effect"].text.orEmpty(), answer["own"].flag,
+    answer["error"].text?.ifEmpty { null }?.let { "This effect reported an error: $it" } ?: answer["missing"].items.mapNotNull { it.text }.ifEmpty { null }?.let { "Asks for things Luma does not have: ${it.joinToString()}" },
+    answer["settings"].items.mapNotNull { s -> Setting(s["key"].text ?: return@mapNotNull null, s["label"].text ?: s["key"].text!!, s["type"].text.orEmpty(), s["min"].number ?: 0.0, s["max"].number ?: 100.0, s["values"].items.mapNotNull { it.text }, s["value"]) })
+
 enum class Way { Pc, Home }
 
 /**
@@ -67,6 +81,14 @@ class Lights(private val hub: Hub, private val scope: CoroutineScope) {
     var trouble by mutableStateOf<String?>(null); private set
     var effects by mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()); internal set
 
+    /** The settings of the effect that was looked at last. */
+    var effect by mutableStateOf<Effect?>(null); internal set
+    /** Why there are none. */
+    var silent by mutableStateOf<String?>(null); private set
+    private val turned = mutableMapOf<String, Map<String, JsonElement>>()
+    private var turning: Job? = null
+    private var touched = 0L
+
     private class Wish(val look: Look, val until: Long)
     // What was sent and not reported back yet. A slider would jump back and forth without it.
     private val wishes = mutableStateMapOf<String, Wish>()
@@ -86,7 +108,7 @@ class Lights(private val hub: Hub, private val scope: CoroutineScope) {
     val scenes: List<Key> get() = (if (online) scenes(hub.seen.state) else emptyList()) + home["scenes"].items.mapNotNull { s -> s["id"].text?.let { Key(s["name"].text ?: it, "bulb", HOME, it) } }
 
     internal fun take(answer: JsonElement?) { home = answer }
-    internal fun clear() { home = null; trouble = null; effects = emptyList(); wishes.clear() }
+    internal fun clear() { home = null; trouble = null; effects = emptyList(); wishes.clear(); effect = null; silent = null; turned.clear() }
 
     suspend fun look() {
         val now = System.currentTimeMillis()
@@ -127,6 +149,44 @@ class Lights(private val hub: Hub, private val scope: CoroutineScope) {
             }
         }
     }
+
+    /** Asks the PC what can be set about the effect on [lamp]. Not while a finger is at it, or a slider would jump back. */
+    suspend fun inspect(lamp: Lamp) {
+        val pc = lamp.pc ?: return
+        if (turning?.isActive == true || System.currentTimeMillis() - touched < 1_500) return
+        val asked = touched
+        try {
+            val answer = effect(pc, (hub.core ?: return).get("lights/$pc/effect"))
+            if (touched == asked) { effect = answer; silent = null }
+        } catch (e: LinkError) { silent = if (e.status == 404 && e.code != "unknown_light_or_effect") "Luma on the PC has to be updated for this." else words(e.code) }
+    }
+
+    /** Changes the effect for [lamp] alone. */
+    fun turn(lamp: Lamp, key: String, value: JsonElement) {
+        val now = effect?.takeIf { it.lamp == lamp.pc } ?: return
+        effect = now.copy(own = true, settings = now.settings.map { if (it.key == key) it.copy(value = value) else it })
+        touched = System.currentTimeMillis()
+        turned[now.lamp] = turned[now.lamp].orEmpty() + (key to value)
+        if (turning?.isActive == true) return
+        turning = scope.launch {
+            while (true) {
+                val (id, values) = turned.entries.firstOrNull()?.toPair() ?: break
+                turned.remove(id)
+                if (!tell(lamp.name, id, buildJsonObject { put("settings", JsonObject(values)) })) break
+                delay(80)
+            }
+        }
+    }
+
+    /** Back to the settings that all lamps share. */
+    fun share(lamp: Lamp) {
+        val pc = lamp.pc ?: return
+        scope.launch { turned.remove(pc); turning?.join(); if (tell(lamp.name, pc, buildJsonObject { put("shared", JsonPrimitive(true)) })) { touched = 0; inspect(lamp) } }
+    }
+
+    private suspend fun tell(name: String, id: String, light: JsonObject): Boolean = try {
+        (hub.core ?: throw LinkError("unreachable")).run(Command("lighting.set", id, light = light)); true
+    } catch (e: LinkError) { turned.clear(); touched = 0; hub.note = Note("$name: ${words(e.code)}", false); false }
 
     private suspend fun send(lamp: Lamp, change: Look) {
         val pc = lamp.pc

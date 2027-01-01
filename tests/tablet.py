@@ -17,7 +17,7 @@ class Pc:
     def __init__(self, code):
         self.question, self.answer = None, 'waiting' # What the PC would show, and what its owner pressed.
         self.code, self.tokens, self.commands, self.lock, self.streams = code, set(), [], threading.Condition(), []
-        self.revision, start, self.shown = 1, now(), False
+        self.revision, start, self.shown, self.own = 1, now(), False, False
         self.state = {
             'host': {'name': 'Sample PC', 'api': 1, 'wake': {'mac': '0123456789ab', 'broadcast': '10.0.2.255'}}, 'uptime': 15000, 'outputs_at': start,
             'modules': {'agent': 'ready', 'frames': 'ready'}, 'game': None, 'play': None, 'allowed': ['editor'], 'wallpaper': 'one', 'hotkeys': [{'id': 'Ctrl-Shift-M', 'name': 'Mute Discord', 'keys': 'Ctrl+Shift+M'}],
@@ -43,7 +43,8 @@ class Pc:
         elif op == 'lighting.apply':
             self.change('lighting.changed', lighting=dict(self.state['lighting'], scene=id))
         elif op == 'lighting.set':
-            lamp = dict(self.state['lighting']['lights'][0], **{k: v for k, v in c['light'].items()})
+            self.own = 'settings' in c['light'] or self.own and 'shared' not in c['light']
+            lamp = dict(self.state['lighting']['lights'][0], **{k: v for k, v in c['light'].items() if k not in ('settings', 'shared')})
             self.change('lighting.changed', lighting=dict(self.state['lighting'], lights=[lamp]))
         elif op == 'volume.set':
             self.change('volume.changed', volume={'level': c['value'], 'muted': False})
@@ -222,7 +223,9 @@ def serve(pc):
             if path == '/v1/wallpaper':
                 pc.shown = True
                 return self.reply(200, {'id': 'one', 'jpg': base64.b64encode(pc.picture()).decode()})
-            answer = {'/v1/lights/effects': lambda: [{'id': 'html:a', 'name': 'Aurora', 'favorite': True}], '/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
+            answer = {'/v1/lights/1F:80:C5:32:32:36:72:4E/effect': lambda: {'effect': 'html:a', 'name': 'Aurora', 'own': pc.own, 'error': '', 'missing': [],
+                          'settings': [{'key': 'mode', 'label': 'Direction', 'type': 'combobox', 'min': 0, 'max': 100, 'values': ['Left', 'Right'], 'value': 'Left' if pc.own else 'Right'}]},
+                      '/v1/lights/effects': lambda: [{'id': 'html:a', 'name': 'Aurora', 'favorite': True}], '/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
                       '/v1/activity/recap': lambda: {'seconds': 90000, 'games_seconds': 40000, 'before': None, 'daily': [{'day': f'2026-12-{21 + i}', 'seconds': 9000, 'games': 4000} for i in range(7)],
                           'changed': [], 'crashes': 1, 'power_losses': 0, 'games': [], 'apps': []},
                       '/v1/activity/timeline': lambda: [{'at': now() - 60000, 'until': None, 'kind': 'driver', 'title': 'Sample card', 'text': 'Updated to 2.0, was 1.0'}],
@@ -513,7 +516,13 @@ def main(apk):
     tap('Effects')
     tap('Aurora')
     wait(lambda: pc.commands[-1] == {'op': 'lighting.set', 'id': '1F:80:C5:32:32:36:72:4E', 'light': {'effect': 'html:a'}}, 'and leaves an effect to the PC')
+    wait(lambda: pc.state['lighting']['lights'][0]['effect'] == 'html:a', 'which the PC shows')
+    tap('Adjust')
+    tap('Left')
+    wait(lambda: pc.commands[-1] == {'op': 'lighting.set', 'id': '1F:80:C5:32:32:36:72:4E', 'light': {'settings': {'mode': 'Left'}}}, 'sets the effect for one lamp alone')
     shot('lights')
+    tap('Use the shared settings again')
+    wait(lambda: pc.commands[-1] == {'op': 'lighting.set', 'id': '1F:80:C5:32:32:36:72:4E', 'light': {'shared': True}}, 'and gives that up again')
     tap('Server')
     find('Sample service')
     ok('shows Unraid and services from Luma Server')

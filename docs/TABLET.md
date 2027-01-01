@@ -64,6 +64,8 @@ With [Home Assistant on Luma Server](CORE.md#luma-server) its lamps and scenes a
 | Effects, DreamView, Luma's own scenes, lights on USB | Through the PC. They need it to be on |
 | Any change to a lamp that shows an effect at that moment | Through the PC, which has to end the effect first |
 
+**Adjust**, or a second tap on the effect that is on, sets that effect for this lamp alone, as the PC's panel does: the own settings of an HTML effect, colours and speed of a built-in one, and for DreamView the part of the screen. *Use the shared settings again* returns an HTML effect to what all lamps have in common.
+
 The page shows a change at once and what the lamp reports after about eight seconds. Luma asks its lamps every few seconds, Home Assistant asks Govee lamps every 30.
 
 ## Security

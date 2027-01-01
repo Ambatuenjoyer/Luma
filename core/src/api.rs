@@ -223,6 +223,18 @@ async fn effects() -> Response {
     }
 }
 
+/// What can be set about the effect a lamp shows now.
+async fn effect(axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    if !commands::lamp(&id) {
+        return reject(StatusCode::NOT_FOUND, "unknown_light_or_effect");
+    }
+    match tokio::time::timeout(Duration::from_secs(5), agent(json!({"op":"lighting.effect","id":id}))).await {
+        Ok(Ok(reply)) if reply["settings"].is_array() => Json(reply).into_response(),
+        Ok(Ok(reply)) if reply["error"] == "unknown_light_or_effect" => reject(StatusCode::NOT_FOUND, "unknown_light_or_effect"),
+        _ => reject(StatusCode::SERVICE_UNAVAILABLE, "agent_unreachable"),
+    }
+}
+
 async fn command(
     State(core): State<Core>,
     Extension(client): Extension<Client>,
@@ -340,6 +352,7 @@ pub fn router(core: Core) -> Router {
         .route("/v1/wallpaper",get(wallpaper))
         .route("/v1/art/{game}/{kind}",get(art))
         .route("/v1/lights/effects",get(effects))
+        .route("/v1/lights/{id}/effect",get(effect))
         .route("/v1/events",get(stream))
         .route("/v1/games",get(||async{
             tokio::task::spawn_blocking(games::list).await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)

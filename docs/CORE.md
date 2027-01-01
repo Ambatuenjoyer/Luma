@@ -70,6 +70,7 @@ Use the Authorization header with a Bearer token on every route, including the W
 | GET /wallpaper | read | Background of the desktop |
 | GET /art/{game}/{kind} | read | Picture of a Steam game, `wide` or `tall` |
 | GET /lights/effects | read | What a lamp can show apart from a colour: `id`, `name` and `favorite` |
+| GET /lights/{id}/effect | read | What can be set about the effect this lamp shows now: `effect`, `name`, `own` (false while an HTML effect has the settings all lamps share), `error`, `missing`, and `settings` with `key`, `label`, `type` (`number`, `hue`, `boolean`, `color`, `combobox`, `palette` or `textfield`), `min`, `max`, `values` and `value` |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
 | DELETE /self | any device | Remove itself |
 | DELETE /devices/{id} | owner | Revoke client, local or paired, and cut its connection |
@@ -142,7 +143,7 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | scripts | `{"op":"script.run","id":"backup"}` | Run an entry of scripts.json and wait for it |
 | audio | `{"op":"volume.set","value":40}` | Also volume.up, volume.down and volume.mute. Returns the volume Windows reports |
 | lighting | `{"op":"lighting.apply","id":"f8a94b32"}` | Use a real ID from state.lighting.scenes |
-| lighting | `{"op":"lighting.set","id":"1F:80:C5:32:32:36:72:4E","light":{"color":"#FF8000","brightness":70}}` | Changes one lamp of state.lighting.lights. `light` takes `on`, `brightness` (1 to 100), `color`, `kelvin` (2000 to 9000), `effect` (an id of GET /lights/effects, or empty for none) and `ambient` (follow the screen). What is not named stays. Not for routines, which use scenes. `unknown_light_or_effect` |
+| lighting | `{"op":"lighting.set","id":"1F:80:C5:32:32:36:72:4E","light":{"color":"#FF8000","brightness":70}}` | Changes one lamp of state.lighting.lights. `light` takes `on`, `brightness` (1 to 100), `color`, `kelvin` (2000 to 9000), `effect` (an id of GET /lights/effects, or empty for none) and `ambient` (follow the screen). `settings` changes keys of GET /lights/{id}/effect for this lamp alone, and `"shared":true` returns an HTML effect to the settings it shares with the other lamps. What is not named stays. Not for routines, which use scenes. `unknown_light_or_effect` |
 | lighting | `{"op":"lighting.settings"}` | Open the light settings in Luma's lighting panel. `shell_unavailable` when the shell is not running |
 | media | `{"op":"media.toggle"}` | System media key. Also media.previous and media.next |
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
