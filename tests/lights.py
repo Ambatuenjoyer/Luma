@@ -28,6 +28,12 @@ try:
     ask(op='set', id=A, name='Desk lamp', icon='desk'); ask(op='scene.rename', id=s, name='Night')
     a.on, a.bri = 1, 33; time.sleep(4); ask(op='list'); time.sleep(1)
     check('change made elsewhere is picked up', ask(op='list')['devices'][0]['look']['brightness'] == 33)
+    # An automation of Home Assistant gets in between, and has been ended since.
+    ask(op='set', id=A, color='#102030', brightness=60); time.sleep(.2); a.bri, a.rgb = 5, (9, 9, 9)
+    ask(op='again', id=A); time.sleep(.3)
+    check('a light gets once more what was chosen by hand', a.on == 1 and a.bri == 60 and a.rgb == (16, 32, 48))
+    ask(op='set', id=A, on=False); time.sleep(.2); a.on = 1; ask(op='again', id=A); time.sleep(.2)
+    check('also when that was off', a.on == 0)
     # DreamView: one light with segments on the left of the screen, one plain light on the right.
     ask(op='set', id=A, split=True, area='left'); ask(op='set', id=B, split=False, area='right')
     ask(op='set', id=A, ambient=True); ask(op='set', id=B, ambient=True); time.sleep(1)

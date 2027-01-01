@@ -250,6 +250,7 @@ impl Core {
             })
             .await?;
         let mut last_write = 0;
+        let mut hands: Option<Value> = None;
         let mut views = activity::Views::default();
         let mut delay = 2u64;
         loop {
@@ -284,6 +285,11 @@ impl Core {
                             Ok(saved) => views = saved,
                             Err(e) => tracing::warn!(error=%e,"activity storage unavailable"),
                         }
+                    }
+                    let set = server::newer(hands.as_ref(), &reply["hands"]);
+                    hands = Some(reply["hands"].clone());
+                    if !set.is_empty() {
+                        tokio::spawn(server::hands(self.clone(), set));
                     }
                     self.update(reply, at);
                     delay = 3;

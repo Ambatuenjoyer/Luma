@@ -164,6 +164,8 @@ Display and audio output changes, scripts, and everything else run in three lane
 
 Each of `state.lighting.lights` has `online`, `usb`, and what it shows. `own` is false for a light on USB that Luma was never told to light: `lighting.set` takes it over. `busy` names another program that drives it.
 
+When somebody sets a lamp, in Luma's panel or with `lighting.set` or `lighting.apply`, Core tells Luma Server within about three seconds. The server ends the run of an automation in Home Assistant that is at work on that lamp, and Core then sends the lamp once more what was chosen. What a routine, a game or Luma itself changes does not count.
+
 Example results are `{"status":"ok","result":{"pid":1234}}`, `{"status":"failed","error":"not_approved"}` and `{"status":"timeout","error":"outcome_unknown"}`. A successful request to close, send a key or change power reports dispatch only. Never retry a timeout automatically. Missing authorization returns HTTP 401, insufficient scope returns 403, validation errors return 400 or 422.
 
 Example WebSocket payloads with abbreviated state

@@ -194,7 +194,7 @@ fn launch(core: Core, r: Routine, game: Option<Game>) -> StatusCode {
             let result = tokio::select! {
                 biased;
                 _=cancel.notified()=>{status="cancelled";break;},
-                _=tokio::task::yield_now()=>commands::execute(&core,step).await,
+                _=tokio::task::yield_now()=>commands::execute(&core,step,false).await,
             };
             if result["status"] != "ok" {
                 status = "failed";
@@ -278,7 +278,7 @@ async fn put_back(core: &Core) -> Result<()> {
         for (step, back) in pairs.into_iter().rev() {
             if step.op == commands::Op::Volume { hardware::listen_again(core).await }
             if holds(&core.snapshot()["state"], &step) {
-                let done = commands::execute(core, back).await;
+                let done = commands::execute(core, back, false).await;
                 if done["status"] != "ok" { tracing::warn!(%done, "not put back") }
             }
         }

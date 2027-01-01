@@ -99,7 +99,8 @@ namespace GoveeDreamView
                             hotkeys = Hotkeys.Read().Select(h => new { id = h.Key, h.Value.name, h.Value.keys }).ToArray(),
                             wallpaper = DesktopPicture.Id(),
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
-                            lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"], lights = Lamps(lights) }
+                            lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"], lights = Lamps(lights) },
+                            hands = hub.Hands
                         };
                     case "pairing.ask":
                         pairing.Ask(id, q["name"] as string, q["number"] as string, Convert.ToInt32(q["seconds"]));
@@ -113,13 +114,16 @@ namespace GoveeDreamView
                         var background = DesktopPicture.Save();
                         return background == null ? new { error = "no_wallpaper" } : (object)new { id = background };
                     case "lighting.apply":
-                        var result = hub.Handle(new Dictionary<string, object> { ["op"] = "scene.apply", ["id"] = id });
+                        var result = hub.Handle(new Dictionary<string, object> { ["op"] = "scene.apply", ["id"] = id }, q.TryGetValue("hand", out var hand) && hand is true);
                         return new { scene = result["scene"], dirty = result["dirty"] };
                     case "lighting.set":
                         var change = new Dictionary<string, object>((Dictionary<string, object>)q["light"]) { ["id"] = id };
                         change["op"] = "set";
-                        try { return new { lights = Lamps(hub.Handle(change)) }; }
+                        try { return new { lights = Lamps(hub.Handle(change, true)) }; }
                         catch (ArgumentException) { return new { error = "unknown_light_or_effect" }; }
+                    case "lighting.again": // an automation that was in the way has ended
+                        hub.Again(((System.Collections.IEnumerable)q["ids"]).Cast<string>());
+                        return new { accepted = true };
                     case "lighting.effects":
                         var known = (IEnumerable<Dictionary<string, object>>)hub.Handle(new Dictionary<string, object> { ["op"] = "effects" })["effects"];
                         return new { effects = GoveeDreamView.RoomStream.Effects.Select(e => new { id = e, name = char.ToUpperInvariant(e[0]) + e.Substring(1), favorite = false })
