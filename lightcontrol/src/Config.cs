@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 
 namespace GoveeDreamView
 {
@@ -29,6 +30,8 @@ namespace GoveeDreamView
         public bool SteelSeriesProtection = true;
         public bool OledGif = true; // the screen on the keyboard
         public int OledFit = 0;     // 0=stretched to the screen, 1=all of it with black beside, 2=edges cut off
+
+        public int[] Headers = { AuraBoard.UsualFan, AuraBoard.UsualFan, AuraBoard.UsualFan }; // on the mainboard: LEDs of one fan, or those of a strip as a negative number
 
         public static Config Load()
         {
@@ -63,6 +66,8 @@ namespace GoveeDreamView
             c.BlackThreshold = ClampD(GetDouble(map, "BlackThreshold", c.BlackThreshold), 0, 64);
             c.SteelSeriesProtection = GetBool(map, "SteelSeriesProtection", true);
             c.OledGif = GetBool(map, "OledGif", true); c.OledFit = Clamp(GetInt(map, "OledFit", GetBool(map, "OledFill", false) ? 2 : 0), 0, 2);
+            var headers = GetDoubles(map, "Headers", null, AuraBoard.MaxHeaders);
+            if (headers != null) c.Headers = headers.Select(v => (int)ClampD(v, -AuraBoard.MaxLeds, AuraBoard.MaxLeds)).Select(v => v == 0 ? AuraBoard.UsualFan : v).ToArray();
             return c;
         }
 
@@ -80,6 +85,7 @@ namespace GoveeDreamView
                 "Dominance=" + N(Dominance) + "\n" +
                 "BlackThreshold=" + N(BlackThreshold) + "\n" +
                 "SteelSeriesProtection=" + SteelSeriesProtection + "\n" +
+                "# What hangs on the mainboard's connectors: LEDs of one fan, or those of a strip with a minus.\nHeaders=" + string.Join(",", Headers) + "\n" +
                 "OledGif=" + OledGif + "\nOledFit=" + OledFit + "\n";
             File.WriteAllText(FilePath, text);
         }

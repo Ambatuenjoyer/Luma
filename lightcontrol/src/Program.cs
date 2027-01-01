@@ -134,12 +134,14 @@ namespace GoveeDreamView
         void ISettingsHost.Save() => SaveCfg();
         string ISettingsHost.Note => unchecked(Environment.TickCount - _notedAt) < 120000 ? _note : "";
         private void Note(string text) { _note = (text ?? "").Split('\r', '\n')[0]; _notedAt = Environment.TickCount; }
-        string ISettingsHost.Info(string what) => what == "screen" ? _oled.Status : _guarding || !_cfg.SteelSeriesProtection ? _steel.Status : "Not needed now";
+        string ISettingsHost.Info(string what) => what == "headers" ? ((_usb.Find(AuraBoard.Key) as AuraBoard)?.Headers ?? 0).ToString() : what == "screen" ? _oled.Status : _guarding || !_cfg.SteelSeriesProtection ? _steel.Status : "Not needed now";
         bool ISettingsHost.Has(string what) => what == "keyboard" ? _cfg.OledGif || _usb.Find(OledScreen.Keyboard)?.Present == true
+            : what == "board" ? _usb.Find(AuraBoard.Key)?.Present == true
             : _usb.Find(Rival5.Key)?.Present == true || _hub.Owns(Rival5.Key);
         void ISettingsHost.Changed(string what)
         {
             Note("");
+            if (what.StartsWith("leds") || what.StartsWith("kind")) { FitFans(); CountFans(); return; }
             _ui.Post(_ =>
             {
                 if (what == "gif" || what == "fit") PlayOled();
@@ -149,6 +151,7 @@ namespace GoveeDreamView
         void ISettingsHost.Do(string action, string path)
         {
             if (action == "choose") { ChooseOled(path); return; }
+            if (action == "count") { CountFans(); return; }
             Note("");
             _ui.Post(_ => { if (action == "edit") OpenConfig(); else if (action == "reload") ReloadConfig(); }, null);
         }
@@ -163,6 +166,7 @@ namespace GoveeDreamView
 #endif
             _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             _usb = new UsbLights(new ApexPro(), new Rival5(), new AuraBoard());
+            FitFans();
             _scripts = new ScriptHost(Config.DataDirectory, new[] { System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WhirlwindFX", "Effects") },
                 () => ScreenCapture.Open(_cfg.HdrWhiteNits), EventServer.Port);
             _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.HdrWhiteNits), usb: _usb, scripts: _scripts);
@@ -214,9 +218,15 @@ namespace GoveeDreamView
             lock (_saving) try { _cfg.Save(); } catch (Exception ex) { Log.Write("SaveCfg: " + ex.Message); }
         }
 
+        private void FitFans() => (_usb.Find(AuraBoard.Key) as AuraBoard)?.Fit(_cfg.Headers);
+        private void CountFans() => Note((_usb.Find(AuraBoard.Key) as AuraBoard)?.Count() == true
+            ? "One fan fully lit, one LED of it red: that fits. Dark LEDs: too few. No red, or a second fan lit: too many."
+            : "Turn the mainboard's light on in Luma first, then the count shows on it.");
+
         private void ReloadConfig()
         {
             _cfg = Config.Load();
+            FitFans();
             GuardMouse();
             PlayOled();
             Note("Read again");
