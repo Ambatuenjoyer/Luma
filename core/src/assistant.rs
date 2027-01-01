@@ -276,7 +276,7 @@ Rules:
 - "From the last days, weeks or months" means LastWriteTime -gt that date, "older than" means LastWriteTime -lt that date. Use Get-Date with AddDays or AddMonths, and units such as 10MB for sizes.
 - Use the full paths below, in single quotes. Prefer one pipeline without variables.
 - Create a file with Set-Content, never with > or .NET methods. To add to a file that exists use Add-Content. Several lines are several values: -Value 'one','two'.
-- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory. Get-Volume has DriveLetter, Size and SizeRemaining, there is no FreeSpace. Show sizes in GB.
+- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory. Get-Volume has DriveLetter, Size and SizeRemaining, there is no FreeSpace. IP addresses come from Get-NetIPAddress -AddressFamily IPv4. Show sizes in GB.
 - To open a program, a file, a folder or a page of Windows' settings use Start-Process with its name or full path, such as 'notepad' or 'ms-settings:display'.
 - Nothing from the internet, no administrator rights, no programs that Windows does not have.
 - The person sees every change before it runs and can say no. So never refuse because a name, a place or a detail is missing: write the most likely command. A folder that is missing is made first with New-Item -ItemType Directory -Force.
