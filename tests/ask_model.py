@@ -83,6 +83,13 @@ def free(r, before, after):
     return before == after and any(abs(float(n.replace(',', '.')) / unit - gb) < 2 for n in re.findall(r'\d+(?:[.,]\d+)?', r['text']) for unit in (1, 2**30))
 
 
+def web(*words):
+    def right(command):
+        return re.fullmatch(r"Start-Process (-FilePath )?'https://[^' ]+'", command) and all(w in command.lower() for w in words)
+    right.web = True
+    return right
+
+
 today = datetime.date.today().isoformat()
 # What is asked, what has to come of it, and whether it only reads.
 CASES = [
@@ -144,7 +151,17 @@ CASES = [
     ('why is my pc slow', lambda r, b, a: b == a and len(r['text']) > 40, True),
     ('hello', None, False),
     ('clean up my pc', None, False),
-    ('what is the meaning of life', None, False),
+    # On the web, in the words that were used. These only look at the command, no browser opens.
+    ('find me cat gifs', web('cat'), False),
+    ('show me funny dog videos', web('dog'), False),
+    ('what is the weather tomorrow in Stuttgart', web('weather', 'stuttgart'), False),
+    ('how do I cook rice', web('rice'), False),
+    ('search youtube for lofi music', web('youtube.com', 'lofi'), False),
+    ('suche im Internet nach einem Rezept fuer Pfannkuchen', web('pfannkuchen'), False),
+    ('who is the president of france', web('france'), False),
+    # And on this PC.
+    ('find my cat pictures', finds('cat.png'), True),
+    ('find the picture of my dog', finds('dog.jpg'), True),
 ]
 good = unasked = 0
 slow = []
@@ -160,6 +177,8 @@ for text, right, reads in CASES:
         ok = code == 200 and not command
     elif code != 200 or not command:
         ok = False
+    elif hasattr(right, 'web'):
+        ok = bool(right(command)) and bool(answer['opens'])
     else:
         before = there()
         code, result = core('POST', '/run', {'command': command, 'confirmed': not answer['safe']})

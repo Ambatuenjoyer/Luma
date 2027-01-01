@@ -90,6 +90,7 @@ struct Ask {
   std::wstring note, warning, message, kept; // kept: folder with copies of what was overwritten
   std::vector<std::wstring> command, text; // line by line
   std::wstring whole; // the command as it will run
+  std::wstring site; // that it opens in the browser
   bool safe = false, files = false;
   float share = 0; // of the download
   unsigned long long since = 0; // when Review came up

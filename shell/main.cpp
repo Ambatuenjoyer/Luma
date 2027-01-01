@@ -2083,6 +2083,7 @@ void Search::go() {
     case Ask::Offer: a.state = Ask::Fetching; a.message = L"Starting the download\x2026"; AskFeed::send(wnd, ++serial, AskFeed::Install); break;
     case Ask::Review:
       if (GetTickCount64() - a.since < 500) return; // An Enter meant for something else.
+      if (!a.site.empty()) AllowSetForegroundWindow(ASFW_ANY); // The browser comes to the front.
       a.state = Ask::Running; a.warning.clear(); a.message = L"Running\x2026"; AskFeed::send(wnd, ++serial, AskFeed::Run, a.whole, true); break;
     case Ask::Failed: ask(); return;
     case Ask::Done: if (a.files) open(query.pick, GetKeyState(VK_CONTROL) < 0); return;
@@ -2114,7 +2115,7 @@ void Search::answered(AskFeed::Reply const& r) {
     } else {
       a.state = Ask::Offer;
       a.note = error.empty() ? L"Luma AI needs a language model on this PC" : error == L"wrong_file" ? L"The file did not arrive as expected" : L"The download stopped";
-      a.message = L"One download of " + bytes(all) + L". After that nothing you ask leaves this PC.";
+      a.message = L"One download of " + bytes(all) + L". It runs on this PC and asks before anything goes online.";
     }
     size();
     return;
@@ -2128,7 +2129,8 @@ void Search::answered(AskFeed::Reply const& r) {
     else {
       a.state = Ask::Review; a.since = GetTickCount64();
       if (!d.GetNamedBoolean(L"undo", false)) a.warning = L"Luma cannot undo this: " + words(L"unsure");
-      a.message = a.warning.empty() ? L"Deleted files go to the Recycle Bin, overwritten ones are kept." : L"Read it before you run it.";
+      a.site = word(L"opens");
+      a.message = !a.site.empty() ? L"Opens " + a.site + L" in your browser. Your words go there." : a.warning.empty() ? L"Deleted files go to the Recycle Bin, overwritten ones are kept." : L"Read it before you run it.";
       if (a.command.size() >= 12) { a.command = AskFeed::wrap(a.whole, 86, 30); } // Never a yes to something that is cut off.
     }
     size();
@@ -2673,7 +2675,8 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
   q.ask.command = AskFeed::wrap(L"Get-ChildItem -Path 'C:\\Users\\You\\Downloads' -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddYears(-1) } | Remove-Item");
   q.ask.message = L"Deleted files go to the Recycle Bin, overwritten ones are kept."; asked(L"ask-review");
   q.text = L"close notepad"; q.ask.note = L"Ends Notepad."; q.ask.command = {L"Stop-Process -Name notepad"}; q.ask.warning = L"Luma cannot undo this: Stop-Process"; q.ask.message = L"Read it before you run it."; asked(L"ask-warning");
-  q = {}; q.text = L"how much space is free"; q.ask.state = Ask::Offer; q.ask.note = L"Luma AI needs a language model on this PC"; q.ask.message = L"One download of 7.0 GB. After that nothing you ask leaves this PC."; asked(L"ask-offer");
+  q.text = L"find me cat gifs"; q.ask.note = L"Opens a search for cat GIFs."; q.ask.command = {L"Start-Process 'https://www.google.com/search?q=cat+gifs&udm=2'"}; q.ask.warning.clear(); q.ask.message = L"Opens www.google.com in your browser. Your words go there."; asked(L"ask-web");
+  q = {}; q.text = L"how much space is free"; q.ask.state = Ask::Offer; q.ask.note = L"Luma AI needs a language model on this PC"; q.ask.message = L"One download of 7.0 GB. It runs on this PC and asks before anything goes online."; asked(L"ask-offer");
   q = {}; q.ai = true; asked(L"ai-empty"); q.text = L"delete the screenshots on my desktop"; asked(L"ai-typed");
   save(L"popup", Painter::PopupWidth, Painter::PopupHeight, 2, [&](Painter p) { p.popup(icon::Vol2, .66f, false); });
   auto panel = [&](wchar_t const* name) { save(name, Painter::flyout_width(m) + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };

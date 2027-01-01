@@ -1,6 +1,7 @@
 //! Luma AI: a language model on this PC turns a request into one PowerShell command.
 //! What only reads may run at once. Everything else is shown first, and Core refuses it without that confirmation.
 //! The model sees the request and the names of a few folders. It gets no files, no results and no network.
+//! For things on the web it writes an address for the browser, which opens after a yes.
 //! A paired device with the scope "assistant" can ask as well. It can only run what was just written for it,
 //! so its token is no way to send commands of one's own.
 use super::*;
@@ -278,7 +279,8 @@ Rules:
 - Create a file with Set-Content, never with > or .NET methods. To add to a file that exists use Add-Content. Several lines are several values: -Value 'one','two'.
 - Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory. Get-Volume has DriveLetter, Size and SizeRemaining, there is no FreeSpace. IP addresses come from Get-NetIPAddress -AddressFamily IPv4. Show sizes in GB.
 - To open a program, a file, a folder or a page of Windows' settings use Start-Process with its name or full path, such as 'notepad' or 'ms-settings:display'.
-- Nothing from the internet, no administrator rights, no programs that Windows does not have.
+- First decide where the thing is. Files of the person ("my ...", a folder, a file type, a size, a date, something they wrote, downloaded or photographed) are on this PC. What anybody could look up (funny pictures or gifs, videos to watch, news, weather, recipes, prices, lyrics, how something works, who somebody is) is on the web: open a search in the browser with Start-Process and one 'https://...' address in single quotes, words joined with +. Use https://www.google.com/search?q=, with &udm=2 at the end for pictures and gifs, or the search of a site that was named.
+- Never download anything or read web pages in the command. No administrator rights, no programs that Windows does not have.
 - The person sees every change before it runs and can say no. So never refuse because a name, a place or a detail is missing: write the most likely command. A folder that is missing is made first with New-Item -ItemType Directory -Force.
 - Leave "command" empty and say why in "note" only if no command can do it, or if the request names nothing at all to act on, such as "clean up my pc".
 Examples:
@@ -286,6 +288,9 @@ where did I put the rental contract -> Get-ChildItem -Path '{profile}' -Recurse 
 read me the recipe file -> Get-ChildItem -Path '{profile}' -Recurse -File -Filter '*recipe*' -ErrorAction SilentlyContinue | Get-Content
 note down "call Anna" in my diary -> Get-ChildItem -Path '{profile}\Desktop','{profile}\Documents','{profile}\Downloads' -Recurse -File -Filter '*diary*' | Add-Content -Value 'call Anna'
 put the zip files on my desktop into a folder Archives there -> New-Item -Path '{profile}\Desktop\Archives' -ItemType Directory -Force | Out-Null; Get-ChildItem -Path '{profile}\Desktop' -File -Filter '*.zip' | Move-Item -Destination '{profile}\Desktop\Archives'
+find me dog gifs -> Start-Process 'https://www.google.com/search?q=dog+gifs&udm=2'
+find my dog pictures -> Get-ChildItem -Path '{profile}' -Recurse -File -Include '*dog*.jpg','*dog*.jpeg','*dog*.png','*dog*.gif','*dog*.webp','*dog*.heic' -ErrorAction SilentlyContinue
+search youtube for piano lessons -> Start-Process 'https://www.youtube.com/results?search_query=piano+lessons'
 free space on D -> Get-Volume -DriveLetter D | Select-Object DriveLetter, @{{n='Free GB';e={{[math]::Round($_.SizeRemaining/1GB,1)}}}}, @{{n='Size GB';e={{[math]::Round($_.Size/1GB,1)}}}}
 which programs use the processor most -> Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 Name, CPU
 Folders:

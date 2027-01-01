@@ -319,6 +319,8 @@ class ScreensTest {
         shown("ai-review"); rule.onNodeWithText("Recycle Bin", substring = true).assertExists(); rule.onNodeWithText("Run").assertIsEnabled()
         own.assistant.take(Json.parseToJsonElement("""{"valid":true,"safe":false,"undo":false,"unsure":["Stop-Process"],"note":"Ends Notepad.","command":"Stop-Process -Name notepad"}"""))
         shown("ai-warning"); rule.onNodeWithText("Luma cannot undo this: Stop-Process").assertExists()
+        own.assistant.take(Json.parseToJsonElement("""{"valid":true,"opens":"www.google.com","safe":false,"undo":true,"unsure":[],"note":"Opens a search for cat GIFs.","command":"Start-Process 'https://www.google.com/search?q=cat+gifs&udm=2'"}"""))
+        shown("ai-web"); rule.onNodeWithText("Opens www.google.com in the PC's browser. Your words go there.").assertExists()
         own.assistant.take(Json.parseToJsonElement("""{"valid":true,"safe":true,"undo":true,"unsure":[],"note":"Finds large PDF files from last month.","command":"Get-ChildItem -Path 'C:\\Users\\You' -Recurse -File -Filter *.pdf -ErrorAction SilentlyContinue | Where-Object { ${'$'}_.Length -gt 10MB }"}"""))
         assertEquals(Assistant.Stage.Running, own.assistant.stage)
         own.assistant.show(Json.parseToJsonElement("""{"files":[{"name":"invoice 2026.pdf","path":"C:\\Users\\You\\Downloads\\invoice 2026.pdf","size":12582912,"at":"2026-12-28 18:20"},{"name":"Plans","path":"C:\\Users\\You\\Documents\\Plans","size":-1,"at":"2026-12-02 09:11"}],"count":2,"text":"","errors":[],"deleted":0,"kept":0}"""))

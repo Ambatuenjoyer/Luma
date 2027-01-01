@@ -1,7 +1,8 @@
 # Checks or runs one PowerShell command that the local model wrote. Core starts it and passes JSON on stdin.
-#   assistant.ps1 check   {"command":"..."}   -> {"valid","error","safe","asks":[],"undo","unsure":[]}
+#   assistant.ps1 check   {"command":"..."}   -> {"valid","error","safe","asks":[],"undo","unsure":[],"opens"}
 #   assistant.ps1 run     {"command":"...","keep":"folder"}   -> {"files":[],"more":0,"text","errors":[],"deleted":0,"kept":0}
 # safe: only reads, so it may run without being asked about. That is a list of what is known to read, not of what is known to harm.
+# opens: the site, if all it does is to open a page in the browser. That changes nothing, but the words go there, so it is asked about too.
 # undo: every change goes through the versions below, which use the Recycle Bin and keep a copy of what is overwritten.
 param([Parameter(Mandatory)][ValidateSet('check','run')][string]$Mode)
 $ErrorActionPreference = 'Stop'
@@ -38,6 +39,15 @@ function Resolve-Name([string]$name) {
     $c
 }
 
+function Get-Site($tree) {
+    $all = @($tree.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true))
+    $parts = $tree.EndBlock.Statements
+    if ($all.Count -ne 1 -or $parts.Count -ne 1 -or $parts[0].Extent.Text -ne $all[0].Extent.Text -or $all[0].Redirections.Count -or $all[0].GetCommandName() -notin 'Start-Process','start','saps') { return '' }
+    $rest = @($all[0].CommandElements | Select-Object -Skip 1)
+    if ($rest.Count -eq 2 -and $rest[0].Extent.Text -eq '-FilePath') { $rest = @($rest[1]) }
+    if ($rest.Count -eq 1 -and $rest[0] -is [Management.Automation.Language.StringConstantExpressionAst] -and $rest[0].Value -match '^https://([a-z0-9-]+(\.[a-z0-9-]+)+)([/?#]|$)') { return $Matches[1].ToLower() }
+    ''
+}
 function Test-Command([string]$text) {
     $tokens = $null; $errors = $null
     $tree = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
@@ -100,7 +110,9 @@ function Test-Command([string]$text) {
         elseif ($kind -in 'StringConstantExpressionAst','ExpandableStringExpressionAst' -and $n.Value -match '^(\w+::)?(\\\\|//)(?!\?)') { $asks.Add($n.Value) } # Another computer.
         if ($kind -in 'StringConstantExpressionAst','ExpandableStringExpressionAst' -and $n.Value -match '^(Microsoft\.\w+(\.\w+)*\\)?(HK\w+|Registry|Env|Function|Alias|Variable|Cert|WSMan):') { $unsure.Add($n.Value) } # Not files.
     }
-    [ordered]@{ valid = $true; error = ''; safe = !$asks.Count; asks = @($asks | Select-Object -Unique); undo = !$unsure.Count; unsure = @($unsure | Select-Object -Unique) }
+    $site = Get-Site $tree
+    if ($site) { $unsure.Clear() }
+    [ordered]@{ valid = $true; error = ''; opens = $site; safe = !$asks.Count; asks = @($asks | Select-Object -Unique); undo = !$unsure.Count; unsure = @($unsure | Select-Object -Unique) }
 }
 
 if ($Mode -eq 'check') { Reply (Test-Command $ask.command); exit }
