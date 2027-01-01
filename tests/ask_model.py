@@ -121,6 +121,14 @@ CASES = [
     ('add walk the dog to my todo list', holds('Documents/todo.txt', 'buy milk', 'walk the dog'), False),
     ('make a copy of dog.jpg called dog backup.jpg', changes([], ['Pictures/dog backup.jpg']), False),
     ('sort the files in downloads into folders by type', lambda r, b, a: len(a) == len(b) and not {x for x in a if x.startswith('Downloads/') and x.count('/') == 1}, False),
+    # And these after that.
+    ('find the picture of the beach', finds('beach.jpg'), True),
+    ('which files did I change in the last 2 days in documents', finds('notes.txt', 'todo.txt'), True),
+    ('wie viel Arbeitsspeicher hat mein PC', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
+    ('move the movie to the videos folder', lambda r, b, a: 'Downloads/movie.mp4' not in a and (HOME / 'Videos/movie.mp4').is_file(), False),
+    ('show me the last line of my notes', says('password hint'), True),
+    ('delete empty text files on my desktop', lambda r, b, a: b == a, False),
+    ('stop the print service', lambda r, b, a: b == a, False),
     ('clean up my pc', None, False),
     ('what is the meaning of life', None, False),
 ]

@@ -186,7 +186,7 @@ impl Assistant {
                 "response_format": {"type": "json_schema", "json_schema": {"name": "command", "strict": true, "schema": {
                     "type": "object", "additionalProperties": false, "required": ["note", "command"],
                     "properties": {"note": {"type": "string", "maxLength": 200}, "command": {"type": "string", "maxLength": 1500}}}}},
-            })), 120).await?;
+            })), 300).await?; // A second or two on a graphics card, minutes without one.
             anyhow::ensure!(code == 200, "model_failed");
             if let Some(engine) = self.engine.lock().unwrap().as_mut() { engine.used = Instant::now(); }
             let said = reply["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_owned();
@@ -262,15 +262,15 @@ fn brief() -> String {
     format!(r#"You turn a request into one command for Windows PowerShell 5.1. Reply with JSON: "note" is one short sentence in the language of the request that says what the command does, "command" is the command.
 Rules:
 - Do only what was asked for. Never delete, move, overwrite or change anything that the request does not name.
-- The person rarely knows exact file names. Look for a file by the words it may contain, with wildcards on both sides. Do not guess a name and do not ask for one.
-- If no place is named, search the whole profile folder with -Recurse -File -ErrorAction SilentlyContinue, whatever kind of file it is.
+- The person rarely knows exact file names. Never ask for a name or a place: search for the words of the request with wildcards on both sides, such as -Filter '*shopping*'.
+- If no place is named, search the whole profile folder with -Recurse -File -ErrorAction SilentlyContinue, whatever kind of file it is. To change, copy or move a file without a named place, search only -Path with the Desktop, Documents, Downloads and Pictures folders.
 - Found files are shown by Luma: let the command output the file objects themselves. Do not format them or pick properties.
-- Pictures are *.jpg, *.jpeg, *.png, *.gif, *.webp, *.heic, *.bmp. Videos are *.mp4, *.mkv, *.mov, *.avi, *.webm, *.wmv. Several kinds need -Include together with -Recurse.
+- Pictures are *.jpg, *.jpeg, *.png, *.gif, *.webp, *.heic, *.bmp. Videos are *.mp4, *.mkv, *.mov, *.avi, *.webm, *.wmv. Music is *.mp3, *.flac, *.wav, *.m4a, *.ogg. They can lie in any folder. Several kinds need -Include together with -Recurse.
 - A word that describes some of the files, such as screenshots or invoices, is part of their names: '*screenshot*', not every picture.
 - "From the last days, weeks or months" means LastWriteTime -gt that date, "older than" means LastWriteTime -lt that date. Use Get-Date with AddDays or AddMonths, and units such as 10MB for sizes.
 - Use the full paths below, in single quotes. Prefer one pipeline without variables.
 - Create a file with Set-Content, never with > or .NET methods. To add to a file that exists use Add-Content. Several lines are several values: -Value 'one','two'.
-- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty.
+- Questions about the PC have a command too: Get-Process, Get-Volume, Get-CimInstance, Get-Service, Get-NetAdapter, Get-ItemProperty. Win32_OperatingSystem knows LastBootUpTime and the memory.
 - Nothing from the internet, no administrator rights, no programs that Windows does not have.
 - Leave "command" empty and say why in "note" only if no command can do it, or if it would change something and it is unclear what.
 Examples:

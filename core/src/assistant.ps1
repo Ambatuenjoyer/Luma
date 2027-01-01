@@ -66,6 +66,7 @@ function Test-Command([string]$text) {
                 $asks.Add($real)
                 if (!$known -or $real -notin $covered) { $unsure.Add($real) }
             }
+            $given = @{}
             foreach ($e in $n.CommandElements) {
                 if ($e -isnot [Management.Automation.Language.CommandParameterAst]) { continue }
                 $typed = $e.ParameterName
@@ -73,6 +74,10 @@ function Test-Command([string]$text) {
                 $full = @($c.Parameters.Values | Where-Object { $_.Name -eq $typed -or $_.Aliases -contains $typed })
                 if (!$full) { $full = @($c.Parameters.Values | Where-Object { $_.Name -like "$typed*" }) }
                 if (!$full -and $known) { return [ordered]@{ valid = $false; error = "$real has no parameter -$typed." } }
+                if ($full.Count -eq 1) {
+                    if ($given[$full[0].Name]) { return [ordered]@{ valid = $false; error = "$real has -$($full[0].Name) twice." } }
+                    $given[$full[0].Name] = $true
+                }
                 if (@($full | Where-Object { $_.Name -in $parameters })) { $asks.Add("-$typed") }
             }
             # "ForEach-Object Delete" would call a method of that name.

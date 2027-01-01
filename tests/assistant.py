@@ -52,7 +52,7 @@ for command in READS:
 for command, undo in WAITS:
     r = ask('check', command)
     check(r['valid'] and not r['safe'] and r['undo'] == undo, command, r)
-for command in ('Get-ChildItem |', 'Get-Files C:\\', 'Get-ChildItem -Recursive', ''):
+for command in ('Get-ChildItem |', 'Get-Files C:\\', 'Get-ChildItem -Recursive', 'Copy-Item a -Destination b -Dest c', ''):
     r = ask('check', command)
     check(not r['valid'] and r['error'], 'refused: ' + command, r)
 
