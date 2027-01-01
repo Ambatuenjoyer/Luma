@@ -1,0 +1,176 @@
+package luma.tablet
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import luma.link.*
+
+/** What a lamp shows, or a change of it, where null stays as it is. A [kelvin] of 0 is a colour. [effect] is "" for none, and [SCREEN] for DreamView. */
+data class Look(val on: Boolean? = null, val brightness: Int? = null, val color: String? = null, val kelvin: Int? = null, val effect: String? = null) {
+    /** This one with [next] on top of it. A lamp shows one thing, so a colour ends an effect, and any choice switches it on. */
+    fun then(next: Look): Look {
+        val shows = next.color != null || next.kelvin != null || next.effect != null
+        return Look(next.on ?: if (shows || next.brightness != null) true else on, next.brightness ?: brightness,
+            if (shows) next.color else color, if (shows) next.kelvin else kelvin, if (shows) next.effect else effect)
+    }
+    val moving get() = !effect.isNullOrEmpty()
+}
+
+const val SCREEN = "screen"
+
+/** One lamp, as Luma on the PC knows it ([pc]) and as Home Assistant does ([home], its name there). One of them is always there. */
+data class Lamp(val pc: String?, val home: String?, val name: String, val look: Look, val effectName: String? = null, val there: Boolean = true,
+    val homeThere: Boolean = false, val usb: Boolean = false, val own: Boolean = true, val busy: String? = null,
+    val dims: Boolean = true, val colors: Boolean = true, val whites: ClosedFloatingPointRange<Float>? = 2000f..9000f) {
+    val id get() = pc ?: home!!
+}
+
+enum class Way { Pc, Home }
+
+/**
+ * Plain light goes through Home Assistant, so that automations and Alexa know at once. What moves is made by the PC, and only
+ * the PC can end it: a lamp in the middle of an effect would paint over what somebody else tells it.
+ */
+fun way(lamp: Lamp, change: Look): Way? = when {
+    change.moving -> if (lamp.pc != null) Way.Pc else null
+    lamp.home != null && lamp.homeThere && !(lamp.pc != null && lamp.look.moving) -> Way.Home
+    lamp.pc != null -> Way.Pc
+    else -> null
+}
+
+private fun plain(id: String) = id.lowercase().filter { it.isLetterOrDigit() }
+
+private fun same(id: String, home: JsonElement) = plain(id).length >= 12 && home["names"].items.any { plain(id) in plain(it.text.orEmpty()) }
+
+/** The lamps of both. [called] has the PC's names for its lamps. [pc] is null while the PC is away: then only those of Home Assistant can be reached. */
+fun lamps(pc: List<JsonElement>?, home: List<JsonElement>, called: Map<String, String> = emptyMap()): List<Lamp> {
+    val left = home.toMutableList()
+    val own = pc.orEmpty().mapNotNull { l ->
+        val id = l["id"].text ?: return@mapNotNull null
+        val same = left.firstOrNull { h -> !l["usb"].flag && same(id, h) }?.also(left::remove)
+        val effect = if (l["ambient"].flag) SCREEN else l["effect"].text.orEmpty()
+        Lamp(id, same["id"].text, l["name"].text ?: id, Look(l["on"].flag, l["brightness"].long?.toInt(), l["color"].text, l["kelvin"].long?.toInt() ?: 0, effect), l["effect_name"].text?.ifEmpty { null },
+            l["online"].flag || same["online"].flag, same["online"].flag, l["usb"].flag, l["own"].flag || !l["usb"].flag, l["busy"].text?.ifEmpty { null })
+    }
+    return own + left.mapNotNull { h ->
+        val id = h["id"].text ?: return@mapNotNull null
+        val whites = h["whites"].items.mapNotNull { it.number?.toFloat() }
+        Lamp(null, id, called.entries.find { same(it.key, h) }?.value ?: h["name"].text ?: id, Look(h["on"].flag, h["brightness"].long?.toInt(), h["color"].text, h["kelvin"].long?.toInt() ?: 0, ""), null, h["online"].flag, h["online"].flag,
+            dims = h["dims"].flag, colors = h["colors"].flag, whites = if (whites.size == 2 && whites[0] < whites[1]) whites[0]..whites[1] else null)
+    }
+}
+
+/** What the page about lamps shows and does. Runs on the main thread. */
+class Lights(private val hub: Hub, private val scope: CoroutineScope) {
+    private var home by mutableStateOf<JsonElement?>(null)
+    /** Why Home Assistant is not there, although Luma Server knows of it. */
+    var trouble by mutableStateOf<String?>(null); private set
+    var effects by mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()); internal set
+
+    private class Wish(val look: Look, val until: Long)
+    // What was sent and not reported back yet. A slider would jump back and forth without it.
+    private val wishes = mutableStateMapOf<String, Wish>()
+    private val waiting = mutableMapOf<String, Look>()
+    private val sending = mutableMapOf<String, Job>()
+
+    private val online get() = hub.seen.status == Status.Online
+    /** False with a Core from before this page. */
+    val known get() = !online || hub.seen.state["lighting"]["lights"] != null
+    private val found get() = lamps(if (online) hub.seen.state["lighting"]["lights"].items else null, home["lights"].items, called)
+    private var called by mutableStateOf(hub.store.lamps)
+    val all: List<Lamp> get() = found.map { l ->
+        val wish = wishes[l.id]?.look ?: return@map l
+        l.copy(look = l.look.then(wish), effectName = if (wish.effect != null) effects.find { it.first == wish.effect }?.second else l.effectName)
+    }
+    /** Luma's own scenes need the PC, those of Home Assistant do not. */
+    val scenes: List<Key> get() = (if (online) scenes(hub.seen.state) else emptyList()) + home["scenes"].items.mapNotNull { s -> s["id"].text?.let { Key(s["name"].text ?: it, "bulb", HOME, it) } }
+
+    internal fun take(answer: JsonElement?) { home = answer }
+    internal fun clear() { home = null; trouble = null; effects = emptyList(); wishes.clear() }
+
+    suspend fun look() {
+        val now = System.currentTimeMillis()
+        wishes.entries.filter { it.value.until < now }.forEach { wishes.remove(it.key) }
+        if (online) hub.seen.state["lighting"]["lights"].items.filter { !it["usb"].flag }.mapNotNull { l -> l["name"].text?.let { (l["id"].text ?: return@mapNotNull null) to it } }.toMap()
+            .let { if (it.isNotEmpty() && it != called) { called = it; hub.store.lamps = it } }
+        val on = hub.server ?: return
+        try { home = on.lights(); trouble = null } catch (e: LinkError) {
+            // 404 is a server without Home Assistant, or one from before this page.
+            if (e.status == 404) clearHome() else { home = null; trouble = if (e.code == "unreachable") "server_unreachable" else e.code }
+        }
+    }
+    private fun clearHome() { home = null; trouble = null }
+
+    suspend fun load() {
+        effects = try {
+            hub.core?.get("lights/effects").items.mapNotNull { e -> e["id"].text?.let { Triple(it, e["name"].text ?: it, e["favorite"].flag) } }.sortedBy { !it.third }
+        } catch (e: LinkError) { return }
+    }
+
+    /** Only the newest value counts while a finger moves. */
+    fun set(lamp: Lamp, change: Look) {
+        if (way(lamp, change) == null) return
+        val id = lamp.id
+        waiting[id] = waiting[id]?.let { merge(it, change) } ?: change
+        wishes[id] = Wish(wishes[id]?.let { merge(it.look, change) } ?: change, System.currentTimeMillis() + 8_000)
+        if (sending[id]?.isActive == true) return
+        sending[id] = scope.launch {
+            while (true) {
+                val next = waiting.remove(id) ?: break
+                try { send(found.find { it.id == id } ?: lamp, next) }
+                catch (e: LinkError) {
+                    waiting.remove(id); wishes.remove(id)
+                    hub.note = Note("${lamp.name}: ${words(e.code)}", false)
+                    break
+                }
+                delay(80)
+            }
+        }
+    }
+
+    private suspend fun send(lamp: Lamp, change: Look) {
+        val pc = lamp.pc
+        if (way(lamp, change) == Way.Home) {
+            try { return hub.server!!.light(lamp.home!!, plainly(change)) }
+            // Without it the PC does it itself. Setting the same twice does no harm.
+            catch (e: LinkError) { if (pc == null || !online) throw e }
+        }
+        (hub.core ?: throw LinkError("unreachable")).run(Command("lighting.set", pc ?: throw LinkError("home_assistant_away"), light = fully(change)))
+    }
+
+    fun off() { for (l in all) if (l.look.on == true && l.there && l.own && l.busy == null) set(l, Look(on = false)) }
+
+    fun scene(key: Key) {
+        if (key.op != HOME) return hub.press(key)
+        if (key in hub.busy) return
+        hub.busy += key
+        scope.launch {
+            try {
+                // An effect would go on over the scene.
+                for (l in all) if (l.home != null && l.look.moving && l.pc != null) hub.core?.run(Command("lighting.set", l.pc, light = fully(Look(effect = ""))))
+                (hub.server ?: throw LinkError("no_server")).light(key.id!!, fully(Look(on = true)))
+                hub.done += key; launch { delay(900); hub.done -= key }
+                look()
+            } catch (e: LinkError) { hub.note = Note("${key.label}: ${words(e.code)}", false) } finally { hub.busy -= key }
+        }
+    }
+
+    companion object {
+        const val HOME = "home.scene"
+        /** Two changes as one that still says nothing about what neither of them did. */
+        fun merge(a: Look, b: Look) = if (b.on == false) b else a.then(b).let { if (a.on == null && b.on == null) it.copy(on = null) else it }
+    }
+}
+
+/** For Home Assistant, which knows nothing of Luma's effects. */
+private fun plainly(l: Look) = buildJsonObject {
+    if (l.on == false) { put("on", JsonPrimitive(false)); return@buildJsonObject }
+    l.on?.let { put("on", JsonPrimitive(it)) }
+    l.brightness?.let { put("brightness", JsonPrimitive(it)) }
+    l.color?.let { put("color", JsonPrimitive(it)) }
+    l.kelvin?.takeIf { it > 0 }?.let { put("kelvin", JsonPrimitive(it)) }
+}
+
+private fun fully(l: Look) = JsonObject(plainly(l) + buildMap {
+    if (l.effect == SCREEN) put("ambient", JsonPrimitive(true)) else l.effect?.let { put("effect", JsonPrimitive(it)) }
+})

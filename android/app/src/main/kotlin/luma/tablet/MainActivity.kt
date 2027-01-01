@@ -31,7 +31,7 @@ import luma.link.*
 import java.time.format.DateTimeFormatter
 
 enum class Tab(val title: String, val icon: String) {
-    Home("Home", "home"), Deck("Deck", "layout-grid"), Games("Games", "device-gamepad-2"), Activity("Activity", "activity"), Server("Server", "server"), Apps("Apps", "apps"), Settings("Settings", "settings")
+    Home("Home", "home"), Deck("Deck", "layout-grid"), Games("Games", "device-gamepad-2"), Lights("Lights", "bulb"), Activity("Activity", "activity"), Server("Server", "server"), Apps("Apps", "apps"), Settings("Settings", "settings")
 }
 
 /**
@@ -129,7 +129,7 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
             Box(Modifier.align(Alignment.TopEnd)) { Push(if (tab == Tab.Apps) "Back" else "Tablet apps", icon = if (tab == Tab.Apps) "chevron-left" else "apps") { go(if (tab == Tab.Apps) Tab.Home else Tab.Apps) } }
         } else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(20.dp)) {
             Column(Modifier.width(84.dp).fillMaxHeight()) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { for (t in Tab.entries) if (t != Tab.Server || hub.house != null) Column(Modifier.fillMaxWidth().height(76.dp).semantics { selected = t == tab; contentDescription = t.title }.touch(label = t.title, rest = if (t == tab) Raised else Ground) { go(t) },
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { for (t in Tab.entries) if ((t != Tab.Server || hub.house != null) && (t != Tab.Lights || "lighting" in hub.scopes)) Column(Modifier.fillMaxWidth().height(76.dp).semantics { selected = t == tab; contentDescription = t.title }.touch(label = t.title, rest = if (t == tab) Raised else Ground) { go(t) },
                     Arrangement.Center, Alignment.CenterHorizontally) {
                     Icon(t.icon, 26.dp, if (t == tab) Ink else Soft); Spacer(Modifier.height(6.dp)); Words(t.title, 12.sp, if (t == tab) Ink else Soft)
                 } }
@@ -140,6 +140,7 @@ fun Everything(hub: Hub, tab: Tab, quiet: Quiet, go: (Tab) -> Unit) = Box(Modifi
                     Tab.Home -> Home(hub, go)
                     Tab.Deck -> DeckScreen(hub)
                     Tab.Games -> Games(hub)
+                    Tab.Lights -> LightsScreen(hub)
                     Tab.Activity -> ActivityScreen(hub)
                     Tab.Server -> HouseScreen(hub)
                     Tab.Apps -> TabletApps()

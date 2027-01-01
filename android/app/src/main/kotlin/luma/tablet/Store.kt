@@ -96,6 +96,11 @@ class Store(context: Context, private val vault: Vault = KeystoreVault) {
         get() = file.getBoolean("managed", false)
         set(on) = file.edit().putBoolean("managed", on).apply()
 
+    /** What the PC calls its lamps, for the time in which only Home Assistant is there to ask. */
+    var lamps: Map<String, String>
+        get() = runCatching { Json.parseToJsonElement(file.getString("lamps", null)!!).jsonObject.mapNotNull { (k, v) -> v.text?.let { k to it } }.toMap() }.getOrDefault(emptyMap())
+        set(all) = file.edit().putString("lamps", buildJsonObject { for ((k, v) in all) put(k, v) }.toString()).apply()
+
     var options: Options
         get() = Options(file.getInt("dim", 5), file.getBoolean("awake", true), file.getBoolean("covers", true), file.getBoolean("picture", true), file.getBoolean("alerts", true))
         set(o) = file.edit().putInt("dim", o.dim).putBoolean("awake", o.awake).putBoolean("covers", o.covers).putBoolean("picture", o.picture).putBoolean("alerts", o.alerts).apply()

@@ -194,6 +194,14 @@ async fn icon(State(core): State<Core>, axum::extract::Path(name): axum::extract
     }
 }
 
+/// What a lamp can show apart from a colour. Asked for once, as the list hardly changes.
+async fn effects() -> Response {
+    match tokio::time::timeout(Duration::from_secs(5), agent(json!({"op":"lighting.effects"}))).await {
+        Ok(Ok(reply)) if reply["effects"].is_array() => Json(reply["effects"].clone()).into_response(),
+        _ => reject(StatusCode::SERVICE_UNAVAILABLE, "agent_unreachable"),
+    }
+}
+
 async fn command(
     State(core): State<Core>,
     Extension(client): Extension<Client>,
@@ -308,6 +316,7 @@ pub fn router(core: Core) -> Router {
         .route("/v1/self",delete(leave))
         .route("/v1/pass",post(pass))
         .route("/v1/icon/{name}",get(icon))
+        .route("/v1/lights/effects",get(effects))
         .route("/v1/events",get(stream))
         .route("/v1/games",get(||async{
             tokio::task::spawn_blocking(games::list).await.map(Json).map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)
