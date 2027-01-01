@@ -16,24 +16,30 @@ class Fake:
             m = json.loads(data)['msg']; c, d = m['cmd'], m['data']
             if c == 'turn': self.on = d['value']
             elif c == 'brightness': self.bri = d['value']
-            elif c == 'colorwc': self.rgb, self.k = tuple(d['color'][x] for x in 'rgb'), d['colorTemInKelvin']
+            elif c == 'colorwc': self.rgb, self.k = tuple(d['color'][x] for x in 'rgb'), d['colorTemInKelvin']; self.stream = False # as measured on an H61B5
             elif c == 'razer':
                 p = base64.b64decode(d['pt'])
                 if p[3] == 0xB1: self.stream = p[4] == 1
                 elif p[3] == 0xB0: self.seg = [tuple(p[6 + i * 3:9 + i * 3]) for i in range(p[5])]
+            elif c == 'status': self.s.sendto(json.dumps({'msg': {'cmd': 'status', 'data': {'onOff': self.on, 'brightness': self.bri, 'pt': 'uwABsgEJ' if self.stream else 'uwABsgAI'}}}).encode(), ('127.0.0.1', REPLY)); continue
             if c != 'devStatus': self.log.append(c); continue
             r = {'msg': {'cmd': 'devStatus', 'data': {'onOff': self.on, 'brightness': self.bri, 'color': dict(zip('rgb', self.rgb)), 'colorTemInKelvin': self.k}}}
             self.s.sendto(json.dumps(r).encode(), ('127.0.0.1', REPLY))
 
+hub = None
 def ask(raw=None, **q):
-    for _ in range(50):
+    end = time.time() + 20 # a build machine may scan the fresh program for seconds before it runs
+    while time.time() < end:
         try:
             with open(r'\\.\pipe\%s' % name, 'r+b', buffering=0) as p:
                 p.write(raw if raw is not None else json.dumps(q).encode())
                 return json.loads(p.read(65536))
         except OSError: time.sleep(.05)
-    raise SystemExit('pipe never answered')
+    raise SystemExit('pipe never answered, ' + ('the hub still runs' if hub.poll() is None else 'the hub ended with %d' % hub.returncode))
 
 a, b = Fake('127.0.0.2'), Fake('127.0.0.3')
 tmp = tempfile.mkdtemp(); store = os.path.join(tmp, 'lights.json')
-def start(): return subprocess.Popen([exe, '--hub', name, store, str(CONTROL), str(REPLY), a.ip, b.ip])
+def start():
+    global hub
+    hub = subprocess.Popen([exe, '--hub', name, store, str(CONTROL), str(REPLY), a.ip, b.ip])
+    return hub

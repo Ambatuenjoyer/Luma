@@ -24,7 +24,8 @@ class Pc:
             'hardware': {'at': start, 'cpu': {'percent': 34, 'temperature': None}, 'memory': {'used': 15400000000, 'total': 34000000000},
                          'gpu': {'percent': 91, 'temperature': 68, 'memory_used': 7900000000, 'memory_total': 12800000000}},
             'volume': {'level': 66, 'muted': False}, 'display': {'active': 'Desk Gaming', 'profiles': [{'name': 'Desk Gaming'}, {'name': 'TV Gaming'}]},
-            'audio': {'defaults': {'multimedia': 'a'}, 'devices': []}, 'lighting': {'scene': 's1', 'dirty': False, 'scenes': [{'id': 's1', 'name': 'Movie night'}, {'id': 's2', 'name': 'Focus'}]},
+            'audio': {'defaults': {'multimedia': 'a'}, 'devices': []}, 'lighting': {'scene': 's1', 'dirty': False, 'scenes': [{'id': 's1', 'name': 'Movie night'}, {'id': 's2', 'name': 'Focus'}],
+                'lights': [dict(id='1F:80:C5:32:32:36:72:4E', name='Shelf', online=True, usb=False, own=True, busy='', on=False, brightness=70, color='#FF8000', kelvin=0, ambient=False, effect='', effect_name='')]},
             'media': {'title': 'Sample song', 'artist': 'Sample artist', 'album': None, 'playing': True, 'position_ms': 61000, 'duration_ms': 215000, 'position_at': start, 'can_next': True, 'can_previous': True}}
 
     def change(self, event, **new):
@@ -41,6 +42,9 @@ class Pc:
             self.change('media.changed', media=dict(self.state['media'], playing=not self.state['media']['playing']))
         elif op == 'lighting.apply':
             self.change('lighting.changed', lighting=dict(self.state['lighting'], scene=id))
+        elif op == 'lighting.set':
+            lamp = dict(self.state['lighting']['lights'][0], **{k: v for k, v in c['light'].items()})
+            self.change('lighting.changed', lighting=dict(self.state['lighting'], lights=[lamp]))
         elif op == 'volume.set':
             self.change('volume.changed', volume={'level': c['value'], 'muted': False})
         elif op == 'display.apply':
@@ -80,6 +84,7 @@ def keep(pc):
     """A stand-in for Luma Server, which is there while the PC is not."""
     context, pin = identity()
     pc.woken, pc.passes, pc.deck = 0, set(), None
+    pc.lamps, pc.lit = [], set()
     pc.managed, pc.online, pc.reports, pc.accepts = False, False, [], True
 
     class Handler(BaseHTTPRequestHandler):
@@ -103,6 +108,9 @@ def keep(pc):
                     'services': [{'name': 'Sample service', 'up': True, 'ms': 3, 'since': now(), 'away': 0, 'outages': 0}]})
             if self.path == '/v1/tablet':
                 return self.reply(200, {'managed': pc.managed, 'online': pc.online})
+            if self.path == '/v1/lights': # Home Assistant knows the same lamp under another name, and one more.
+                lamp = lambda id, name, names: {'id': id, 'name': name, 'names': names, 'online': True, 'on': id in pc.lit, 'brightness': 70, 'color': '#FF8000', 'kelvin': None, 'dims': True, 'colors': True, 'whites': [2000, 9000]}
+                return self.reply(200, {'at': now(), 'scenes': [], 'lights': [lamp('light.h61b5', 'H61B5', ['1F:80:C5:32:32:36:72:4E']), lamp('light.hall', 'Hall', [])]})
             if self.path == '/v1/decks':
                 return self.reply(200, [{'at': now(), 'own': True, 'deck': pc.deck}] if pc.deck else [])
             self.reply(200, {'known': 50, 'unit': 'day', 'now': {'seconds': 7200, 'games': 3600}, 'before': None, 'bars': [], 'findings': [], 'apps': [{'title': 'An older app', 'seconds': 7200, 'before': None}]})
@@ -119,6 +127,9 @@ def keep(pc):
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
             pc.woken += self.path == '/v1/wake'
+            if self.path.startswith('/v1/lights/'):
+                pc.lamps.append((self.path[11:], json.loads(body)))
+                (pc.lit.discard if pc.lamps[-1][1].get('on') is False else pc.lit.add)(self.path[11:])
             if self.path == '/v1/tablet':
                 report = json.loads(body)
                 pc.reports.append(report)
@@ -210,7 +221,7 @@ def serve(pc):
                 return self.events()
             if path == '/v1/icon/sample.exe':
                 return self.reply(200, {'name': 'sample.exe', 'png': base64.b64encode(pc.icon()).decode()})
-            answer = {'/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
+            answer = {'/v1/lights/effects': lambda: [{'id': 'html:a', 'name': 'Aurora', 'favorite': True}], '/v1/state': lambda: {'event': 'snapshot', 'revision': pc.revision, 'state': pc.state}, '/v1/scripts': list, '/v1/activity/report': pc.report,
                       '/v1/activity/recap': lambda: {'seconds': 90000, 'games_seconds': 40000, 'before': None, 'daily': [{'day': f'2026-12-{21 + i}', 'seconds': 9000, 'games': 4000} for i in range(7)],
                           'changed': [], 'crashes': 1, 'power_losses': 0, 'games': [], 'apps': []},
                       '/v1/activity/timeline': lambda: [{'at': now() - 60000, 'until': None, 'kind': 'driver', 'title': 'Sample card', 'text': 'Updated to 2.0, was 1.0'}],
@@ -357,11 +368,15 @@ def managed(pc):
     find('Developer options')
     time.sleep(3)
     shot('android-page')
-    end = time.time() + 120
-    while not any('Wireless debugging' in n[0] for n in screen()):
+    end, last, ways = time.time() + 120, None, [(1300, 600), (600, 1300)]
+    while True:
+        seen = screen()
+        if any('Wireless debugging' in n[0] for n in seen): break
         if time.time() > end: find('Wireless debugging', 1)
-        # Slowly, or the list flies past it.
-        adb('shell', 'input swipe 1200 1300 1200 600 1500')
+        # Slowly, or the list flies past it. It still does on a busy machine, so at an end of the list it goes back.
+        if seen == last: ways.reverse()
+        last = seen
+        adb('shell', 'input swipe 1200 %d 1200 %d 1500' % ways[0])
     # The switch asks about the network first. Setting it asks the same question.
     adb('shell', 'settings put global adb_wifi_enabled 1')
     tap('Always allow on this network')
@@ -478,6 +493,17 @@ def main(apk):
     tap('Timeline')
     find('Sample card')
     ok('shows the week and what happened')
+    tap('Lights')
+    find('Hall')
+    if any('H61B5' in t for n in screen() for t in n[0]):
+        raise SystemExit('FAILED the same lamp appears twice')
+    ok('shows the lamps of the PC and of Home Assistant, each once')
+    tap('Switch Shelf')
+    wait(lambda: pc.lamps == [('light.h61b5', {'on': True})], 'switches a lamp through Home Assistant')
+    tap('Effects')
+    tap('Aurora')
+    wait(lambda: pc.commands[-1] == {'op': 'lighting.set', 'id': '1F:80:C5:32:32:36:72:4E', 'light': {'effect': 'html:a'}}, 'and leaves an effect to the PC')
+    shot('lights')
     tap('Server')
     find('Sample service')
     ok('shows Unraid and services from Luma Server')

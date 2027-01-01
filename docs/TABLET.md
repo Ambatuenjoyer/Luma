@@ -46,6 +46,20 @@ Wireless debugging then stays on. It is encrypted and lets only paired keys in, 
 - Against burn-in the picture moves from side to side, and the readings change between bottom and top every six minutes.
 - The app is connected only while it is on the screen.
 
+## Lights
+
+**Lights** has every lamp that Luma knows: on and off, brightness, colour, white, effects and DreamView, and the scenes. It needs the right *lights*, which a tablet gets when it is let in.
+
+With [Home Assistant on Luma Server](CORE.md#luma-server) its lamps and scenes are there too, also while the PC is off. A lamp that both know appears once. What goes which way:
+
+| | |
+|---|---|
+| On, off, brightness, colour, white | Through Home Assistant if the lamp is there, so its automations and Alexa's view are right at once. Otherwise, or when it does not answer, through the PC |
+| Effects, DreamView, Luma's own scenes, lights on USB | Through the PC. They need it to be on |
+| Any change to a lamp that shows an effect at that moment | Through the PC, which has to end the effect first |
+
+The page shows a change at once and what the lamp reports after about eight seconds. Luma asks its lamps every few seconds, Home Assistant asks Govee lamps every 30.
+
 ## Security
 
 The connection is TLS with the certificate pinned at pairing, as described in [CORE.md](CORE.md#pairing). The token is encrypted with a key in Android's Keystore and is not part of backups. Pictures of games are loaded from Steam, which can be switched off.
@@ -66,4 +80,4 @@ The tests of the app draw every screen with sample data into `app/build/screens`
 
 ## Not there yet
 
-Phone layouts, folders and profiles per app on the deck, single light colours, editing rules and album pictures.
+Phone layouts, folders and profiles per app on the deck, editing rules and album pictures.

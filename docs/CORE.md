@@ -67,6 +67,7 @@ Use the Authorization header with a Bearer token on every route, including the W
 | POST /setup/{id}/restore | owner | Put it back, `{"programs":false}` |
 | POST /pass | read, paired devices only | Access of its own to Luma Server, for the time in which the PC is away. See below |
 | POST /devices | owner | Create a scoped client and return its random bearer token once |
+| GET /lights/effects | read | What a lamp can show apart from a colour: `id`, `name` and `favorite` |
 | GET /icon/{name} | read | Icon of the program in front or of the running game |
 | DELETE /self | any device | Remove itself |
 | DELETE /devices/{id} | owner | Revoke client, local or paired, and cut its connection |
@@ -136,6 +137,7 @@ Create apps.json beside core.sqlite with a map such as `{"editor":"C:\\Windows\\
 | scripts | `{"op":"script.run","id":"backup"}` | Run an entry of scripts.json and wait for it |
 | audio | `{"op":"volume.set","value":40}` | Also volume.up, volume.down and volume.mute. Returns the volume Windows reports |
 | lighting | `{"op":"lighting.apply","id":"f8a94b32"}` | Use a real ID from state.lighting.scenes |
+| lighting | `{"op":"lighting.set","id":"1F:80:C5:32:32:36:72:4E","light":{"color":"#FF8000","brightness":70}}` | Changes one lamp of state.lighting.lights. `light` takes `on`, `brightness` (1 to 100), `color`, `kelvin` (2000 to 9000), `effect` (an id of GET /lights/effects, or empty for none) and `ambient` (follow the screen). What is not named stays. Not for routines, which use scenes. `unknown_light_or_effect` |
 | lighting | `{"op":"lighting.settings"}` | Open the light settings in Luma's lighting panel. `shell_unavailable` when the shell is not running |
 | media | `{"op":"media.toggle"}` | System media key. Also media.previous and media.next |
 | power | `{"op":"system.sleep","confirm":true}` | Also system.restart and system.shutdown. Agent requires local approval and defaults to Cancel |
@@ -152,6 +154,8 @@ Only .exe files on a local drive are started, without a window. An exit code oth
 Display and audio output changes, scripts, and everything else run in three lanes. A command waits up to three seconds for the one before it in the last lane. Otherwise the reply is `busy`. Every reply has an `execution` number, which command.started, command.finished and state.requested repeat.
 
 `state.hardware`, `state.volume` and `state.media` come from Windows itself. While somebody follows the events, hardware is measured every three seconds, otherwise every thirty. Every sample has its time in `at`. The graphics card is the one with the most memory of its own. A value that Windows does not give is null. That is always so for the processor temperature, which needs a driver. `state.media` has the title, artist, player and position of what is playing, or is null.
+
+Each of `state.lighting.lights` has `online`, `usb`, and what it shows. `own` is false for a light on USB that Luma was never told to light: `lighting.set` takes it over. `busy` names another program that drives it.
 
 Example results are `{"status":"ok","result":{"pid":1234}}`, `{"status":"failed","error":"not_approved"}` and `{"status":"timeout","error":"outcome_unknown"}`. A successful request to close, send a key or change power reports dispatch only. Never retry a timeout automatically. Missing authorization returns HTTP 401, insufficient scope returns 403, validation errors return 400 or 422.
 

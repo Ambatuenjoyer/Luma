@@ -97,7 +97,7 @@ namespace GoveeDreamView
                             display_generation = Volatile.Read(ref generation),
                             uptime = Activity.GetTickCount64() / 1000, apps = Apps(), allowed,
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
-                            lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"] }
+                            lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"], lights = Lamps(lights) }
                         };
                     case "pairing.ask":
                         pairing.Ask(id, q["name"] as string, q["number"] as string, Convert.ToInt32(q["seconds"]));
@@ -110,6 +110,15 @@ namespace GoveeDreamView
                     case "lighting.apply":
                         var result = hub.Handle(new Dictionary<string, object> { ["op"] = "scene.apply", ["id"] = id });
                         return new { scene = result["scene"], dirty = result["dirty"] };
+                    case "lighting.set":
+                        var change = new Dictionary<string, object>((Dictionary<string, object>)q["light"]) { ["id"] = id };
+                        change["op"] = "set";
+                        try { return new { lights = Lamps(hub.Handle(change)) }; }
+                        catch (ArgumentException) { return new { error = "unknown_light_or_effect" }; }
+                    case "lighting.effects":
+                        var known = (IEnumerable<Dictionary<string, object>>)hub.Handle(new Dictionary<string, object> { ["op"] = "effects" })["effects"];
+                        return new { effects = GoveeDreamView.RoomStream.Effects.Select(e => new { id = e, name = char.ToUpperInvariant(e[0]) + e.Substring(1), favorite = false })
+                            .Concat(known.Select(e => new { id = GoveeDreamView.RoomStream.ScriptMark + e["id"], name = (string)e["title"], favorite = (bool)e["favorite"] })).ToList() };
                     case "lighting.settings":
                         // The settings are pages of Luma's own lighting panel, so the shell has to run.
                         if (!Tell(10)) return new { error = "shell_unavailable" };
@@ -167,6 +176,15 @@ namespace GoveeDreamView
             }
             catch (Exception ex) { Log.Write("Agent: " + ex.GetType().Name); return new { error = "agent_failed" }; }
         }
+
+        // What a tablet needs to show a lamp. `own` is false for a light on USB that nobody has given to Luma yet,
+        // and `busy` names another program that drives it.
+        private static object Lamps(Dictionary<string, object> hub) => ((IEnumerable<Dictionary<string, object>>)hub["devices"]).Select(d =>
+        {
+            var look = (Dictionary<string, object>)d["look"];
+            return new { id = d["id"], name = d["name"], icon = d["icon"], online = d["online"], usb = d["usb"], own = d["own"], busy = d["busy"],
+                on = look["on"], brightness = look["brightness"], color = look["color"], kelvin = look["kelvin"], ambient = look["ambient"], effect = look["effect"], effect_name = look["effectName"] };
+        }).ToList();
 
         // Opens a page or shows a notice in the shell: WM_OPEN in shell/main.cpp.
         private static bool Tell(int what)

@@ -61,7 +61,9 @@ class Hub(val context: Application, val store: Store) {
         runCatching { (context.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager).createMulticastLock("luma").apply { setReferenceCounted(false) } }.getOrNull()
     }
 
-    private var server: Server? = store.pass?.let(::Server)
+    internal var server: Server? = store.pass?.let(::Server); private set
+    internal val core get() = link?.core
+    val lights = Lights(this, scope)
     var hasServer by mutableStateOf(server != null); private set
     var past by mutableStateOf<Past?>(null)
     /** Why the tablet has no access to the server, or got nothing from it. Null while all is well. */
@@ -197,6 +199,7 @@ class Hub(val context: Application, val store: Store) {
     private fun arrived() {
         waking = 0
         scope.launch { runCatching { load() } }
+        scope.launch { lights.load() }
     }
 
     /** Tries until this tablet has its access. One attempt is not enough: the PC may have woken up before its network did. */
@@ -226,7 +229,7 @@ class Hub(val context: Application, val store: Store) {
         server = pass?.let(::Server)
         store.pass = pass
         hasServer = pass != null
-        if (pass == null) { past = null; kept = null; house = null }
+        if (pass == null) { past = null; kept = null; house = null; lights.clear() }
     }
 
     /** Keeps the access to the server the PC is connected to. */
@@ -412,7 +415,7 @@ class Hub(val context: Application, val store: Store) {
         inviting = false
         server?.let { old -> scope.launch { runCatching { old.leave() }; old.close() } }
         server = null; store.pass = null; hasServer = false; past = null; serverTrouble = null
-        link = null; icon = null; sleepy = false
+        link = null; icon = null; sleepy = false; lights.clear()
         store.pairing = null; pairing = null
         seen = Seen(); games = null; scripts = emptyList(); waking = 0
     }

@@ -209,6 +209,9 @@ class Server(val pass: Pass) {
     suspend fun keep(deck: JsonObject) { runInterruptible(Dispatchers.IO) { http.ask(request("decks").put(body(deck)).build(), 10) } }
     /** Unraid and the services at home. */
     suspend fun house(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("house").build(), 15) }
+    /** Lamps and scenes of Home Assistant. */
+    suspend fun lights(): JsonElement = runInterruptible(Dispatchers.IO) { http.ask(request("lights").build(), 10) }
+    suspend fun light(id: String, change: JsonObject) { runInterruptible(Dispatchers.IO) { http.ask(request("lights/$id").post(body(change)).build(), 10) } }
     /** Sends the wake-up call from the server, which is wired as a rule. */
     suspend fun wake() { runInterruptible(Dispatchers.IO) { http.ask(request("wake").post(body(JsonObject(emptyMap()))).build(), 10) } }
     /** Whether the server manages this tablet, and has a connection to it. */
@@ -231,12 +234,13 @@ class Server(val pass: Pass) {
     }
 }
 
-data class Command(val op: String, val id: String? = null, val value: Int? = null) {
+data class Command(val op: String, val id: String? = null, val value: Int? = null, val light: JsonObject? = null) {
     val slow get() = op == "script.run"
     fun json() = buildJsonObject {
         put("op", op)
         if (op == "system.sleep") put("confirm", true) // The screens ask for a long press.
         id?.let { put("id", it) }
         value?.let { put("value", it) }
+        light?.let { put("light", it) }
     }
 }
