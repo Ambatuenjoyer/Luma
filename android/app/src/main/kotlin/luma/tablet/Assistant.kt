@@ -168,7 +168,9 @@ private fun Answer(ai: Assistant) = Card(Modifier.fillMaxSize()) {
         Assistant.Stage.Thinking -> Working("Writing a command. The first one after a break has to load the model.")
         Assistant.Stage.Running -> Working(if (found["safe"].flag) "Running. This one only reads." else "Running")
         Assistant.Stage.Review -> Row(verticalAlignment = Alignment.CenterVertically) {
-            if (found["undo"].flag) Words("Deleted files go to the Recycle Bin, overwritten ones are kept.", 15.sp, Soft, Modifier.weight(1f), lines = 2)
+            val site = found["opens"].text.orEmpty()
+            if (site.isNotEmpty()) Words("Opens $site in the PC's browser. Your words go there.", 15.sp, Soft, Modifier.weight(1f), lines = 2)
+            else if (found["undo"].flag) Words("Deleted files go to the Recycle Bin, overwritten ones are kept.", 15.sp, Soft, Modifier.weight(1f), lines = 2)
             else {
                 Icon("alert-triangle", 22.dp, Orange); Spacer(Modifier.width(12.dp))
                 Words("Luma cannot undo this: " + found["unsure"].items.mapNotNull { it.text }.joinToString(), 15.sp, modifier = Modifier.weight(1f), lines = 3)

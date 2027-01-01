@@ -46,6 +46,16 @@ WAITS = [
     ("Remove-Item HKCU:\\Software\\x", False), ('Start-Process notepad', False), ('Get-Content x -Wait', True),
     ("Get-ChildItem | Select-Object @{n='a';e={ $_.Delete() }}", False), ("(Get-Item x).Attributes = 'Hidden'", True),
 ]
+# Pages in the browser: nothing to undo, but asked about. Anything beside the address makes it an ordinary command.
+PAGES = [
+    ("Start-Process 'https://www.google.com/search?q=cat+gifs&udm=2'", 'www.google.com'), ("start -FilePath https://example.com", 'example.com'),
+    ("Start-Process 'http://example.com'", ''), ("Start-Process 'https://example.com' -Verb RunAs", ''), ("Start-Process 'https://example.com'; Stop-Process -Name x", ''),
+    ("Start-Process \"https://example.com/$env:USERNAME\"", ''), ("Start-Process 'https://user@example.com'", ''), ("Start-Process 'https://example.com' > x.txt", ''),
+    ("Get-ChildItem | Start-Process 'https://example.com'", ''), ("Start-Process 'C:\\x.exe'", ''),
+]
+for command, site in PAGES:
+    r = ask('check', command)
+    check(r['valid'] and not r['safe'] and r['opens'] == site and r['undo'] == bool(site), command, r)
 for command in READS:
     r = ask('check', command)
     check(r['valid'] and r['safe'], command, r)
