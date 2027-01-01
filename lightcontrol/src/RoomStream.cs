@@ -57,6 +57,7 @@ namespace GoveeDreamView
 
         public RoomStream(Func<Config> cfg, Func<Config, IScreen> open, int port = 4003, UsbLights usb = null, ScriptHost scripts = null) { _cfg = cfg; _open = open; _port = port; _usb = usb; _scripts = scripts; }
 
+        public double Depth => _cfg().SamplingDepth;
         public bool Has(string id) { lock (_gate) return _targets.ContainsKey(id); }
 
         // `streams`: the light still takes the stream, as after a restart of this program. To begin anew would make it blink.
@@ -106,9 +107,10 @@ namespace GoveeDreamView
         // For a minute the last segment is red and the others are blue, to see whether their number is right.
         public void Count(string id) { lock (_gate) if (_targets.TryGetValue(id, out var t)) t.CountUntil = _clock.ElapsedMilliseconds + 60000; }
 
-        public void Remove(string id)
+        // `leave` = false: only falls silent, so that somebody else can go on without a blink.
+        public void Remove(string id, bool leave = true)
         {
-            lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); Leave(t); }
+            lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); if (leave || t.Client == null) Leave(t); else t.Client.Dispose(); }
         }
 
         private static void Leave(Target t) { if (t.Usb != null) { t.Usb.Release(); return; } if (t.Split) t.Client.Deactivate(); t.Client.Dispose(); }

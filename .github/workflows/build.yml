@@ -43,6 +43,7 @@ jobs:
         run: |
           $env:LIGHTCONTROL = (Resolve-Path 'local\agent\luma-agent.exe').Path
           python tests\lights.py; if ($LASTEXITCODE) { exit 1 }
+          python tests\lamps.py; if ($LASTEXITCODE) { exit 1 }
           python tests\effects.py; if ($LASTEXITCODE) { exit 1 }
       - name: Icons in the taskbar
         shell: powershell

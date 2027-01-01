@@ -70,6 +70,11 @@ impl Server {
         self.link.lock().unwrap().clone()
     }
 
+    /// The same connection as another one.
+    pub fn same(a: &Link, b: &Link) -> bool {
+        a.token == b.token && a.address == b.address
+    }
+
     fn keep(&self, link: Option<Link>) -> Result<()> {
         match &link {
             Some(l) => {

@@ -298,6 +298,16 @@ Every five minutes, and before Luma's own sleep command, Core leaves with the se
 
 A finding compares the last 14 days with the months before them, for programs, games and the temperature of the graphics card, and names the day the change probably began. That takes about six weeks of data. A new one is also reported once by Core like anything else that is unusual. It says that something changed, not why.
 
+### Lamps while the PC is away
+
+With Luma Server 0.8 or later the effects of Govee lamps on the network go on while the PC sleeps, is off or has crashed. A lamp cannot tell two senders apart, so the PC and the server take turns:
+
+- While Core runs it tells the server every six seconds that the lamps are driven here. When Windows goes to sleep it says so, and the server begins a second later. When Core only falls silent, as when the PC is switched off, the server waits 20 seconds.
+- After a start and after sleep Agent sends nothing to these lamps until Core has asked the server to stop. That usually takes up to three seconds, 12 when the server does not answer, and Agent goes on by itself after 20 seconds without Core. What is set meanwhile is sent then.
+- What was set at the server or by somebody else meanwhile is taken over, unless it was also set here.
+
+For this the server gets what the lamps show, their addresses and segments, the settings of all effects, and the effect files themselves, without their paths. During a game it gets what the lamps showed before. DreamView, effects that follow the screen or the sound, and lights on USB need the PC. A PC that has no such lamps says nothing. If this PC cannot reach the server but the server can reach the lamps, both send.
+
 ### Tablets the server manages
 
 A tablet that has allowed it at its own settings ([TABLET.md](TABLET.md#managed-by-luma-server)) can be managed by the server over adb. Core only passes on what the owner asks for, and the server knows a fixed list of things: `{"op":"open","app":"com.example"}`, `disable`, `enable` and `remove`; `brightness` and `size` in percent and `timeout` in minutes, with `value`; `auto_brightness`, `dark`, `animations`, `rotate`, `lock` (the lock screen, as long as it has no PIN) and `auto` (keep Luma up to date there) with `on`; `screen_off` and `restart`. There is no way to run a command. Paired devices cannot reach any of this.

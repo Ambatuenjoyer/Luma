@@ -37,7 +37,7 @@ namespace GoveeDreamView
     internal sealed class EffectFile
     {
         public string Id, Path, Title, By, About; public List<EffectSetting> Settings = new List<EffectSetting>();
-        public List<string> Missing = new List<string>(); public DateTime Stamp; public bool Events, Palette;
+        public List<string> Missing = new List<string>(); public DateTime Stamp; public bool Events, Palette, Sound;
 
         private static readonly string[] Known = { "engine.audio", "engine.audio.level" };
         public static EffectFile Read(string path)
@@ -65,7 +65,7 @@ namespace GoveeDreamView
             }
             foreach (Match m in Regex.Matches(html, @"\bengine\.(?:audio\.)?[A-Za-z_]\w*")) if (!Known.Contains(m.Value) && !e.Missing.Contains(m.Value)) e.Missing.Add(m.Value);
             if (Regex.IsMatch(html, @"<(script|link|img)\b[^>]*\b(src|href)\s*=\s*[""']?(https?:)?//", RegexOptions.IgnoreCase)) e.Missing.Add("files from the internet");
-            e.Events = html.Contains("onCanvasApiEvent"); e.Palette = e.Events && html.Contains("palette");
+            e.Events = html.Contains("onCanvasApiEvent"); e.Palette = e.Events && html.Contains("palette"); e.Sound = html.Contains("engine.audio");
             return e;
         }
         private static string Cut(string s, int n) => s.Length > n ? s.Substring(0, n) : s;
@@ -151,10 +151,10 @@ namespace GoveeDreamView
                 {
                     var id = Path.GetFileName(path);
                     if (!seen.Add(id)) continue;
-                    try { if (!_files.TryGetValue(id, out var f) || f.Path != path || f.Stamp != File.GetLastWriteTimeUtc(path)) _files[id] = Files.Try(() => EffectFile.Read(path), patience); }
+                    try { if (!_files.TryGetValue(id, out var f) || f.Path != path || f.Stamp != File.GetLastWriteTimeUtc(path)) { _files[id] = Files.Try(() => EffectFile.Read(path), patience); Version++; } }
                     catch (Exception ex) { if (!_files.ContainsKey(id)) seen.Remove(id); Log.Write("Effect " + id + ": " + ex.Message); }
                 }
-            foreach (var gone in _files.Keys.Where(k => !seen.Contains(k)).ToList()) _files.Remove(gone);
+            foreach (var gone in _files.Keys.Where(k => !seen.Contains(k)).ToList()) { _files.Remove(gone); Version++; }
         }
         public bool Has(string id) { lock (_gate) { Scan(); return _files.ContainsKey(id); } }
         private EffectFile Known(string id) { Scan(); return _files.TryGetValue(id, out var f) ? f : throw new ArgumentException("Unknown effect."); }
@@ -168,6 +168,40 @@ namespace GoveeDreamView
                 return _files.Values.OrderBy(f => f.Title, StringComparer.CurrentCultureIgnoreCase).Select(f => new Dictionary<string, object> { ["id"] = f.Id, ["title"] = f.Title, ["by"] = f.By, ["favorite"] = _saved.Favorites.Contains(f.Id), ["missing"] = Gaps(f).Count }).ToList();
             }
         }
+        /// Goes up whenever Plan() would say something else.
+        public int Version { get; private set; }
+        /// Every effect with its settings, for Luma Server. Core reads the files themselves.
+        public List<object> Plan(string mark)
+        {
+            lock (_gate)
+            {
+                Scan();
+                return _files.Values.OrderBy(f => f.Title, StringComparer.CurrentCultureIgnoreCase).Select(f =>
+                {
+                    var now = Values(f); var gaps = Gaps(f);
+                    return (object)new Dictionary<string, object>
+                    {
+                        ["id"] = mark + f.Id, ["name"] = f.Title, ["path"] = f.Path, ["favorite"] = _saved.Favorites.Contains(f.Id),
+                        ["only_pc"] = f.Palette ? "It follows the screen" : f.Sound ? "It follows the sound" : gaps.Count > 0 ? "It wants " + gaps[0] : "",
+                        ["settings"] = f.Settings.Select(s => new { key = s.Key, label = s.Label, type = s.Type, min = s.Min, max = s.Max, values = s.Values, value = now[s.Key] }).ToList(),
+                        ["own"] = _saved.Values.Keys.Where(k => k.StartsWith(f.Id + "|")).ToDictionary(k => k.Substring(f.Id.Length + 1), k => Values(f, k))
+                    };
+                }).ToList();
+            }
+        }
+        /// What was set for one light while the server drove it. Null: it shares the settings of the others.
+        public void Take(string id, string light, Dictionary<string, object> values)
+        {
+            lock (_gate)
+            {
+                var f = Known(id); var own = Own(id, light);
+                if (values == null) { if (_saved.Values.Remove(own)) Save(); return; }
+                var good = Values(f);
+                foreach (var s in f.Settings) if (values.TryGetValue(s.Key, out var v)) good[s.Key] = s.Check(v) ?? good[s.Key];
+                _saved.Values[own] = good; Push(own, good); Save();
+            }
+        }
+
         // A light may have its own settings for an effect. They are kept, and drawn, under "file|light"; a file name cannot contain "|".
         private static string Own(string id, string light) => id + "|" + light;
         public string For(string id, string light) { lock (_gate) return _saved.Values.ContainsKey(Own(id, light)) ? Own(id, light) : id; }
@@ -239,6 +273,7 @@ namespace GoveeDreamView
         }
         private void Save()
         {
+            Version++;
             try { Directory.CreateDirectory(Path.GetDirectoryName(_store)); Files.Write(_store, new JavaScriptSerializer().Serialize(_saved), 1000); }
             catch (Exception ex) { Log.Write("effects.json: " + ex.Message); }
         }
@@ -352,7 +387,7 @@ namespace GoveeDreamView
                     byte[] rgb; try { rgb = Convert.FromBase64String(m.Substring(1)); } catch (FormatException) { return; }
                     if (rgb.Length == W * H * 3) { p.Shot.Rgb = rgb; p.Frames++; _warm = true; }
                 }
-                else if (m[0] == 'M' && p.Missing.Count < 20) { var what = Clean(m, 60); if (!p.File.Missing.Contains(what) && !p.Missing.Contains(what)) { p.Missing.Add(what); Log.Write("Effect " + p.File.Id + " asks for " + what + ", which Luma does not have"); } }
+                else if (m[0] == 'M' && p.Missing.Count < 20) { var what = Clean(m, 60); if (!p.File.Missing.Contains(what) && !p.Missing.Contains(what)) { p.Missing.Add(what); Version++; Log.Write("Effect " + p.File.Id + " asks for " + what + ", which Luma does not have"); } }
                 else if (m[0] == 'E' && p.Error == null) { p.Error = Clean(m, 200); Log.Write("Effect " + p.File.Id + ": " + p.Error); }
             }
         }

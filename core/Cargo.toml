@@ -23,7 +23,7 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "rin
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }
-windows-sys = { version = "0.61", features = ["Wdk_System_SystemInformation","Win32_System_JobObjects","Win32_System_EventLog","Win32_Storage_FileSystem","Win32_System_SystemInformation","Win32_Security","Win32_Foundation","Win32_System_RemoteDesktop","Win32_System_Pipes","Win32_System_Threading","Win32_Security_Cryptography","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemInformation","Win32_System_JobObjects","Win32_System_EventLog","Win32_Storage_FileSystem","Win32_System_SystemInformation","Win32_Security","Win32_Foundation","Win32_System_RemoteDesktop","Win32_System_Pipes","Win32_System_Power","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Security_Cryptography","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock"] }
 monarch = { git = "https://github.com/Ambatuenjoyer/Monarch.git", rev = "01153c356a3df44c1453bfdea8bd07561c0ed4fe" }
 windows = { version = "0.60", features = [
   "Foundation",

@@ -100,7 +100,7 @@ namespace GoveeDreamView
                             wallpaper = DesktopPicture.Id(),
                             activity = Activity.Read(Convert.ToInt64(q["after"]), q["epoch"] as string),
                             lighting = new { scene = lights["scene"], dirty = lights["dirty"], scenes = lights["scenes"], lights = Lamps(lights) },
-                            hands = hub.Hands
+                            hands = hub.Hands, lamps = hub.Heard()
                         };
                     case "pairing.ask":
                         pairing.Ask(id, q["name"] as string, q["number"] as string, Convert.ToInt32(q["seconds"]));
@@ -131,6 +131,8 @@ namespace GoveeDreamView
                     case "lighting.effect":
                         try { return LampEffect.Describe(hub, id); }
                         catch (ArgumentException) { return new { error = "unknown_light_or_effect" }; }
+                    case "lamps.plan": return hub.Handle(q);
+                    case "lamps.take": hub.Handle(q); return new { accepted = true };
                     case "lighting.again": // an automation that was in the way has ended
                         hub.Again(((System.Collections.IEnumerable)q["ids"]).Cast<string>());
                         return new { accepted = true };
