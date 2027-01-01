@@ -45,6 +45,9 @@ jobs:
           python tests\lights.py; if ($LASTEXITCODE) { exit 1 }
           python tests\lamps.py; if ($LASTEXITCODE) { exit 1 }
           python tests\effects.py; if ($LASTEXITCODE) { exit 1 }
+      - name: What Ask Luma may run by itself, and undoing the rest
+        shell: powershell
+        run: python tests\assistant.py
       - name: Icons in the taskbar
         shell: powershell
         run: tests\icons.ps1

@@ -132,7 +132,7 @@ class Canvas {
   IDWriteTextFormat* format(float size, bool bold, bool glyph, int simple = 0) {
     auto& f = formats[int(size * 10) * 16 + simple * 4 + bold * 2 + glyph];
     if (!f) {
-      check_hresult(write->CreateTextFormat(simple ? simple_icons(simple == 2).name.c_str() : glyph ? L"Segoe Fluent Icons" : theme.font.c_str(), simple ? simple_icons(simple == 2).fonts.get() : nullptr,
+      check_hresult(write->CreateTextFormat(simple == 3 ? L"Consolas" : simple ? simple_icons(simple == 2).name.c_str() : glyph ? L"Segoe Fluent Icons" : theme.font.c_str(), simple && simple < 3 ? simple_icons(simple == 2).fonts.get() : nullptr,
         bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
         DWRITE_FONT_STRETCH_NORMAL, size, L"", f.put()));
       f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -262,6 +262,12 @@ class Canvas {
   }
   void text(std::wstring const& s, Rect r, Align a = Align::Left, float alpha = 1, bool bold = false, float delta = 0) {
     draw(s, r, a, theme.text, alpha, theme.size + delta, bold, false);
+  }
+  // For commands and what they write: every letter is equally wide, 6.6 at this size.
+  void code(std::wstring const& s, Rect r, float alpha = 1) {
+    auto f = format(12, false, false, 3);
+    f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    rt->DrawText(s.c_str(), UINT32(s.size()), f, r, paint(theme.text, alpha), D2D1_DRAW_TEXT_OPTIONS_CLIP);
   }
   void glyph(wchar_t const* g, Rect r, unsigned rgb, float alpha = 1, float size = 14) {
     draw(g, r, Align::Center, rgb, alpha, size, false, true);

@@ -9,6 +9,7 @@ try {
     New-Item -ItemType Directory -Force local\core | Out-Null
     Copy-Item core\src\monarch_windows\LICENSE local\core\Monarch-LICENSE.txt -Force
     Copy-Item target\release\luma-core.exe local\core -Force
+    Copy-Item core\src\assistant.ps1 local\core -Force
     # Reads frame rates for the Activity panel. Intel's own build, under the MIT license; exactly this file or none.
     $reader = 'local\core\PresentMon.exe'
     $wanted = '809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A'

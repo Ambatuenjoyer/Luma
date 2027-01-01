@@ -16,6 +16,7 @@
 #include "apps.hpp"
 #include "weather.hpp"
 #include "search.hpp"
+#include "ask.hpp"
 #include "panels.hpp"
 #include "activity.hpp"
 #include "tray.hpp"
@@ -41,7 +42,7 @@
 #undef GetObject
 using namespace luma;
 constexpr wchar_t BarClass[] = L"LumaTopBar", FlyoutClass[] = L"LumaFlyout", HubClass[] = L"LumaHub", DockClass[] = L"LumaDock", SearchClass[] = L"LumaSearch", PopupClass[] = L"LumaPopup", EdgeClass[] = L"LumaEdge";
-constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15, TimerSetup = 16, TimerVolume = 17;
+constexpr UINT WM_APPBAR = WM_APP + 20, WM_OPEN = WM_APP + 21, WM_GLIDE = WM_APP + 60, TimerTick = 1, TimerRebuild = 2, TimerApps = 3, TimerLive = 4, TimerPopup = 5, TimerFiles = 6, TimerDock = 7, TimerIcons = 10, TimerTray = 11, TimerStart = 12, TimerFresh = 13, TimerExplorer = 14, TimerCover = 15, TimerSetup = 16, TimerVolume = 17, TimerAsk = 18;
 constexpr UINT AfterSwitch = 10000; // Explorer starts again this long after the last change of the monitors.
 
 // Off unless --log is given. Never records window titles.
@@ -346,6 +347,10 @@ struct Search {
   void size();
   void paint();
   void open(int i, bool folder);
+  int serial = 0; // Of the newest question to Core. Answers to older ones are dropped.
+  void ask(); // Turns what is typed into a command.
+  void go();  // Enter or the button, whatever it stands for now.
+  void answered(AskFeed::Reply const&);
   static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
 };
 struct Bar {
@@ -2036,7 +2041,88 @@ void Search::menu(Found const& f, POINT at) {
   }
   if (pick == 3) { if (has) query.pins.erase(pinned()); else query.pins.push_back(it); save_pins(); SetTimer(wnd, TimerIcons, 1, nullptr); InvalidateRect(wnd, nullptr, FALSE); }
 }
+void Search::ask() {
+  if (!wnd) return;
+  KillTimer(wnd, TimerFiles); KillTimer(wnd, TimerAsk);
+  finder.cancel(); request = 0;
+  query.found.clear(); query.pick = -1; query.scroll = 0;
+  query.ask = {}; query.ask.state = Ask::Thinking; query.ask.message = L"Writing a command\x2026 The first one after a break has to load the model.";
+  AskFeed::send(wnd, ++serial, AskFeed::Question, query.text);
+  size();
+}
+void Search::go() {
+  auto& a = query.ask;
+  switch (a.state) {
+    case Ask::Offer: a.state = Ask::Fetching; a.message = L"Starting the download\x2026"; AskFeed::send(wnd, ++serial, AskFeed::Install); break;
+    case Ask::Review:
+      if (GetTickCount64() - a.since < 500) return; // An Enter meant for something else.
+      a.state = Ask::Running; a.warning.clear(); a.message = L"Running\x2026"; AskFeed::send(wnd, ++serial, AskFeed::Run, a.whole, true); break;
+    case Ask::Failed: ask(); return;
+    case Ask::Done: if (a.files) open(query.pick, GetKeyState(VK_CONTROL) < 0); return;
+    default: return;
+  }
+  size();
+}
+void Search::answered(AskFeed::Reply const& r) {
+  using namespace winrt::Windows::Data::Json;
+  auto& a = query.ask;
+  auto d = r.data ? r.data : JsonObject();
+  auto word = [&](wchar_t const* k) { auto v = d.TryLookup(k); return v && v.ValueType() == JsonValueType::String ? std::wstring(v.GetString()) : std::wstring(); };
+  auto words = [&](wchar_t const* k) { std::wstring s; if (d.HasKey(k)) for (auto v : d.GetNamedArray(k)) s += (s.empty() ? L"" : L", ") + std::wstring(v.GetString()); return s; };
+  auto fail = [&](std::wstring const& why) { a.state = Ask::Failed; a.message = why; };
+  auto error = word(L"error");
+  if (r.code < 200 || r.code > 299) {
+    if (error == L"not_installed") AskFeed::send(wnd, serial, AskFeed::Status);
+    else { fail(AskFeed::trouble(r.code, error, r.kind == AskFeed::Run && !a.safe)); size(); }
+    return;
+  }
+  if (r.kind == AskFeed::Status || r.kind == AskFeed::Install) {
+    double all = d.GetNamedNumber(L"size", 0), have = d.GetNamedNumber(L"have", 0);
+    if (d.GetNamedBoolean(L"installed", false)) { ask(); return; }
+    if (d.GetNamedBoolean(L"downloading", false)) {
+      a.state = Ask::Fetching; a.note = L"Downloading the model";
+      a.share = all > 0 ? float((std::min)(1., have / all)) : 0;
+      a.message = (have >= all ? std::wstring(L"Checking the file") : bytes(have) + L" of " + bytes(all)) + L". It goes on when you close this.";
+      SetTimer(wnd, TimerAsk, 1000, nullptr);
+    } else {
+      a.state = Ask::Offer;
+      a.note = error.empty() ? L"Ask Luma needs a language model on this PC" : error == L"wrong_file" ? L"The file did not arrive as expected" : L"The download stopped";
+      a.message = L"One download of " + bytes(all) + L". After that nothing you ask leaves this PC.";
+    }
+    size();
+    return;
+  }
+  if (r.kind == AskFeed::Question) {
+    a.whole = word(L"command"); a.note = word(L"note");
+    if (a.whole.empty()) { fail(error.empty() ? L"No command fits. Try other words." : AskFeed::trouble(r.code, error, false)); size(); return; }
+    a.command = AskFeed::wrap(a.whole);
+    a.safe = d.GetNamedBoolean(L"safe", false);
+    if (a.safe) { a.state = Ask::Running; a.message = L"Running\x2026 This one only reads."; AskFeed::send(wnd, serial, AskFeed::Run, a.whole, false); }
+    else {
+      a.state = Ask::Review; a.since = GetTickCount64();
+      if (!d.GetNamedBoolean(L"undo", false)) a.warning = L"Luma cannot undo this: " + words(L"unsure");
+      a.message = a.warning.empty() ? L"Deleted files go to the Recycle Bin, overwritten ones are kept." : L"Read it before you run it.";
+      if (a.command.size() >= 12) { a.command = AskFeed::wrap(a.whole, 86, 30); } // Never a yes to something that is cut off.
+    }
+    size();
+    return;
+  }
+  a.state = Ask::Done; a.files = false; a.text.clear(); a.warning.clear();
+  query.found.clear(); query.scroll = 0;
+  query.found = AskFeed::files(d);
+  a.files = !query.found.empty(); query.pick = a.files ? 0 : -1;
+  a.text = AskFeed::wrap(word(L"text"), 86, a.files ? 4 : 400);
+  if (a.text.size() == 1 && a.text[0].empty()) a.text.clear();
+  int count = int(d.GetNamedNumber(L"count", 0)), deleted = int(d.GetNamedNumber(L"deleted", 0)), kept = int(d.GetNamedNumber(L"kept", 0));
+  auto errors = d.GetNamedArray(L"errors");
+  a.message = count ? std::to_wstring(count) + (count == 1 ? L" result" : L" results") + (count > 100 ? L", the first 100 shown" : L"") : a.text.empty() ? a.safe ? L"Nothing found." : errors.Size() ? L"Not everything worked." : L"Done." : L"";
+  if (deleted) a.message += (a.message.empty() ? L"" : L" ") + std::to_wstring(deleted) + L" in the Recycle Bin.";
+  if (kept) a.kept = word(L"keep");
+  if (errors.Size() && (!a.safe || (!a.files && a.text.empty()))) a.warning = AskFeed::wrap(std::wstring(errors.GetStringAt(0)), 200, 1)[0];
+  size();
+}
 void Search::changed() {
+  if (query.ask.state) { query.ask = {}; serial++; KillTimer(wnd, TimerAsk); }
   query.pick = query.start && query.text.empty() ? -1 : 0; query.scroll = 0; query.confirm = Act::None;
   query.found = query.text.empty() ? std::vector<Found>{} : finder.quick(query.text);
   finder.cancel();
@@ -2061,6 +2147,11 @@ void Search::open(int i, bool folder) {
   auto& all = query.start ? query.list() : query.found;
   if (i < 0 || i >= int(all.size())) return;
   auto f = all[i];
+  if (f.target == AskLuma) {
+    if (query.start) { auto text = query.text; close(); toggle(); query.text = text; }
+    ask();
+    return;
+  }
   close();
   if (f.target == LumaSettings || f.target == PairedDevices || f.target == DisplayProfiles || f.target == ServerSettings || f.target == RuleSettings) {
     shell.act({{}, Act::LumaSettings});
@@ -2079,9 +2170,17 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     if (s && s->wnd == w && int(wp) == s->request) {
       auto& all = s->query.found;
       std::erase_if(all, [](auto& f) { return f.file; });
-      for (auto& f : *r) if (all.size() < 9) all.push_back(f);
+      auto last = !all.empty() && all.size() > 1 && all.back().target == AskLuma ? all.end() - 1 : all.end(); // After two words, asking stays last.
+      for (auto& f : *r) if (all.size() < 9) last = all.insert(last, f) + 1;
       s->query.pick = std::clamp(s->query.pick, 0, (std::max)(0, int(all.size()) - 1));
       s->size();
+    }
+    return 0;
+  }
+  if (m == WM_ASK) {
+    std::unique_ptr<AskFeed::Reply> r(reinterpret_cast<AskFeed::Reply*>(lp));
+    if (s && s->wnd == w && r->serial == s->serial && s->query.ask.state) {
+      try { s->answered(*r); } catch (winrt::hresult_error const&) { s->query.ask.state = Ask::Failed; s->query.ask.message = L"Luma Core answered something unexpected."; s->size(); }
     }
     return 0;
   }
@@ -2100,6 +2199,8 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       if (i < 0) return 0;
       auto h = s->view.hits[i];
       switch (h.act) {
+        case Act::AskGo: s->go(); break;
+        case Act::AskKept: { auto t = q.ask.kept; s->close(); luma::start(t); break; }
         case Act::StartTab: q.tab = h.arg; q.scroll = 0; q.pick = -1; SetTimer(w, TimerIcons, 1, nullptr); InvalidateRect(w, nullptr, FALSE); break;
         case Act::StartPin: if (h.arg < int(q.pins.size())) { auto t = q.pins[h.arg].target; s->close(); luma::start(t); } break;
         case Act::Folder: { auto t = h.arg == 3 ? std::wstring(L"ms-settings:") : known(h.arg == 0 ? FOLDERID_Documents : h.arg == 1 ? FOLDERID_Downloads : FOLDERID_Pictures); s->close(); luma::start(t); break; }
@@ -2121,6 +2222,10 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: if (q.start) {
       int to = std::clamp(q.scroll - GET_WHEEL_DELTA_WPARAM(wp) / 40, 0, (std::max)(0, n - StartRows));
       if (to != q.scroll) { q.scroll = to; s->view.hover = s->view.last = -1; SetTimer(w, TimerIcons, 1, nullptr); InvalidateRect(w, nullptr, FALSE); }
+    } else if (q.ask.state == Ask::Done) {
+      int most = q.ask.files ? int(q.found.size()) - Painter::AskRows : int(q.ask.text.size()) - Painter::AskLines;
+      int to = std::clamp(q.scroll - GET_WHEEL_DELTA_WPARAM(wp) / 40, 0, (std::max)(0, most));
+      if (to != q.scroll) { q.scroll = to; s->view.hover = s->view.last = -1; InvalidateRect(w, nullptr, FALSE); }
     }
     return 0;
     case WM_TIMER:
@@ -2144,16 +2249,19 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         InvalidateRect(w, nullptr, FALSE);
         return 0;
       }
+      if (wp == TimerAsk) { KillTimer(w, wp); AskFeed::send(w, s->serial, AskFeed::Status); return 0; }
       KillTimer(w, TimerFiles); s->request = s->finder.files(w, q.text); return 0;
     case WM_CHAR:
       if (wp == VK_BACK) { if (q.text.empty()) return 0; q.text.pop_back(); }
       else if (wp == 127) q.text.clear(); // Ctrl+Backspace
-      else if (wp >= 32 && q.text.size() < 100) q.text += wchar_t(wp);
+      else if (wp >= 32 && q.text.size() < 300) q.text += wchar_t(wp);
       else return 0;
       s->changed();
       return 0;
     case WM_KEYDOWN:
+      if (wp == VK_ESCAPE && q.ask.state && q.ask.state != Ask::Running) { s->changed(); return 0; } // Back to the list first.
       if (wp == VK_ESCAPE) { s->close(); return 0; }
+      if (wp == VK_RETURN && q.ask.state) { if (!(lp & 1 << 30)) s->go(); return 0; } // Holding Enter must not say yes to what comes up.
       if (wp == VK_RETURN) { s->open(q.pick, GetKeyState(VK_CONTROL) < 0); return 0; }
       if (wp == VK_F4 || (q.start && q.pick < 0 && (wp == VK_LEFT || wp == VK_RIGHT))) return 0;
       if (n && (wp == VK_DOWN || wp == VK_TAB)) q.pick = (q.pick + 1) % n;
@@ -2162,7 +2270,7 @@ LRESULT CALLBACK Search::proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
       if (q.start) {
         int to = std::clamp(q.scroll, (std::max)(0, q.pick - StartRows + 1), q.pick);
         if (to != q.scroll) { q.scroll = to; SetTimer(w, TimerIcons, 1, nullptr); }
-      }
+      } else if (q.ask.state) q.scroll = std::clamp(q.scroll, (std::max)(0, q.pick - Painter::AskRows + 1), q.pick);
       InvalidateRect(w, nullptr, FALSE);
       return 0;
   }
@@ -2523,9 +2631,19 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     }
     save(L"dock-programs", Painter::dock_width(own, 1800), DockHeight, 2, [&](Painter p) { p.dock(own, 1800); });
   }
-  Query q{L"pa", some({{L"Paint", L"microsoft.paint"}, {L"Control Panel", L"systemsettings"}})};
+  Query q{L"pa", {}, some({{L"Paint", L"microsoft.paint"}, {L"Control Panel", L"systemsettings"}})};
   q.found.push_back({L"Packing list.txt", L"Documents", L"", icon::File, nullptr, true});
   save(L"search", Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); });
+  auto asked = [&](wchar_t const* name) { save(name, Painter::SearchWidth + 2 * Painter::Glass, Painter::search_height(q) + 2 * Painter::Glass, 2, [&](Painter p) { p.search(q); }); };
+  q = {}; q.text = L"find PDFs from last month over 10 MB"; q.ask.state = Ask::Done; q.ask.files = true; q.ask.note = L"Finds large PDF files changed in the last month.";
+  q.ask.command = AskFeed::wrap(L"Get-ChildItem -Path 'C:\\Users\\You' -Recurse -File -Filter *.pdf -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 10MB -and $_.LastWriteTime -ge (Get-Date).AddMonths(-1) }");
+  q.found = {{L"invoice 2026.pdf", L"12 MB  \x00B7  C:\\Users\\You\\Downloads", L"", icon::File, nullptr, true}, {L"Plans.pdf", L"31 MB  \x00B7  C:\\Users\\You\\Documents", L"", icon::File, nullptr, true}};
+  q.ask.message = L"2 results"; asked(L"ask-files");
+  q = {}; q.text = L"delete everything in downloads older than a year"; q.ask.state = Ask::Review; q.ask.note = L"Deletes files in Downloads that are older than a year.";
+  q.ask.command = AskFeed::wrap(L"Get-ChildItem -Path 'C:\\Users\\You\\Downloads' -File | Where-Object { $_.LastWriteTime -lt (Get-Date).AddYears(-1) } | Remove-Item");
+  q.ask.message = L"Deleted files go to the Recycle Bin, overwritten ones are kept."; asked(L"ask-review");
+  q.text = L"close notepad"; q.ask.note = L"Ends Notepad."; q.ask.command = {L"Stop-Process -Name notepad"}; q.ask.warning = L"Luma cannot undo this: Stop-Process"; q.ask.message = L"Read it before you run it."; asked(L"ask-warning");
+  q = {}; q.text = L"how much space is free"; q.ask.state = Ask::Offer; q.ask.note = L"Ask Luma needs a language model on this PC"; q.ask.message = L"One download of 7.0 GB. After that nothing you ask leaves this PC."; asked(L"ask-offer");
   save(L"popup", Painter::PopupWidth, Painter::PopupHeight, 2, [&](Painter p) { p.popup(icon::Vol2, .66f, false); });
   auto panel = [&](wchar_t const* name) { save(name, Painter::flyout_width(m) + 2 * Painter::Glass, Painter::flyout_height(m) + 2 * Painter::Glass, 2, [&](Painter p) { p.flyout(m); }); };
   m.page = Page::Lights; panel(L"flyout-lights-disconnected");

@@ -12,6 +12,7 @@ pub enum Module {
     Frames,
     Server,
     Journal,
+    Assistant,
 }
 
 impl Module {
@@ -26,6 +27,7 @@ impl Module {
             Self::Frames => "frames",
             Self::Server => "server",
             Self::Journal => "journal",
+            Self::Assistant => "assistant",
         }
     }
 
@@ -41,6 +43,7 @@ impl Module {
             // Lamps are handed over every few seconds, whatever else is being sent.
             Self::Server => tokio::select! { end = server::watch(core.clone()) => end, end = lamps::watch(core) => end },
             Self::Journal => journal::watch(core).await,
+            Self::Assistant => assistant::watch(core).await,
         }
     }
 
@@ -52,6 +55,7 @@ impl Module {
                 core.change("module.started", json!(name), |state| {
                     let status = match self {
                         Self::Session | Self::Displays | Self::Remote | Self::Hardware | Self::Playback | Self::Frames | Self::Server | Self::Journal => "starting",
+                        Self::Assistant => "ready",
                         Self::Automation => if state["settings"]["automation"]==true {"ready"} else {"disabled"},
                     };
                     state["modules"][name]=json!(status);
@@ -87,7 +91,7 @@ pub struct Providers(Vec<tokio::task::JoinHandle<()>>);
 
 impl Providers {
     pub fn start(core: &Core) -> Self {
-        Self([Module::Automation, Module::Session, Module::Displays, Module::Remote, Module::Hardware, Module::Playback, Module::Frames, Module::Server, Module::Journal]
+        Self([Module::Automation, Module::Session, Module::Displays, Module::Remote, Module::Hardware, Module::Playback, Module::Frames, Module::Server, Module::Journal, Module::Assistant]
             .into_iter()
             .map(|module| module.supervise(core.clone()))
             .collect())

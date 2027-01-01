@@ -6,7 +6,9 @@ $repo=Split-Path $PSScriptRoot;$t="$env:TEMP\luma-update-test";$to="$env:LOCALAP
 if(Test-Path $t){Remove-Item $t -Recurse}
 $ps='powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File'
 function Pack($n){& $ps[0] $ps[1..4] "$repo\install\package.ps1" -Build $n -To "$t\$n" $args|Out-Host}
-function Update($n){& $ps[0] $ps[1..4] "$to\update.ps1" -Now -Source "$t\$n"|Out-Host}
+# Luma's own task first looks for updates five minutes after an install and then waits for a quiet moment. An update started here
+# meanwhile would end at once without doing anything, so the task is off except where it is tested.
+function Update($n){Disable-ScheduledTask 'Luma update'|Out-Null;& $ps[0] $ps[1..4] "$to\update.ps1" -Now -Source "$t\$n"|Out-Host}
 function Check($what,$ok){if($ok){"ok    $what"}else{if(Test-Path $log){Get-Content $log|Out-Host};Get-Process luma* -ErrorAction SilentlyContinue|Out-Host;throw "FAILED $what"}}
 function Build{(Get-Content "$to\version.json" -Raw|ConvertFrom-Json).build}
 function Runs{@(Get-Process luma-shell -ErrorAction SilentlyContinue).Count -ge 1}
@@ -19,6 +21,7 @@ Expand-Archive "$t\1\Luma.zip" "$t\first"
 & $ps[0] $ps[1..4] "$t\first\install\install.ps1"|Out-Host
 Check 'build 1 is installed' ((Build) -eq 1)
 Check 'Luma runs' (Runs)
+Disable-ScheduledTask 'Luma update'|Out-Null
 & "$repo\tests\core.ps1"
 Add-Type -AssemblyName System.Security
 $coreKey=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes("$env:LOCALAPPDATA\Luma\core\owner.dpapi"),$null,'CurrentUser')
@@ -69,6 +72,7 @@ Check 'and is not tried again' ((Get-Content "$env:LOCALAPPDATA\Luma\update\skip
 $lines=@(Get-Content $log).Count
 # Asked for, as from the search: otherwise it waits for a quiet moment and may install in the middle of the setup below.
 New-Item "$env:LOCALAPPDATA\Luma\update\now" -Force|Out-Null
+Enable-ScheduledTask 'Luma update'|Out-Null
 Start-ScheduledTask 'Luma update'
 for($i=0;$i -lt 30 -and (Get-ScheduledTask 'Luma update').State -ne 'Running';$i++){Start-Sleep -Milliseconds 200}
 for($i=0;$i -lt 180 -and (Get-ScheduledTask 'Luma update').State -eq 'Running';$i++){Start-Sleep 1}

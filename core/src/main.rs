@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+#![recursion_limit = "256"] // For the large json! of the first state.
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -59,6 +60,7 @@ async fn agent(request: Value) -> Result<Value> {
 
 mod activity;
 mod api;
+mod assistant;
 mod automation;
 mod commands;
 mod db;
@@ -119,6 +121,7 @@ struct Core {
     activity: Arc<activity::Activity>,
     server: Arc<server::Server>,
     lamps: Arc<lamps::Lamps>,
+    assistant: Arc<assistant::Assistant>,
 }
 
 impl Core {
@@ -359,6 +362,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
         activity: Default::default(),
         server: Arc::new(server::Server::load(root.join("server.dpapi"))),
         lamps: Default::default(),
+        assistant: Arc::new(assistant::Assistant::new(&root)),
         owner,
         store,
         events: broadcast::channel(128).0,
@@ -377,7 +381,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
             "requested":null,"server":null,"observed_at":null,"apps":[],"game":null,"playing":null,"front":null,"lighting":null,
             "modules":{"core":"ready","automation":"ready","agent":"starting","activity":"starting",
                 "lighting":"starting","apps":"starting","media":"starting","monarch":"unavailable",
-                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","server":"disabled","journal":"starting","unraid":"unavailable"}
+                "audio":"unavailable","remote":"disabled","hardware":"starting","playback":"starting","frames":"starting","server":"disabled","journal":"starting","assistant":"ready","unraid":"unavailable"}
         }}))),
     };
     activity::restore(&core).await?;

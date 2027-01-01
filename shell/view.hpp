@@ -9,7 +9,7 @@ namespace luma {
 enum class Act {
   None, Launcher, Desktop, Clock, Quick, Mute, Volume, Network, Bluetooth, Sound, Settings, Notifications,
   Back, LightsPage, LightsAll, LightToggle, LightOpen, LightBrightness, LightColor, LightHue, LightSat, LightKelvin,
-  LightFollow, LightIcon, Field, ScenesPage, SceneApply, SceneOpen, SceneNew, SceneUpdate, SceneDelete, Search, Result,
+  LightFollow, LightIcon, Field, ScenesPage, SceneApply, SceneOpen, SceneNew, SceneUpdate, SceneDelete, Search, Result, AskGo, AskKept,
   SetupOpen, SetupDo, SetupPage, // The settings of the lighting engine. SetupPage: a row that leads to another page of them
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
@@ -37,7 +37,17 @@ struct App {
   wchar_t const* glyph = nullptr; // Drawn instead of the icon where a matching line icon exists.
 };
 struct Found { std::wstring name, note, target; wchar_t const* glyph = nullptr; com_ptr<IWICBitmap> icon; bool file = false; };
-struct Query { std::wstring text; std::vector<Found> found; int pick = 0;
+// "Ask Luma" in the search window, filled in ask.hpp.
+struct Ask {
+  enum { None, Offer, Fetching, Thinking, Review, Running, Done, Failed } state = None;
+  std::wstring note, warning, message, kept; // kept: folder with copies of what was overwritten
+  std::vector<std::wstring> command, text; // line by line
+  std::wstring whole; // the command as it will run
+  bool safe = false, files = false;
+  float share = 0; // of the download
+  unsigned long long since = 0; // when Review came up
+};
+struct Query { std::wstring text; Ask ask; std::vector<Found> found; int pick = 0;
   // Only for the Start menu, which is the search window with more around it.
   bool start = false; std::vector<Found> pins, all, recent; int tab = 0, scroll = 0; Act confirm = Act::None; std::wstring user;
   std::vector<Found>& list() { return !text.empty() ? found : tab ? recent : all; }
@@ -637,8 +647,56 @@ class Painter {
   }
 
   static constexpr float SearchWidth = 620, PopupWidth = 260, PopupHeight = 46, NoticeWidth = 340, NoticeHeight = 62, StartWidth = 744, StartHeight = 520;
+  static constexpr int AskRows = 8, AskLines = 16;
+  static float ask_height(Query const& q) {
+    auto& a = q.ask;
+    float h = 64 + 12 + 12;
+    if (!a.note.empty()) h += 24;
+    if (!a.command.empty()) h += a.command.size() * 17.f + 20;
+    if (!a.warning.empty()) h += 24;
+    if (a.state == Ask::Done && a.files) h += (std::min)(AskRows, int(q.found.size())) * 48.f + 4;
+    if (!a.text.empty()) h += (std::min)(AskLines, int(a.text.size())) * 17.f + 8;
+    if (a.state == Ask::Fetching) h += 16;
+    return h + 30;
+  }
+  void asking(Query const& q) {
+    auto& a = q.ask;
+    plate({0, 64, SearchWidth, ask_height(q)});
+    float y = 76, L = 20, R = SearchWidth - 20;
+    if (!a.note.empty()) { c.text(a.note, {L, y, R, y + 20}, Align::Left, 1, true); y += 24; }
+    if (!a.command.empty()) {
+      c.layer({L - 8, y, R + 8, y + a.command.size() * 17.f + 12}, inner(), .07f);
+      for (auto& l : a.command) { c.code(l, {L, y + 6, R + 6, y + 23}, .9f); y += 17; }
+      y += 20;
+    }
+    if (!a.warning.empty()) {
+      c.glyph(L"\xE7BA", {L - 4, y, L + 16, y + 20}, 0xFFB000, 1, 13);
+      c.text(a.warning, {L + 22, y, R, y + 20}, Align::Left, .9f, false, -1); y += 24;
+    }
+    if (a.state == Ask::Done && a.files) {
+      for (int i = q.scroll; i < (std::min)(q.scroll + AskRows, int(q.found.size())); i++) { found_row(q, i, y); y += 48; }
+      y += 4;
+    }
+    if (!a.text.empty()) {
+      for (int i = a.files ? 0 : q.scroll; i < (std::min)((a.files ? 0 : q.scroll) + AskLines, int(a.text.size())); i++) { c.code(a.text[i], {L, y, R + 6, y + 17}, .9f); y += 17; }
+      y += 8;
+    }
+    if (a.state == Ask::Fetching) { c.layer({L, y + 2, R, y + 6}, 2, .2f); c.fill({L, y + 2, L + (R - L) * a.share, y + 6}, 2, c.theme.accent); y += 16; }
+    bool go = a.state == Ask::Review || a.state == Ask::Offer || a.state == Ask::Failed;
+    wchar_t const* press = a.state == Ask::Review ? L"Run   \x21B5" : a.state == Ask::Offer ? L"Download   \x21B5" : L"Try again   \x21B5";
+    c.text(a.message, {L, y + 2, go ? R - 130 : R, y + 28}, Align::Left, .6f, false, -1);
+    if (!a.kept.empty()) { control({R - 150, y + 2, R + 8, y + 28}, Act::AskKept, 0, .08f); c.text(L"Overwritten files", {R - 150, y + 2, R + 8, y + 28}, Align::Center, 1, false, -1); }
+    if (go) { control({R - 118, y + 2, R + 8, y + 28}, Act::AskGo, 0, .14f); c.text(press, {R - 118, y + 2, R + 8, y + 28}, Align::Center, 1, true, -1); }
+  }
+  void found_row(Query const& q, int i, float y) {
+    auto& f = q.found[i];
+    control({6, y, SearchWidth - 6, y + 46}, Act::Result, i, i == q.pick ? .12f : 0);
+    mark(f.icon, f.glyph, f.name, {14, y, 50, y + 46}, 19);
+    c.text(f.name, {60, y, 360, y + 46}, Align::Left, 1, i == q.pick);
+    c.text(f.note, {370, y, SearchWidth - 20, y + 46}, Align::Right, .5f, false, -1);
+  }
   static float search_width(Query const& q) { return q.start ? StartWidth : SearchWidth; }
-  static float search_height(Query const& q) { return q.start ? StartHeight : q.text.empty() ? 56.f : 64 + (std::max)(1, int(q.found.size())) * 48.f + 12; }
+  static float search_height(Query const& q) { return q.start ? StartHeight : q.ask.state ? ask_height(q) : q.text.empty() ? 56.f : 64 + (std::max)(1, int(q.found.size())) * 48.f + 12; }
   void search(Query const& q) { on_glass(search_width(q), search_height(q), [&] { if (q.start) start(q); else results(q); }); }
   void typed(Query const& q, float width) {
     plate({0, 0, width, 52});
@@ -720,20 +778,16 @@ class Painter {
     plate({0, 0, SearchWidth, 56});
     c.glyph(icon::Search, {10, 0, 54, 56}, c.theme.text, .7f, 17);
     if (q.text.empty()) c.text(L"Search apps, settings and files", {64, 0, SearchWidth - 20, 56}, Align::Left, .45f, false, 3);
-    else c.text(q.text, {58, 0, SearchWidth - 20, 56}, Align::Left, 1, false, 3);
-    float at = 58 + (q.text.empty() ? 0 : (std::min)(c.measure(q.text, false, 3) + 1, SearchWidth - 80));
+    std::wstring shown = q.text; // A long request shows its end, where the typing goes on.
+    while (shown.size() > 20 && c.measure(shown, false, 3) > SearchWidth - 82) shown.erase(0, 4);
+    if (!q.text.empty()) c.text(shown, {58, 0, SearchWidth - 20, 56}, Align::Left, 1, false, 3);
+    float at = 58 + (q.text.empty() ? 0 : (std::min)(c.measure(shown, false, 3) + 1, SearchWidth - 80));
     c.fill({at, 17, at + 1.5f, 39}, 0, c.theme.accent);
     if (q.text.empty()) return;
+    if (q.ask.state) { asking(q); return; }
     plate({0, 64, SearchWidth, search_height(q)});
     if (q.found.empty()) c.text(L"Nothing found", {0, 70, SearchWidth, 118}, Align::Center, .6f);
-    for (int i = 0; i < int(q.found.size()); i++) {
-      auto& f = q.found[i];
-      float y = 70 + i * 48.f;
-      control({6, y, SearchWidth - 6, y + 46}, Act::Result, i, i == q.pick ? .12f : 0);
-      mark(f.icon, f.glyph, f.name, {14, y, 50, y + 46}, 19);
-      c.text(f.name, {60, y, 360, y + 46}, Align::Left, 1, i == q.pick);
-      c.text(f.note, {370, y, SearchWidth - 20, y + 46}, Align::Right, .5f, false, -1);
-    }
+    for (int i = 0; i < int(q.found.size()); i++) found_row(q, i, 70 + i * 48.f);
   }
   void popup(wchar_t const* glyph, float value, bool off) {
     c.clear_transparent();

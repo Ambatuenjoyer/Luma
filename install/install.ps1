@@ -169,6 +169,8 @@ if($Back){
 # An update leaves the tasks in place: should it be cut short, Luma still starts at the next sign-in.
 if(!$Update){foreach($n in $parts.Keys){Remove-Start $n}}
 if($Remove){
+ # Ask Luma's model is a download of 7 GB, not something of the person's.
+ Get-ChildItem "$env:LOCALAPPDATA\Luma\core\ai" -ErrorAction SilentlyContinue|Where-Object{$_.Name -like 'Qwen3.5-9B-Q6_K.gguf*' -or $_.Name -like 'llama-b*'}|Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
  Restore-Legacy
  Remove-Rule
  if($ProgramFiles -and (Get-ScheduledTask 'Luma keys' -ErrorAction SilentlyContinue)){
