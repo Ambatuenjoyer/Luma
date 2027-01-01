@@ -2,8 +2,9 @@
 //! blocking workers. A profile request never becomes an observed display.
 use super::*;
 use crate::monarch_windows::{audio, session, WindowsDisplayBackend};
-use monarch::{AppConfig, AudioDefaults, AudioSnapshot, ConfigStore, FileConfigStore,
-    Layout, ManagerError, MonarchDisplayManager, Profile};
+use monarch::identity::{resolve, Resolution as Found};
+use monarch::{AppConfig, AudioDefaults, AudioSnapshot, ConfigStore, DisplayId, FileConfigStore,
+    Layout, ManagerError, MonarchDisplayManager, OutputConfig, Position, Profile};
 use std::path::PathBuf;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -102,8 +103,91 @@ async fn forward(name: String) -> Result<Value> {
     Ok(json!({"controller":"standalone","completed":true}))
 }
 
+/// Monarch ends with an error, and why decides what helps: after a switch that it
+/// could neither finish nor undo it refuses every other one until it is closed.
+fn refused(reason: &str) -> Value {
+    let stuck=reason.contains("pending confirmation") || reason.contains("Recovery is pending");
+    json!({"error":if stuck {"monarch_stuck"} else {"monarch_failed"},"detail":if stuck {
+        format!("Monarch is stuck after a switch that failed. Close Monarch and try again, then Luma switches by itself. ({reason})")
+    } else {format!("Monarch is running and could not switch: {reason}")}})
+}
+
+// ---- Screens that are on with every profile while they are connected
+
+fn marks_path() -> PathBuf { directory().join("always.json") }
+
+fn marks() -> Vec<OutputConfig> {
+    std::fs::read(marks_path()).ok().and_then(|d|serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+fn screen_key(id: &DisplayId) -> String { format!("{}-{}",id.adapter_luid,id.target_id) }
+
+fn same_screen(a: &DisplayId, b: &DisplayId) -> bool {
+    let only=|id:&DisplayId|Layout {outputs:vec![OutputConfig {
+        display_id:id.clone(),enabled:true,position:Position{x:0,y:0},
+        resolution:monarch::Resolution{width:0,height:0},refresh_rate_mhz:0,primary:false,
+        rotation:None,hdr_enabled:None,scale_percent:None,clone_group:None}]};
+    matches!(resolve(a,&only(b)),Found::Resolved(_))
+}
+
+/// The place closest to the wanted one where the screen touches another and covers
+/// none. Sideways counts less: what stood on the left should stay on the left.
+fn place(layout: &Layout, screen: &mut OutputConfig) {
+    type Rect=(i64,i64,i64,i64);
+    let rect=|o:&OutputConfig|->Rect {(o.position.x.into(),o.position.y.into(),o.resolution.width.into(),o.resolution.height.into())};
+    let others:Vec<Rect>=layout.outputs.iter().filter(|o|o.enabled && o.resolution.width>0).map(rect).collect();
+    let (x,y,w,h)=rect(screen);
+    if others.is_empty() || w==0 {return;}
+    let beside=|a:i64,l:i64,b:i64,m:i64|a<b+m && b<a+l;
+    let fits=|x:i64,y:i64|{
+        !others.iter().any(|o|beside(x,w,o.0,o.2) && beside(y,h,o.1,o.3))
+            && others.iter().any(|o|(x+w==o.0 || o.0+o.2==x) && beside(y,h,o.1,o.3)
+                || (y+h==o.1 || o.1+o.3==y) && beside(x,w,o.0,o.2))
+    };
+    let spots=others.iter().flat_map(|o|{
+        let (ax,ay)=(x.clamp(o.0-w+1,o.0+o.2-1),y.clamp(o.1-h+1,o.1+o.3-1));
+        [(o.0-w,ay),(o.0+o.2,ay),(o.0-w,o.1),(o.0+o.2,o.1),(ax,o.1-h),(ax,o.1+o.3),(o.0,o.1-h),(o.0,o.1+o.3)]
+    });
+    if let Some((x,y))=std::iter::once((x,y)).chain(spots).filter(|(a,b)|fits(*a,*b))
+        .min_by_key(|(a,b)|(a-x).pow(2)+(4*(b-y)).pow(2)) {
+        screen.position=Position{x:x as i32,y:y as i32};
+    }
+}
+
+/// Puts a screen into a profile. The profile then also works while a screen is missing.
+fn include(profile: &mut Profile, screen: &OutputConfig) {
+    profile.display_options.ignore_missing_displays=true;
+    let outputs=&mut profile.layout.outputs;
+    if outputs.iter().any(|o|o.enabled && same_screen(&screen.display_id,&o.display_id)) {return;}
+    outputs.retain(|o|!same_screen(&screen.display_id,&o.display_id));
+    let mut screen=OutputConfig {enabled:true,primary:false,clone_group:None,..screen.clone()};
+    place(&profile.layout,&mut screen);
+    profile.layout.outputs.push(screen);
+}
+
+fn exclude(profile: &mut Profile, id: &DisplayId) -> Result<(),ManagerError> {
+    let main=profile.layout.outputs.iter().any(|o|o.enabled && o.primary && same_screen(id,&o.display_id));
+    if main {return Err(ManagerError::Validation(format!("This is the main screen of {}.",profile.name)));}
+    for o in &mut profile.layout.outputs {
+        if same_screen(id,&o.display_id) {o.enabled=false; o.clone_group=None;}
+    }
+    Ok(())
+}
+
+/// Something that no profile of this name knows was connected and is on. Applying
+/// the profile again by itself would turn it off while somebody sets it up.
+fn has_stranger(profile: &Profile, current: &Layout) -> bool {
+    current.outputs.iter().any(|o|o.enabled
+        && !profile.layout.outputs.iter().any(|p|same_screen(&p.display_id,&o.display_id)))
+}
+
 fn arranged(profile: &Profile, current: &Layout) -> bool {
-    monarch::identity::resolve_layout(&profile.layout, current)
+    let mut wanted=profile.layout.clone();
+    if profile.display_options.ignore_missing_displays {
+        wanted.outputs.retain(|o|!o.enabled || resolve(&o.display_id,current)!=Found::Missing);
+        if wanted.enabled_output_count()==0 {return false;}
+    }
+    monarch::identity::resolve_layout(&wanted, current)
         .is_ok_and(|layout|monarch::verification::verify_applied_layout(&layout, current).is_ok())
 }
 
@@ -139,6 +223,10 @@ pub struct Engine {
 }
 
 fn perform(manager: &mut Manager, name: &str) -> Result<(),ManagerError> {
+    if manager.get_layout()?.enabled_output_count()==0 {
+        crate::monarch_windows::wake_any()?;
+        manager.invalidate_backend_cache()?;
+    }
     // The manager also compares monitors that are off, and then sends Windows
     // the layout that is already there, which it may refuse.
     if let Some(p)=manager.config().profiles.iter().find(|p|p.name==name) {
@@ -231,7 +319,8 @@ impl Engine {
                 let external=read_config(&FileConfigStore::default_config_path())?;
                 ensure!(external.profiles.iter().any(|p|p.name==id), "Unknown standalone profile");
                 // All engine commands run inside spawn_blocking.
-                return tokio::runtime::Handle::current().block_on(forward(id.to_owned()));
+                return Ok(tokio::runtime::Handle::current().block_on(forward(id.to_owned()))
+                    .unwrap_or_else(|e|refused(&e.to_string())));
             }
             return Ok(json!({"error":"monarch_running","detail":"Exit standalone Monarch to edit Luma profiles or audio."}));
         };
@@ -242,7 +331,11 @@ impl Engine {
         self.connect()?;
         let manager=self.manager.as_mut().unwrap();
         if manager.has_pending_confirmation() && cmd.op!=Restore {
-            return Ok(json!({"error":"recovery_pending"}));
+            // Undoing the last switch is tried again and again by observe(). When somebody
+            // picks a profile meanwhile, that is where to go, and not a dead end.
+            if cmd.op!=Display || manager.confirm_current_layout().is_err() {
+                return Ok(json!({"error":"recovery_pending","detail":"The last switch is still being undone."}));
+            }
         }
         match cmd.op {
             Display => self.apply(id)?,
@@ -251,7 +344,17 @@ impl Engine {
                     return Ok(json!({"error":"profile_exists"}));
                 }
                 manager.save_profile(id)?;
+                let marked=marks();
+                if !marked.is_empty() {
+                    self.edit(|config|{
+                        if let Some(p)=config.profiles.iter_mut().find(|p|p.name==id) {
+                            for screen in &marked {include(p,screen);}
+                        }
+                        Ok(())
+                    })?;
+                }
             }
+            Always | Sometimes => self.mark(id,cmd.op==Always)?,
             Bind | Clear => manager.set_profile_audio(id,cmd.audio_id.as_deref())?,
             Delete => {
                 manager.delete_profile(id)?;
@@ -266,6 +369,33 @@ impl Engine {
             _=>anyhow::bail!("unsupported display action"),
         }
         Ok(json!({"verified":true}))
+    }
+
+    /// Changes what the manager has no call for. It reads the file again afterwards.
+    fn edit(&mut self, change: impl FnOnce(&mut AppConfig)->Result<(),ManagerError>) -> Result<(),ManagerError> {
+        let mut config=self.manager.as_ref().unwrap().config().clone();
+        change(&mut config)?;
+        for p in &config.profiles {p.layout.ensure_supported()?;}
+        LocalStore(directory().join("profiles.json")).save(&config)?;
+        self.manager=None;
+        Ok(())
+    }
+
+    fn mark(&mut self, key:&str, on:bool) -> Result<(),ManagerError> {
+        let layout=self.manager.as_ref().unwrap().get_layout()?;
+        let mut marked=marks();
+        let screen=layout.outputs.iter().find(|o|screen_key(&o.display_id)==key)
+            .ok_or_else(||ManagerError::NotFound("This screen is not connected now".into()))?.clone();
+        if on && (!screen.enabled || screen.resolution.width==0) {
+            return Err(ManagerError::Validation("Turn this screen on in Windows first, so that Luma knows its place.".into()));
+        }
+        marked.retain(|m|!same_screen(&m.display_id,&screen.display_id));
+        if on {marked.push(OutputConfig {primary:false,clone_group:None,..screen.clone()});}
+        self.edit(|config|config.profiles.iter_mut().try_for_each(|p|{
+            if on {include(p,&screen); Ok(())} else {exclude(p,&screen.display_id)}
+        }))?;
+        monarch::store::atomic_write(&marks_path(),&serde_json::to_vec_pretty(&marked)?)?;
+        Ok(())
     }
 
     fn observe(&mut self, retry:bool) -> Result<(Value,Value)> {
@@ -292,7 +422,8 @@ impl Engine {
         // Never re-run a failed request in a tight loop. A monitor returning
         // changes the observed layout, including its inactive targets.
         if retry && !m.has_pending_confirmation() && self.retry_due(&seen.layout,sound) {
-            if let Some(name)=self.desired.clone() {
+            let strange=self.manager.as_ref().unwrap().config().profiles.iter().any(|p|self.desired.as_ref()==Some(&p.name) && has_stranger(p,&seen.layout));
+            if let Some(name)=self.desired.clone().filter(|_|!strange) {
                 if let Some(_guard)=lease()? {
                     if let Err(e)=self.apply(&name) {tracing::warn!(error=%e,"profile waiting");}
                     seen=self.manager.as_ref().unwrap().snapshot()?;
@@ -305,9 +436,11 @@ impl Engine {
         let candidates: Vec<_>=config.profiles.iter().filter(|p|matches(p,&seen.layout,sound))
             .map(|p|&p.name).collect();
         let active=if candidates.len()==1 {Some(candidates[0])} else {None};
+        let marked=marks();
         let monitors:Vec<_>=seen.displays.iter().map(|d|{
             let o=seen.layout.outputs.iter().find(|o|o.display_id==d.id);
-            json!({"name":d.friendly_name,"active":d.is_active,"primary":d.is_primary,
+            json!({"id":screen_key(&d.id),"always":marked.iter().any(|s|same_screen(&s.display_id,&d.id)),
+                "name":d.friendly_name,"active":d.is_active,"primary":d.is_primary,
                 "resolution":d.resolution,"refresh_mhz":d.refresh_rate_mhz,
                 "rotation":o.and_then(|m|m.rotation),"hdr":o.and_then(|m|m.hdr_enabled),
                 "scale_percent":o.and_then(|m|m.scale_percent),"position":o.map(|m|&m.position)})
@@ -354,7 +487,10 @@ fn cycle(core:&Core, cmd:Option<commands::Command>)->Result<Value> {
     publish(core,display,sound);
     match result {
         Ok(v)=>Ok(v.unwrap_or(Value::Null)),
-        Err(e)=>Ok(json!({"error":"output_command_failed","detail":e.to_string()})),
+        Err(e)=>{
+            let undone=!matches!(e.downcast_ref(),Some(ManagerError::RecoveryRequired(_)));
+            Ok(json!({"error":if undone {"output_command_failed"} else {"switch_unfinished"},"detail":e.to_string()}))
+        }
     }
 }
 
@@ -427,6 +563,68 @@ mod tests {
         engine.release();
         assert_eq!(engine.desired,None);
         assert!(!engine.retry_due(&sample().layout,&sound));
+    }
+
+    fn screen(target:u32,x:i32,y:i32,width:u32,height:u32)->OutputConfig {
+        let mut o=sample().layout.outputs.remove(0);
+        o.display_id=DisplayId {adapter_luid:1,target_id:target,edid_hash:Some(target.into()),
+            identity:MonitorIdentity{device_path:Some(format!("screen {target}")),edid_serial:None}};
+        o.position=Position{x,y};
+        o.resolution=Resolution{width,height};
+        o.primary=false;
+        o
+    }
+
+    #[test]
+    fn a_screen_can_be_on_with_every_profile_while_it_is_there() {
+        // The desk has a portrait monitor on the left, and the tablet lies left of that.
+        let mut desk=sample();
+        desk.name="Desk".into();
+        desk.layout.outputs=vec![screen(1,0,0,5120,1440),screen(2,-1440,0,1440,2560)];
+        desk.layout.outputs[0].primary=true;
+        let mut tv=sample();
+        let tablet=screen(3,-3360,400,1920,1080);
+        for p in [&mut desk,&mut tv] {
+            include(p,&tablet);
+            include(p,&tablet);
+            p.layout.ensure_supported().unwrap();
+            assert!(p.display_options.ignore_missing_displays);
+        }
+        assert_eq!(desk.layout.outputs[2].position,Position{x:-3360,y:400});
+        assert_eq!(tv.layout.outputs[1].position,Position{x:-1920,y:400});
+        // Marked while the TV was on: at the desk it goes further left, not on top.
+        let mut again=desk.clone();
+        again.layout.outputs.pop();
+        include(&mut again,&tv.layout.outputs[1]);
+        assert_eq!(again.layout.outputs[2].position,Position{x:-3360,y:400});
+
+        // Both with and without the tablet the profile counts as the one in use.
+        let mut seen=desk.layout.clone();
+        assert!(arranged(&desk,&seen));
+        seen.outputs.pop();
+        assert!(arranged(&desk,&seen));
+        seen.outputs[1].enabled=false;
+        assert!(!arranged(&desk,&seen));
+        // Connected but off is not the profile.
+        let mut off=desk.layout.clone();
+        off.outputs[2].enabled=false;
+        assert!(!arranged(&desk,&off));
+
+        assert!(!has_stranger(&desk,&desk.layout));
+        desk.layout.outputs.pop();
+        assert!(has_stranger(&desk,&tv.layout));
+
+        assert!(exclude(&mut tv,&sample().layout.outputs[0].display_id).is_err());
+        exclude(&mut tv,&tablet.display_id).unwrap();
+        assert!(!tv.layout.outputs[1].enabled && tv.layout.outputs[0].enabled);
+    }
+
+    #[test]
+    fn says_what_helps_when_monarch_refuses() {
+        for stuck in ["a layout change is pending confirmation","SetDisplayConfig failed: 31. Recovery is pending."] {
+            assert_eq!(refused(stuck)["error"],"monarch_stuck");
+        }
+        assert_eq!(refused("not found: profile 'TV'")["error"],"monarch_failed");
     }
 
     #[test]

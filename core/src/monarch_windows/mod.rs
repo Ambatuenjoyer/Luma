@@ -8,6 +8,7 @@ mod topology;
 mod wallpaper;
 mod win32_types;
 
+pub use apply::wake_any;
 pub use topology::WindowsDisplayBackend;
 
 mod capabilities;

@@ -10,10 +10,10 @@ use sha2::Digest;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const FILES: [&str; 16] = [
+const FILES: [&str; 17] = [
     "luma/dock.txt", "luma/tray.txt", "luma/shelf.txt", "luma/start.txt", "luma/games.txt", "luma/weather.txt", "luma/calendar.json",
     "lights/config.ini", "lights/lights.json", "lights/effects.json", "lights/oled.gif",
-    "core/displays/profiles.json", "core/displays/monitor_geometry.json", "core/apps.json", "core/scripts.json",
+    "core/displays/profiles.json", "core/displays/monitor_geometry.json", "core/displays/always.json", "core/apps.json", "core/scripts.json",
     "core/hotkeys.json",
 ];
 const FOLDERS: [(&str, &[&str]); 2] = [("luma/plugins", &["json"]), ("lights/effects", &["html", "htm"])];
