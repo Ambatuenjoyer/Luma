@@ -282,18 +282,20 @@ Add-Type 'using System.Runtime.InteropServices; public static class Desk { [DllI
 $wide=New-Object Drawing.Bitmap 4000,1000
 $draw=[Drawing.Graphics]::FromImage($wide);$draw.Clear([Drawing.Color]::Red);$draw.FillRectangle([Drawing.Brushes]::Lime,1000,0,2000,1000);$draw.Dispose()
 $wide.Save("$env:TEMP\luma-wide.png");$wide.Dispose()
+$former=(Invoke-RestMethod "$base/state" -Headers $owner).state.wallpaper
 Set-ItemProperty 'HKCU:\Control Panel\Desktop' WallpaperStyle 22
 Assert-True ([Desk]::SystemParametersInfoW(20,0,"$env:TEMP\luma-wide.png",3)) 'the test sets a background'
 $before=$null
 for($i=0;$i -lt 20;$i++){
     $seen=(Invoke-RestMethod "$base/state" -Headers $owner).state.wallpaper
-    if($seen -and $seen -eq $before){break};$before=$seen;Start-Sleep 2
+    # The same twice: Windows is done with it. Not the one from before, which Core can still name for a while.
+    if($seen -and $seen -ne $former -and $seen -eq $before){break};$before=$seen;Start-Sleep 2
 }
 $picture=Invoke-RestMethod "$base/wallpaper" -Headers $owner -TimeoutSec 15
 $look=New-Object Drawing.Bitmap (New-Object IO.MemoryStream (,[Convert]::FromBase64String($picture.jpg)))
 $main=[Windows.Forms.Screen]::PrimaryScreen.Bounds
 $corner=$look.GetPixel(3,3)
-Assert-True ($picture.id -eq $seen -and [Math]::Abs($look.Width/$look.Height-$main.Width/$main.Height) -lt 0.02 -and $corner.G -gt 200 -and $corner.R -lt 60) "devices get the part on the main monitor ($($look.Width) x $($look.Height), $corner)"
+Assert-True ($picture.id -eq $seen -and [Math]::Abs($look.Width/$look.Height-$main.Width/$main.Height) -lt 0.02 -and $corner.G -gt 200 -and $corner.R -lt 60) "devices get the part on the main monitor ($($look.Width) x $($look.Height), $corner, $($picture.id) for $seen, before $former)"
 $look.Dispose()
 # A hotkey: saved with the page, pressed by a command, and seen by Windows.
 Add-Type @'
