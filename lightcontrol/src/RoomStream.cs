@@ -33,6 +33,7 @@ namespace GoveeDreamView
             public int Sent = -1;            // brightness last sent
             public long Started, LastPlain = -1000;
             public int Armed;
+            public long SentAt = -100000, Steady; // last colours that went out; since when without a break
             public double[] Now;
             public byte[] Last;
             public readonly Random Dice = new Random();
@@ -86,6 +87,16 @@ namespace GoveeDreamView
         // After sleep a light has left the stream mode, without saying so.
         public void Rearm() { lock (_gate) foreach (var t in _targets.Values) { t.Armed = 0; t.Started = _clock.ElapsedMilliseconds; } }
 
+        // How long a light has been getting its colours without a break, in ms.
+        public long Steady(string id)
+        {
+            lock (_gate)
+            {
+                long now = _clock.ElapsedMilliseconds;
+                return !_targets.TryGetValue(id, out var t) || t.Armed == 0 || t.Split && now - t.SentAt > 3000 ? 0 : now - t.Steady;
+            }
+        }
+
         public void Remove(string id)
         {
             lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); Leave(t); }
@@ -135,7 +146,7 @@ namespace GoveeDreamView
                     lock (_gate)
                         foreach (var t in _targets.Values)
                             try { Frame(t, cfg, screen, inset, start); }
-                            catch (Exception ex) { if (start - t.Started < 5000) Log.Write("Light stream: " + ex.Message); }
+                            catch (Exception ex) { t.SentAt = -100000; t.Steady = start; if (start - t.Started < 5000) Log.Write("Light stream: " + ex.Message); }
                     int wait = !moving ? 100 : Math.Max(1000 / Math.Max(1, Math.Min(cfg.Fps, 40)) - (int)(_clock.ElapsedMilliseconds - start), 1);
                     Thread.Sleep(wait);
                 }
@@ -153,7 +164,7 @@ namespace GoveeDreamView
                 t.Client.Power(true);
                 t.Client.SetBrightness(t.Look.Brightness);
                 if (t.Split) { Thread.Sleep(100); t.Client.EnterStream(); } // sent at once, it is dropped
-                t.Sent = t.Look.Brightness; t.Armed++; t.Last = null;
+                t.Sent = t.Look.Brightness; t.Armed++; t.Last = null; t.SentAt = t.Steady = now;
             }
             if (t.Sent != t.Look.Brightness) { t.Client.SetBrightness(t.Look.Brightness); t.Sent = t.Look.Brightness; }
             if (!t.Split && now - t.LastPlain < PlainEveryMs) return;
@@ -179,7 +190,12 @@ namespace GoveeDreamView
                 for (int i = 0; i < want.Length; i++) t.Now[i] = t.Now[i] * keep + want[i] * (1 - keep);
             }
             var rgb = t.Now.Select(v => (byte)Math.Max(0, Math.Min(255, v))).ToArray();
-            if (t.Split) { t.Client.SendColors(rgb, n); return; }
+            if (t.Split)
+            {
+                // Without colours for a while (no network, an effect that hung) it may have left the stream mode.
+                if (now - t.SentAt > 10000) { t.Client.EnterStream(); t.Steady = now; }
+                t.Client.SendColors(rgb, n); t.SentAt = now; return;
+            }
             if (t.Last != null && Math.Abs(t.Last[0] - rgb[0]) + Math.Abs(t.Last[1] - rgb[1]) + Math.Abs(t.Last[2] - rgb[2]) < 4) return;
             t.Client.SetColor(rgb[0], rgb[1], rgb[2]);
             t.Last = rgb; t.LastPlain = now;
