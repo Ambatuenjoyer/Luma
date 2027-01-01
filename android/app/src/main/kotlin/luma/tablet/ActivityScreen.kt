@@ -56,7 +56,7 @@ fun ActivityScreen(hub: Hub, sample: JsonElement? = null, start: Int = 0) = Colu
     val r = report
     when {
         problem != null -> Words(problem!!, 16.sp, Soft, Modifier.padding(6.dp), lines = 3)
-        r == null -> Words(if (online) "Reading" else "The PC is not connected." + if (hub.hasServer) " Asking Luma Server." else "", 16.sp, Soft, Modifier.padding(6.dp))
+        r == null -> Words(if (online) "Reading" else "The PC is not connected. " + if (hub.hasServer && hub.serverTrouble == null) "Asking Luma Server." else serverWords(hub), 16.sp, Soft, Modifier.padding(6.dp), lines = 3)
         view == View.Now -> Now(r, online)
         view == View.Apps -> Apps(r, days)
         else -> Games(r) { game = it }

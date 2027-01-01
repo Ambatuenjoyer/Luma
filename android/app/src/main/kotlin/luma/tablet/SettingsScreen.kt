@@ -29,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import luma.link.*
 
-private const val NEWEST = "https://github.com/Ambatuenjoyer/Luma/releases/download/nightly/Luma-Tablet.apk"
 
 private fun Context.go(intent: Intent) = runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
 
@@ -48,7 +47,7 @@ fun SettingsScreen(hub: Hub) {
                     Words(condition(hub, ticking(1000)), 15.sp, Soft, lines = 2)
                     val names = listOf("apps" to "games and programs", "media" to "media", "audio" to "sound", "lighting" to "lights", "display" to "displays", "sleep" to "sleep", "scripts" to "scripts")
                     Words("May control: " + names.filter { it.first in p.scopes }.joinToString { it.second }.ifEmpty { "nothing, only look" }, 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 3)
-                    if (hub.hasServer) Words("Luma Server is connected: it shows this PC's activity while the PC is away" + (if (hub.past?.canWake == true) ", and wakes it." else "."), 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 2)
+                    Words(serverWords(hub), 14.sp, Soft, Modifier.padding(top = 6.dp), lines = 2)
                     hub.kept?.let { (at, deck) ->
                         Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                             Words("Luma Server has another stream deck, from ${moment(at).format(date)}.", 14.sp, Soft, Modifier.weight(1f), lines = 2)
@@ -68,9 +67,9 @@ fun SettingsScreen(hub: Hub) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Push("Choose the home screen", Modifier.fillMaxWidth(), "home") { context.go(Intent(Settings.ACTION_HOME_SETTINGS)) }
                     Push("Android settings", Modifier.fillMaxWidth(), "settings") { context.go(Intent(Settings.ACTION_SETTINGS)) }
-                    Push("Get the newest version", Modifier.fillMaxWidth(), "refresh") { if (!context.go(Intent(Intent.ACTION_VIEW, Uri.parse(NEWEST)))) hub.note = Note("There is no browser on this tablet", false) }
+                    Push("Get the newest version", Modifier.fillMaxWidth(), "refresh", strong = hub.newer != null) { if (!context.go(Intent(Intent.ACTION_VIEW, Uri.parse(NEWEST)))) hub.note = Note("There is no browser on this tablet", false) }
                 }
-                Words("Luma ${BuildConfig.VERSION_NAME}", 13.sp, Faint, Modifier.padding(top = 14.dp))
+                Words("Luma ${BuildConfig.VERSION_NAME}" + (hub.newer?.let { ". Build $it is out." } ?: ""), 13.sp, if (hub.newer != null) Ink else Faint, Modifier.padding(top = 14.dp))
             }
         }
         Card(Modifier.weight(1f), "Screen") {
