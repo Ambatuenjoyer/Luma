@@ -147,7 +147,8 @@ impl Command {
     }
 }
 
-pub async fn execute(core: &Core, command: Command) -> Value {
+/// `hand`: somebody asks for it right now, and not a rule.
+pub async fn execute(core: &Core, command: Command, hand: bool) -> Value {
     let (name, _, _, _) = command.op.info();
     if !command.valid() {
         return json!({"status":"failed","error":"invalid_parameters_or_confirmation"});
@@ -159,12 +160,13 @@ pub async fn execute(core: &Core, command: Command) -> Value {
         return json!({"status":"failed","error":"busy"});
     };
     let execution = core.executions.fetch_add(1, Ordering::Relaxed) + 1;
-    let request = serde_json::to_value(&command).unwrap();
+    let mut request = serde_json::to_value(&command).unwrap();
     let mut started = request.clone();
     started["execution"] = json!(execution);
     core.change("command.started", started.clone(), |s| {
         s["requested"] = started
     });
+    request["hand"] = json!(hand);
     let deadline=Duration::from_millis(command.op.timeout_ms());
     let mut result = match tokio::time::timeout(deadline,async {
         if command.op.output() {displays::execute(core.clone(),command).await}

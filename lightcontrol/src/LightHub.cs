@@ -169,7 +169,8 @@ namespace GoveeDreamView
 
         // ---- requests from the pipe -------------------------------------------------------
 
-        public Dictionary<string, object> Handle(Dictionary<string, object> q)
+        /// `hand`: somebody does this right now. What Luma does by itself, for a game or at a time of day, is not.
+        public Dictionary<string, object> Handle(Dictionary<string, object> q, bool hand = false)
         {
             var op = Str(q, "op");
             if (op.StartsWith("setup") && q.TryGetValue("id", out var about) && about is string page && (page.StartsWith("devices") || page.StartsWith("displays") || page.StartsWith("server") || page.StartsWith("rules")))
@@ -177,7 +178,9 @@ namespace GoveeDreamView
             if (op.StartsWith("setup")) return (Settings ?? throw new InvalidOperationException("Settings are not available.")).Handle(q); // not under the lock: it may wait for a file
             if (op.StartsWith("effect") && op != "effect.all" || op == "event") return Effects(op, q);
             lock (_gate)
+            try
             {
+                _hand = hand;
                 switch (op)
                 {
                     case "list": break;
@@ -190,6 +193,7 @@ namespace GoveeDreamView
                     case "match": // one colour on every moving light, to compare them by eye. It ends by itself.
                         _stream?.Compare(Str(q, "color") == "" ? null : Hex(Str(q, "color")));
                         break;
+                    case "again": _hand = false; Again(new[] { Str(q, "id") }); break;
                     case "remove":
                     {
                         var light = Find(Str(q, "id"));
@@ -257,6 +261,36 @@ namespace GoveeDreamView
                 if (DateTime.UtcNow - _lastRefresh > TimeSpan.FromSeconds(2)) Refresh();
                 return Describe();
             }
+            finally { _hand = false; }
+        }
+
+        // ---- set by hand ------------------------------------------------------------------
+        // An automation of Home Assistant may be at work on a lamp. Luma Server ends its run when it hears that somebody has set
+        // the lamp here. One last step of it can come in between, so the lamp then gets once more what was chosen.
+
+        private sealed class Hand { public long At; public LightLook Look; }
+        private readonly Dictionary<string, Hand> _hands = new Dictionary<string, Hand>();
+        private bool _hand;
+        private void Chosen(LightDevice d, LightLook want)
+        {
+            if (_hand) _hands[d.Id] = new Hand { At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Look = want.Copy() };
+            else if (_hands.TryGetValue(d.Id, out var h)) h.Look = null; // Luma has gone on to something else
+        }
+        /// When which lamp was last set by hand, in ms since 1970.
+        public Dictionary<string, long> Hands { get { lock (_gate) return _hands.ToDictionary(h => h.Key, h => h.Value.At); } }
+        public void Again(IEnumerable<string> ids)
+        {
+            lock (_gate)
+                foreach (var id in ids)
+                {
+                    var d = _store.Devices.FirstOrDefault(x => x.Id == id);
+                    if (d == null || !_hands.TryGetValue(id, out var h) || h.Look == null) continue;
+                    var look = h.Look.Copy();
+                    d.Look = With(d.Look, l => l.On = false); // so that everything is sent, also what seems to be there
+                    _stream?.Rearm(id);
+                    Apply(d, look);
+                    h.Look = look.Copy();
+                }
         }
 
         // Once at the start: lights that showed an effect or the screen go on with it.
@@ -393,6 +427,7 @@ namespace GoveeDreamView
                 _later.Change(2000, Timeout.Infinite); // not on every step of a slider
                 return;
             }
+            Chosen(d, want);
             if (!want.On) want.Ambient = false;
             if (want.Ambient) want.Effect = "";
             if (_stream == null) want.Ambient = false;

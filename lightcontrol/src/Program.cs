@@ -175,7 +175,7 @@ namespace GoveeDreamView
             _scripts = new ScriptHost(Config.DataDirectory, new[] { System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WhirlwindFX", "Effects") },
                 () => ScreenCapture.Open(_cfg.HdrWhiteNits), EventServer.Port);
             _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.HdrWhiteNits), usb: _usb, scripts: _scripts);
-            _rearm = new System.Threading.Timer(_ => _stream.Rearm(false));
+            _rearm = new System.Threading.Timer(_ => _stream.Rearm(all: false));
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), stream: _stream, usb: _usb, scripts: _scripts);
             _hub.Owned = () => _ui.Post(_ => GuardMouse(), null);
             _hub.Settings = new LightSettings(this, OledScreen.Offered);

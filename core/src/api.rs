@@ -243,7 +243,7 @@ async fn command(
         // The last chance to say what this PC looked like. It does not keep it awake for long.
         let _ = tokio::time::timeout(Duration::from_millis(1500), server::say_goodbye(&core)).await;
     }
-    Json(commands::execute(&core, cmd).await).into_response()
+    Json(commands::execute(&core, cmd, true).await).into_response()
 }
 
 async fn stream(

@@ -22,7 +22,7 @@ namespace GoveeDreamView
 
         public LumaPipe(LightHub hub, string name = DefaultName)
         {
-            _answer = q => hub.Handle(q); _name = name;
+            _answer = q => hub.Handle(q, true); _name = name; // Luma's panel, so a person
             for (int i = 0; i < 2; i++) new Thread(Serve) { IsBackground = true, Name = "luma-pipe" }.Start();
         }
 

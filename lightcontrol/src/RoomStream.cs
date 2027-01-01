@@ -90,7 +90,7 @@ namespace GoveeDreamView
         }
 
         // After sleep a light has left the stream mode, without saying so.
-        public void Rearm(bool all = true) { lock (_gate) foreach (var t in _targets.Values) if (all || !t.Taken) { t.Armed = 0; t.Taken = false; t.Started = _clock.ElapsedMilliseconds; } }
+        public void Rearm(string id = null, bool all = true) { lock (_gate) foreach (var t in _targets.Values.Where(t => (id == null || t.Id == id) && (all || !t.Taken))) { t.Armed = 0; t.Taken = false; t.Started = _clock.ElapsedMilliseconds; } }
         public void Taken(string id, bool yes) { lock (_gate) if (_targets.TryGetValue(id, out var t)) t.Taken = yes; }
 
         // How long a light has been getting its colours without a break, in ms.
