@@ -67,6 +67,9 @@ jobs:
       - name: Games menu
         shell: powershell
         run: tests\games.ps1
+      - name: Steam's icon in the taskbar
+        shell: powershell
+        run: tests\steam_pin.ps1
       - name: Bars and fullscreen windows
         shell: powershell
         run: tests\bars.ps1

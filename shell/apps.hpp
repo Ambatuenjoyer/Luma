@@ -50,6 +50,13 @@ class Apps {
     }
     a.launch = parse;
   }
+  // Steam's windows belong to a helper that opens nothing when started by itself: the program is steam.exe, folders above.
+  static bool steam(std::wstring& path) {
+    auto at = path.find(L"\\bin\\cef\\");
+    if (at == std::wstring::npos || !lower(path).ends_with(L"\\steamwebhelper.exe")) return false;
+    path.replace(at, std::wstring::npos, L"\\steam.exe");
+    return true;
+  }
   static void identify(HWND w, std::wstring& id, std::wstring& path) {
     com_ptr<IPropertyStore> store;
     if (SUCCEEDED(SHGetPropertyStoreForWindow(w, IID_PPV_ARGS(store.put())))) id = app_id(store.get());
@@ -59,7 +66,7 @@ class Apps {
     if (!p) return;
     wchar_t s[1024];
     DWORD n = 1024;
-    if (QueryFullProcessImageNameW(p, 0, s, &n)) path = lower(s);
+    if (QueryFullProcessImageNameW(p, 0, s, &n)) { path = lower(s); steam(path); }
     UINT32 m = 1024;
     if (id.empty() && !GetApplicationUserModelId(p, &m, s)) id = lower(s);
     CloseHandle(p);
@@ -303,6 +310,7 @@ class Apps {
       if (f.size() != 4 || f[3].empty()) continue;
       App a;
       a.pinned = true; a.name = f[0]; a.path = f[1]; a.id = f[2]; a.launch = f[3];
+      if (steam(a.path)) { a.launch = a.path; a.name = L"Steam"; } // Pinned before Luma knew about the helper.
       dress(a);
       apps.push_back(std::move(a));
     }
@@ -339,6 +347,7 @@ class Apps {
         a.id = id; a.path = path;
         if (!id.empty()) describe(a, L"shell:AppsFolder\\" + id);
         if (a.launch.empty() && !path.empty()) { a.name.clear(); describe(a, path); }
+        if (path.ends_with(L"\\steam.exe")) a.name = L"Steam"; // Not "steam.exe".
         if (a.name.empty()) a.name = std::filesystem::path(path).stem();
         dress(a);
         apps.push_back(std::move(a));
