@@ -1,0 +1,42 @@
+name: Try the emulator
+on:
+  push:
+    branches: [claude/project-thread-261ue9]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tablet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [swiftshader_indirect, swangle_indirect]
+        round: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Luma tablet
+          run-id: 53180480542
+          github-token: ${{ github.token }}
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          image='system-images;android-36;google_apis;x86_64'
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          (yes || true) | "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd -n tablet -k "$image"
+          printf 'hw.lcd.width=2560\nhw.lcd.height=1600\nhw.lcd.density=360\nhw.keyboard=yes\nhw.ramSize=3072\nhw.initialOrientation=landscape\n' >> "$ANDROID_AVD_HOME/tablet.avd/config.ini"
+          ulimit -c unlimited; echo '/tmp/core.%e.%p' | sudo tee /proc/sys/kernel/core_pattern
+          nohup sh -c '"$0/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot -gpu ${{ matrix.gpu }}; echo "emulator ended with $?"' "$ANDROID_HOME" > emulator.log 2>&1 &
+          timeout 400 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { cat emulator.log; exit 1; }
+      - run: python3 -u tests/tablet.py Luma-Tablet.apk
+      - if: failure()
+        run: |
+          tail -n 15 emulator.log; "$ANDROID_HOME/emulator/emulator" -version | head -2; sudo dmesg | tail -n 8; ls -la /tmp/core* || true
+          core=$(ls /tmp/core* 2>/dev/null | head -1)
+          if [ -n "$core" ]; then sudo apt-get install -y gdb > /dev/null; exe=$(ls "$ANDROID_HOME"/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless); gdb -batch -ex 'info threads' -ex bt "$exe" "$core" 2>&1 | grep -v "^\[New\|^warning" | tail -n 60; fi
