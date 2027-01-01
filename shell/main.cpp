@@ -2640,7 +2640,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
       {L"Terminal", line(L"windowsterminal"), 0, 0, 0, 1.2e8}, {L"File Explorer", line(L"microsoft.windows.explorer"), 0, 0, 0, 2.4e8}, {L"Notepad", line(L"windowsnotepad"), 0, 0, -1, 6e7}, {L"Photos", line(L"windows.photos"), 0, 0, 0, 1.9e8}, {L"A program with a rather long name in the list", AnyApp, 0, 0, 0, 5e7}};
     a.apps = a.now;
     double hours[] = {14.2, 9.6, 5.1, 3.3, 1.2, .8, .4, .2, .1, .01};
-    for (size_t i = 0; i < a.apps.size(); i++) { a.apps[i].seconds = hours[i] * 3600; a.apps[i].front = false; }
+    for (size_t i = 0; i < a.apps.size(); i++) { a.apps[i].seconds = hours[i] * 3600; a.apps[i].visible = i == 2 ? -1 : hours[i] * 3600 * (i == 1 ? 3.1 : 1.4); a.apps[i].front = false; }
     panel(L"activity-now");
     auto curve = [](int n, double fps) { std::vector<Rate> out; for (int i = 0; i < n; i++) { double f = fps + 9 * std::sin(i * .35) + 5 * std::sin(i * 1.7) - (i > n * .6 && i < n * .7 ? 38 : 0); out.push_back({f, f * .72 - 4, std::to_wstring(i / 2) + L" min in"}); } return out; };
     a.live.title = L"Sample game"; a.live.seconds = 4980; a.live.fps = 117; a.live.average = 121; a.live.low = 84; a.live.frames = curve(60, 120);
@@ -2653,7 +2653,7 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     a.tab = 1; panel(L"activity-apps");
     auto seven = a.daily;
     a.daily.clear(); a.days = 30; for (int i = 0; i < 30; i++) a.daily.push_back({std::to_wstring(i + 1), all[i % 7] * 3600, play[i % 7] * 3600}); panel(L"activity-month");
-    a.daily = {seven[1]}; a.days = 1; panel(L"activity-today"); a.daily = seven; a.days = 7;
+    a.daily = {seven[1]}; a.days = 1; a.visible_since = L"05:10"; panel(L"activity-today"); a.visible_since = L""; a.daily = seven; a.days = 7;
     a.gaming = {31, 86, 71, 17.2e9, 7.4e9}; a.other = {7, 6, 44, 9.8e9, 1.6e9}; a.peak = {83, 99, 78, 22.1e9, 9.6e9};
     for (int i = 0; i < 168; i++) { // A week in hours, with nights and a game in the evening.
       int h = i % 24; bool on = h >= 9 && i < 163, play = on && h >= 19 && h < 23 && i / 24 != 3;

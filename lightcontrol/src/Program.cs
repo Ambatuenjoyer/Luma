@@ -184,6 +184,9 @@ namespace GoveeDreamView
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
             _display = new DisplayState();
             _display.Changed += on => _oled.Sleep(!on);
+#if LUMA_AGENT
+            _display.Changed += _agent.Activity.Screens;
+#endif
 
             GuardMouse();
             _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };

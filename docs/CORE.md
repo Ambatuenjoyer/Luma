@@ -228,7 +228,8 @@ An entry says that something differs, not why. A new graphics setting lowers the
 | `hardware` | As in `state.hardware` |
 | `play` | The running game: `fps`, `average`, `low` and `recent`, or null |
 | `daily` | Seconds in front per day, and how much of it in games |
-| `apps` | Time in front per app, with average load |
+| `apps` | Per app: `seconds` in front, `visible` seconds on a screen, and average load |
+| `visible_since` | When the recording of `visible` began if that was later than the span, else null |
 | `trend` | The PC as a whole over these days, in steps of `step` ms: 10 minutes for one day, an hour up to 7, six hours up to 31, then a day. Each of `points` has the average and, as `cpu_high` and so on, the highest minute of `cpu`, `gpu`, `temperature`, `memory` and `vram`, and `games`, the share of the time with a game running. `gaming` and `other` have the same for all of it together |
 | `games`, `game`, `plays`, `frames` | Games, the chosen one, its last 20 sessions, and the course of the latest with frame rates |
 | `unusual` | What differed, newest first, with `text`, `value`, `usual`, and `open` while it goes on |
@@ -248,6 +249,8 @@ The graphics card is judged as a whole too: five minutes at 80% load or more and
 
 - Core compares the versions of the graphics driver, Windows and the installed Steam games with those it saw last. What it finds on its first run is the starting point, not an update. Games from other shops are not covered.
 - Crashes and programs that stopped answering come from Windows' Application log, and the PC going off without shutting down from its System log. A blue screen looks the same as a power cut there.
+
+`seconds` counts while a window of the app is the active one, and stops after ten minutes without mouse or keyboard, unless a program keeps the screen on. `visible` also counts while it is only to be seen: on any screen, with at least an eighth of the window not covered by others, while the PC is unlocked and its screens are on, and for up to thirty minutes without mouse or keyboard. Minimized windows, other desktops and programs in the tray do not count. `visible` is null when it was not recorded, or not from the beginning. Agent looks only at where windows are, not at their titles or contents.
 
 `GET /activity/recap?week=1` is one week from Monday, 0 the current one, up to 10: time and games per day and of the week before, the most used games and apps, crashes, updates, and in `changed` games whose frame rate differs since an update of the driver, Windows or the game itself. That says when it changed, not that the update is the cause.
 

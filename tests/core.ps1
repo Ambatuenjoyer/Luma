@@ -372,10 +372,10 @@ function Wait-Game($name) {
     "game: $($now.game), playing: $($now.playing | ConvertTo-Json -Compress), front: $($now.front | ConvertTo-Json -Compress)" | Out-Host
     $now
 }
-function Start-Copy($path) {
+function Start-Copy($path,$left=40) {
     New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
     Copy-Item "$play\LumaTestGame.exe" $path
-    Start-Process $path -PassThru
+    Start-Process $path "$left" -PassThru
 }
 $listed="HKCU:\System\GameConfigStore\Children\luma-test"
 $open=@()
@@ -389,9 +389,10 @@ try {
     Assert-True ($now.game -eq 'LumaFirst' -and $now.front.app -eq 'lumatool') 'a tool in front is no game'
     New-Item $listed -Force | Out-Null
     Set-ItemProperty $listed MatchedExeFullPath "$env:USERPROFILE\luma-elsewhere\LumaSecond.exe"
-    $open+=Start-Copy "$env:USERPROFILE\luma-elsewhere\LumaSecond.exe"
+    $open+=Start-Copy "$env:USERPROFILE\luma-elsewhere\LumaSecond.exe" 540
     $now=Wait-Game 'LumaSecond'
     Assert-True ($now.game -eq 'LumaSecond') 'another game in front takes over'
+    Start-Sleep 15
     Stop-Process $open[2]
     $now=Wait-Game 'LumaFirst'
     Assert-True ($now.game -eq 'LumaFirst') 'the first game again'
@@ -403,6 +404,12 @@ try {
 }
 $now=Wait-Game ''
 Assert-True ($null -eq $now.game -and $null -eq $now.playing) 'no game any more'
+$seen=Invoke-RestMethod "$base/activity/report?days=1" -Headers $owner
+$seen.apps | Where-Object {$_.app -like 'luma*'} | ForEach-Object {"$($_.app): $($_.seconds) s in front, $($_.visible) s on screen"}
+$tool=$seen.apps | Where-Object {$_.app -eq 'lumatool'}
+$first=$seen.apps | Where-Object {$_.app -eq 'lumafirst'}
+Assert-True ($seen.visible_since -and $tool.visible -ge $tool.seconds+8) 'a program beside the one in front counts as on screen'
+Assert-True ($null -ne $first.visible -and $first.visible -le $first.seconds+8) 'a covered one does not'
 # Reconnect to a real Agent after an outage, with Desktop and Core still up.
 $coreId = (Get-Process luma-core).Id
 Stop-ScheduledTask -TaskName 'Luma Agent'

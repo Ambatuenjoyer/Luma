@@ -185,10 +185,11 @@ class ActivityFeed {
     for (auto v : each(all, L"apps")) {
       auto o = v.GetObject();
       Used u{word(o, L"title"), nullptr, number(o, L"seconds"), number(o, L"cpu"), number(o, L"gpu"), number(o, L"memory")};
-      u.game = yes(o, L"game");
+      u.game = yes(o, L"game"); u.visible = number(o, L"visible");
       u.glyph = glyph(word(o, L"app"), u.title, u.game);
       a.apps.push_back(std::move(u));
     }
+    if (double since = number(all, L"visible_since"); since > 0) { auto t = clock(since, 0); a.visible_since = a.days > 1 ? t.day + L", " + t.hour : t.hour; }
     for (auto v : each(all, L"games")) {
       auto o = v.GetObject();
       a.games.push_back({word(o, L"app"), word(o, L"title"), when(number(o, L"last")), number(o, L"seconds"), number(o, L"fps"), int(number(o, L"sessions"))});
@@ -398,12 +399,13 @@ inline void Painter::activity(Model const& m) {
   }
   if (a.tab == 0) activity_now(a); else if (a.tab == 1) activity_apps(a); else if (a.tab == 2) activity_games(a); else if (a.tab == 4) activity_history(a); else if (a.tab == 5) activity_week(a); else activity_performance(a);
 }
-inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time) {
+inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time, std::wstring const& note) {
   float x = r.right - 18, step = 32, y = r.top + 34;
   struct Column { wchar_t const* name; float width; };
   for (auto [name, width] : {Column{L"Memory", 76}, {L"Graphics", 72}, {L"Processor", 76}}) { c.text(name, {x - width, r.top + 6, x, r.top + 32}, Align::Right, .5f, false, -2); x -= width; }
+  if (time) { c.text(L"On screen", {x - 92, r.top + 6, x, r.top + 32}, Align::Right, .5f, false, -2); x -= 92; }
   float edge = x;
-  c.text(time ? L"Time in front, and average load" : L"Running now", {r.left + 18, r.top + 6, r.left + 260, r.top + 32}, Align::Left, .5f, false, -2);
+  c.text(!time ? L"Running now" : L"Active time" + (note.empty() ? L"" : L" \u00B7 on screen counted since " + note), {r.left + 18, r.top + 6, edge - 100, r.top + 32}, Align::Left, .5f, false, -2);
   if (all.empty()) c.text(L"Nothing measured yet", {r.left, r.top + 60, r.right, r.top + 90}, Align::Center, .5f, false, -1);
   double longest = 1;
   for (auto& u : all) longest = (std::max)(longest, u.seconds);
@@ -421,7 +423,8 @@ inline void Painter::used_rows(std::vector<Used> const& all, int from, int rows,
     x = r.right - 18;
     c.text(u.memory < 0 ? L"\u2013" : bytes(u.memory), {x - 76, y, x, y + step - 2}, Align::Right, .8f, false, -1); x -= 76;
     c.text(figure(u.gpu, L"%"), {x - 72, y, x, y + step - 2}, Align::Right, u.gpu >= 1 ? 1 : .5f, false, -1); x -= 72;
-    c.text(figure(u.cpu, L"%"), {x - 76, y, x, y + step - 2}, Align::Right, u.cpu >= 1 ? 1 : .5f, false, -1);
+    c.text(figure(u.cpu, L"%"), {x - 76, y, x, y + step - 2}, Align::Right, u.cpu >= 1 ? 1 : .5f, false, -1); x -= 76;
+    if (time) c.text(u.visible < 0 ? L"\u2013" : spell(u.visible), {x - 92, y, x, y + step - 2}, Align::Right, .8f, false, -1);
   }
   track(r.right - 6, r.top + 36, r.bottom - 8, rows, int(all.size()), from);
 }
@@ -684,7 +687,7 @@ inline void Painter::activity_apps(Activity const& a) {
     if (split < w - 3) c.layer({x + split + (split > 3 ? 1 : 0), 136, x + w, 164}, 4, total > 0 ? .4f : .12f);
   } else if (n) workdays(a.daily, {256, 80, W - 18, 222}, n <= 7 ? 1 : 5);
   plate({0, 258, W, H});
-  used_rows(a.apps, scrolled, activity_rows(a), {0, 258, W, H}, true);
+  used_rows(a.apps, scrolled, activity_rows(a), {0, 258, W, H}, true, a.visible_since);
 }
 inline void Painter::frame_note(Activity const& a, Rect r) {
   float y = (r.top + r.bottom) / 2;

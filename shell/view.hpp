@@ -61,7 +61,7 @@ struct Weather {
   std::vector<Hour> hours;
 };
 // Filled in activity.hpp. Numbers below zero are not known.
-struct Used { std::wstring title; wchar_t const* glyph = nullptr; double seconds = 0, cpu = -1, gpu = -1, memory = -1; bool front = false, game = false; };
+struct Used { std::wstring title; wchar_t const* glyph = nullptr; double seconds = 0, cpu = -1, gpu = -1, memory = -1; bool front = false, game = false; double visible = -1; }; // visible: seconds on a screen
 struct Rate { double fps = -1, low = -1; std::wstring when; };
 struct Played { std::wstring app, title, when; double seconds = 0, fps = -1; int sessions = 0; };
 struct Play { std::wstring when; double seconds = 0, fps = -1, low = -1, gpu = -1, heat = -1; };
@@ -98,6 +98,7 @@ struct Activity {
   std::wstring fps, game; // fps: ready, denied, missing or failed; game: the one shown
   double cpu = -1, gpu = -1, heat = -1, memory = -1, memory_all = -1, vram = -1, vram_all = -1;
   std::vector<Used> now, apps;
+  std::wstring visible_since; // set if the time on a screen was not recorded over the whole span
   std::vector<Workday> daily;
   std::vector<Played> games;
   std::vector<Play> plays;
@@ -852,7 +853,7 @@ class Painter {
   void activity_games(Activity const& a);
   void activity_history(Activity const& a); void activity_week(Activity const& a);
   void workdays(std::vector<Workday> const& all, Rect r, int every);
-  void used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time);
+  void used_rows(std::vector<Used> const& all, int from, int rows, Rect r, bool time, std::wstring const& note = {});
   void activity_performance(Activity const& a);
   struct Curve { unsigned rgb; std::vector<double> values; };
   int plot(std::vector<Curve> const& all, Rect r, float top, float step, float label, wchar_t const* unit);
