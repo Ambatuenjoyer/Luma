@@ -180,6 +180,25 @@ class ScreensTest {
         rule.onNodeWithText("Deckenlicht").performClick(); rule.mainClock.advanceTimeBy(500); snap("lights-effects")
         rule.onNodeWithText("White").performClick(); rule.mainClock.advanceTimeBy(500); snap("lights-white")
     }
+    @Test fun lightsAdjust() {
+        val hub = lit()
+        fun show(text: String) { hub.lights.effect = effect("2A:11:C5:32:32:36:72:4F", Json.parseToJsonElement(text)) }
+        show("""{"effect":"html:a","name":"Aurora","own":false,"error":"","missing":[],"settings":[
+            {"key":"speed","label":"Speed","type":"number","min":1,"max":20,"values":[],"value":8},{"key":"glow","label":"Glow","type":"number","min":0,"max":1,"values":[],"value":0.4},
+            {"key":"tint","label":"Color","type":"color","min":0,"max":100,"values":[],"value":"#25B7EF"},{"key":"mode","label":"Direction","type":"combobox","min":0,"max":100,"values":["Left","Right","Both"],"value":"Right"},
+            {"key":"wrap","label":"Mirror","type":"boolean","min":0,"max":100,"values":[],"value":true}]}""")
+        picture("lights-adjust") { LightsScreen(hub) }
+        rule.onNodeWithText("Deckenlicht").performClick(); rule.mainClock.advanceTimeBy(500)
+        rule.onNodeWithText("Adjust").performClick(); rule.mainClock.advanceTimeBy(500); snap("lights-adjust")
+        rule.onNodeWithText("Use the shared settings again").assertDoesNotExist()
+        rule.onNodeWithText("Left").performClick(); rule.mainClock.advanceTimeBy(100)
+        assertEquals("Left", hub.lights.effect!!.settings.first { it.key == "mode" }.value.text)
+        assertEquals("a change makes them this lamp's own", true, hub.lights.effect!!.own)
+    }
+    @Test fun stepsOfASetting() {
+        fun of(min: Double, max: Double) = Setting("a", "A", "number", min, max, emptyList(), null)
+        assertEquals("10", of(1.0, 20.0).at(.49f).toString()); assertEquals("0.5", of(0.0, 1.0).at(.51f).toString()); assertEquals("20", of(1.0, 20.0).at(1f).toString())
+    }
     @Test fun lightsWithoutThePc() {
         picture("lights-away") { LightsScreen(lit(Status.Offline)) }
         rule.onNodeWithText("H61C3").assertExists(); rule.onNodeWithText("Effects").assertDoesNotExist(); rule.onNodeWithText("Movie night").assertDoesNotExist()

@@ -119,7 +119,17 @@ namespace GoveeDreamView
                     case "lighting.set":
                         var change = new Dictionary<string, object>((Dictionary<string, object>)q["light"]) { ["id"] = id };
                         change["op"] = "set";
-                        try { return new { lights = Lamps(hub.Handle(change, true)) }; }
+                        bool settings = change.TryGetValue("settings", out var values), shared = change.TryGetValue("shared", out var common) && common is true;
+                        change.Remove("settings"); change.Remove("shared");
+                        try
+                        {
+                            if (change.Count > 2) hub.Handle(change, true);
+                            if (settings || shared) LampEffect.Set(hub, id, values as Dictionary<string, object>, shared);
+                            return new { lights = Lamps(hub.Handle(new Dictionary<string, object> { ["op"] = "list" })) };
+                        }
+                        catch (ArgumentException) { return new { error = "unknown_light_or_effect" }; }
+                    case "lighting.effect":
+                        try { return LampEffect.Describe(hub, id); }
                         catch (ArgumentException) { return new { error = "unknown_light_or_effect" }; }
                     case "lighting.again": // an automation that was in the way has ended
                         hub.Again(((System.Collections.IEnumerable)q["ids"]).Cast<string>());

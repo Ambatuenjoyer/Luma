@@ -36,6 +36,22 @@ pub struct Light {
     pub effect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ambient: Option<bool>,
+    /// Settings of the effect it shows then, for this lamp alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Map<String, Value>>,
+    /// Gives up this lamp's own settings of the effect for those it shares with the others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+}
+
+/// What a setting can be: a number, a switch, a short text, or a few colours.
+fn plain(v: &Value) -> bool {
+    match v {
+        Value::Bool(_) | Value::Number(_) => true,
+        Value::String(s) => s.len() <= 200 && !s.chars().any(char::is_control),
+        Value::Array(a) => a.len() <= 8 && a.iter().all(|c| c.as_str().is_some_and(|c| c.len() <= 9)),
+        _ => false,
+    }
 }
 
 impl Light {
@@ -45,6 +61,7 @@ impl Light {
             && self.kelvin.is_none_or(|v| (2000..=9000).contains(&v))
             && self.color.as_deref().is_none_or(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))
             && self.effect.as_deref().is_none_or(|e| e.len() <= 256 && !e.chars().any(char::is_control))
+            && self.settings.as_ref().is_none_or(|s| (1..=60).contains(&s.len()) && s.iter().all(|(k, v)| (1..=64).contains(&k.len()) && plain(v)))
     }
 }
 
@@ -139,12 +156,16 @@ impl Command {
             && self.id.as_deref().is_none_or(|id|match self.op {
                 Op::Audio=>!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control),
                 // A lamp's own name for itself, such as "1F:80:C5:32:32:36:72:4E" or "usb:apex".
-                Op::Light=>(1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()),
+                Op::Light=>lamp(id),
                 Op::Display|Op::Bind|Op::Clear|Op::Save|Op::Delete=>valid_profile(id),
                 _=>valid_id(id)
             })
             && (!danger || self.confirm)
     }
+}
+
+pub fn lamp(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// `hand`: somebody asks for it right now, and not a rule.
@@ -231,10 +252,11 @@ fn rejects_shell_paths_and_unconfirmed_power() {
 #[test]
 fn a_lamp_takes_known_changes_only() {
     let set = |id: &str, light: Value| serde_json::from_value::<Command>(json!({"op":"lighting.set","id":id,"light":light})).is_ok_and(|c| c.valid());
-    for light in [json!({"on":false}), json!({"brightness":1}), json!({"color":"#ff8000"}), json!({"kelvin":2700}), json!({"effect":"html:Rain & fog.html"}), json!({"ambient":true})] {
+    for light in [json!({"on":false}), json!({"brightness":1}), json!({"color":"#ff8000"}), json!({"kelvin":2700}), json!({"effect":"html:Rain & fog.html"}), json!({"ambient":true}),
+                  json!({"settings":{"speed":40,"palette":["#FF0000"],"wrap":true,"mode":"Left"}}), json!({"shared":true})] {
         assert!(set("1F:80:C5:32:32:36:72:4E", light));
     }
-    for light in [json!({}), json!({"brightness":0}), json!({"color":"#ff80é"}), json!({"color":"red"}), json!({"kelvin":100}), json!({"own":false}), Value::Null] {
+    for light in [json!({}), json!({"brightness":0}), json!({"color":"#ff80é"}), json!({"color":"red"}), json!({"kelvin":100}), json!({"own":false}), json!({"shared":false}), json!({"settings":{}}), json!({"settings":{"a":{"b":1}}}), json!({"settings":{"a":null}}), Value::Null] {
         assert!(!set("usb:apex", light));
     }
     assert!(!set("", json!({"on":true})));

@@ -117,6 +117,27 @@ try {
     Wait-Lamp {param($l) $l.on -and $l.brightness -eq 70 -and $l.color -eq '#FF8000'} 'and the lamp shows it'
     Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{effect='breathe'}}).status -eq 'ok') 'starts an effect'
     Wait-Lamp {param($l) $l.effect -eq 'breathe'} 'which the state names'
+    $set=Invoke-RestMethod "$base/lights/$id/effect" -Headers $owner
+    Assert-True (($set.settings.key -join ',') -eq 'palette,speed') 'says what can be set about it'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{settings=@{speed=90;palette=@('#FF0000','#0000FF')}}}).status -eq 'ok') 'sets it for this lamp'
+    $set=(Invoke-RestMethod "$base/lights/$id/effect" -Headers $owner).settings
+    Assert-True ($set[1].value -eq 90 -and ($set[0].value -join ',') -eq '#FF0000,#0000FF') 'and keeps it'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{settings=@{area='Left'}}}).error -eq 'unknown_light_or_effect') 'but nothing the effect does not have'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{ambient=$true}}).status -eq 'ok') 'follows the screen'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{settings=@{area='Left'}}}).status -eq 'ok') 'from its left side'
+    Assert-True ((Invoke-RestMethod "$base/lights/$id/effect" -Headers $owner).settings[0].value -eq 'Left') 'which it says'
+    Expect-Code 404 {Invoke-RestMethod "$base/lights/nothere/effect" -Headers $owner}
+    $file=Join-Path $env:TEMP 'ci-glow.html'
+    '<html><head><title>CI glow</title><meta property="size" label="Size" type="number" min="1" max="20" default="5"></head><body><canvas id="c"></canvas></body></html>'|Set-Content $file -Encoding ascii
+    [void](Ask-Pages @{op='effect.import';path=$file})
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{effect='html:ci-glow.html'}}).status -eq 'ok') 'an HTML effect'
+    $set=Invoke-RestMethod "$base/lights/$id/effect" -Headers $owner
+    Assert-True (!$set.own -and $set.name -eq 'CI glow' -and $set.settings[0].value -eq 5) 'starts with the settings all lamps share'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{settings=@{size=12}}}).status -eq 'ok') 'gets its own for this lamp'
+    $set=Invoke-RestMethod "$base/lights/$id/effect" -Headers $owner
+    Assert-True ($set.own -and $set.settings[0].value -eq 12 -and (Ask-Pages @{op='effect.info';id='ci-glow.html'}).settings[0].value -eq 5) 'and leaves the others theirs'
+    Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{shared=$true}}).status -eq 'ok') 'goes back to the shared ones'
+    Assert-True (!(Invoke-RestMethod "$base/lights/$id/effect" -Headers $owner).own) 'and says so'
     Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{on=$false}}).status -eq 'ok') 'switches it off'
     Assert-True ((Send-Json commands @{op='lighting.set';id=$id;light=@{effect='html:none'}}).error -eq 'unknown_light_or_effect') 'unknown effect rejected'
     [void](Ask-Pages @{op='remove';id=$id})

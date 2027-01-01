@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.PlatformTextStyle
@@ -143,30 +145,47 @@ fun Bar(part: Float, color: Color, modifier: Modifier = Modifier, height: Dp = 6
     if (part > 0) drawRoundRect(color, size = Size((size.width * part.coerceIn(0f, 1f)).coerceAtLeast(size.height), size.height), cornerRadius = round)
 }
 
+/**
+ * Follows one finger from where it lands, and says null once it is gone. In a list ([calm]) it has to move sideways or only tap:
+ * up and down scrolls the list and must not change what the finger happened to land on.
+ */
+fun Modifier.finger(on: Boolean, calm: Boolean, at: (Offset?) -> Unit) = pointerInput(on, calm) {
+    if (on) awaitEachGesture {
+        val down = awaitFirstDown()
+        if (calm) {
+            val moved = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+            if (moved == null) {
+                currentEvent.changes.firstOrNull { it.id == down.id }?.takeIf { !it.pressed && !it.isConsumed }?.let { at(it.position); at(null) }
+                return@awaitEachGesture
+            }
+            at(moved.position)
+        } else at(down.position)
+        while (true) {
+            val next = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            if (!next.pressed) break
+            at(next.position)
+            next.consume()
+        }
+        at(null)
+    }
+}
+
 /** A slider that is as wide as it looks and as high as a finger. */
 @Composable
-fun Slide(value: Float, label: String, modifier: Modifier = Modifier, on: Boolean = true, change: (Float) -> Unit) {
+fun Slide(value: Float, label: String, modifier: Modifier = Modifier, on: Boolean = true, calm: Boolean = false, change: (Float) -> Unit) {
     var held by remember { mutableStateOf<Float?>(null) }
+    var wide by remember { mutableStateOf(1) }
+    val inset = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.toPx() }
     val shown = held ?: value
     val send by rememberUpdatedState(change)
     Canvas(modifier.height(48.dp).semantics {
         contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
         setProgress { send(it.coerceIn(0f, 1f)); true }
-    }.pointerInput(on) {
-        if (on) awaitEachGesture {
-            fun at(x: Float) = ((x - 12.dp.toPx()) / (size.width - 24.dp.toPx())).coerceIn(0f, 1f)
-            val down = awaitFirstDown()
-            held = at(down.position.x); send(held!!)
-            while (true) {
-                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) break
-                val next = at(change.position.x)
-                if (next != held) { held = next; send(next) }
-                change.consume()
-            }
-            held = null
-        }
+    }.onSizeChanged { wide = it.width }.finger(on, calm) { p ->
+        val next = p?.let { ((it.x - inset) / (wide - 2 * inset)).coerceIn(0f, 1f) }
+        if (next != null && next != held) send(next)
+        held = next
     }) {
         val edge = 12.dp.toPx(); val x = edge + (size.width - 2 * edge) * shown; val y = center.y; val thick = 5.dp.toPx()
         drawLine(Lifted, Offset(edge, y), Offset(size.width - edge, y), thick, StrokeCap.Round)
