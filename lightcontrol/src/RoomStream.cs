@@ -33,7 +33,9 @@ namespace GoveeDreamView
             public LightLook Look;
             public int Sent = -1;            // brightness last sent
             public long Started, LastPlain = -1000;
-            public int Armed;
+            public int Armed; public bool Taken; // the light itself said that it is on and takes the stream
+            public string Show; public double[] From; public long FromAt, FadeAt; // what it showed before the last change
+            public byte[] Out;
             public long SentAt = -100000, Steady; // last colours that went out; since when without a break
             public double[] Now;
             public byte[] Last;
@@ -55,9 +57,11 @@ namespace GoveeDreamView
 
         public RoomStream(Func<Config> cfg, Func<Config, IScreen> open, int port = 4003, UsbLights usb = null, ScriptHost scripts = null) { _cfg = cfg; _open = open; _port = port; _usb = usb; _scripts = scripts; }
 
+        public double Depth => _cfg().SamplingDepth;
         public bool Has(string id) { lock (_gate) return _targets.ContainsKey(id); }
 
-        public void Set(LightDevice d, LightLook look)
+        // `streams`: the light still takes the stream, as after a restart of this program. To begin anew would make it blink.
+        public void Set(LightDevice d, LightLook look, bool streams = false, int brightness = -1)
         {
             lock (_gate)
             {
@@ -67,6 +71,7 @@ namespace GoveeDreamView
                     var usb = _usb?.Find(d.Id);
                     if (d.Usb && usb == null) return;
                     _targets[d.Id] = t = new Target { Id = d.Id, Ip = d.Ip, Usb = usb, Client = usb != null ? null : new GoveeClient(d.Ip, _port), Started = _clock.ElapsedMilliseconds };
+                    if (streams && usb == null) { t.Armed = 3; t.Taken = true; t.Sent = brightness; t.SentAt = t.Steady = _clock.ElapsedMilliseconds; }
                 }
                 t.Place = d.Place?.ToArray() ?? t.Usb?.Place; t.Gain = d.Gain?.ToArray(); t.Vivid = d.Vivid;
                 t.Area = d.Area; t.Split = d.Split; t.Segments = d.Count; t.Flip = d.Flip; t.Look = look;
@@ -86,7 +91,8 @@ namespace GoveeDreamView
         }
 
         // After sleep a light has left the stream mode, without saying so.
-        public void Rearm(string id = null) { lock (_gate) foreach (var t in _targets.Values.Where(t => id == null || t.Id == id)) { t.Armed = 0; t.Started = _clock.ElapsedMilliseconds; } }
+        public void Rearm(string id = null, bool all = true) { lock (_gate) foreach (var t in _targets.Values.Where(t => (id == null || t.Id == id) && (all || !t.Taken))) { t.Armed = 0; t.Taken = false; t.Started = _clock.ElapsedMilliseconds; } }
+        public void Taken(string id, bool yes) { lock (_gate) if (_targets.TryGetValue(id, out var t)) t.Taken = yes; }
 
         // How long a light has been getting its colours without a break, in ms.
         public long Steady(string id)
@@ -101,9 +107,10 @@ namespace GoveeDreamView
         // For a minute the last segment is red and the others are blue, to see whether their number is right.
         public void Count(string id) { lock (_gate) if (_targets.TryGetValue(id, out var t)) t.CountUntil = _clock.ElapsedMilliseconds + 60000; }
 
-        public void Remove(string id)
+        // `leave` = false: only falls silent, so that somebody else can go on without a blink.
+        public void Remove(string id, bool leave = true)
         {
-            lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); Leave(t); }
+            lock (_gate) if (_targets.TryGetValue(id, out var t)) { _targets.Remove(id); if (leave || t.Client == null) Leave(t); else t.Client.Dispose(); }
         }
 
         private static void Leave(Target t) { if (t.Usb != null) { t.Usb.Release(); return; } if (t.Split) t.Client.Deactivate(); t.Client.Dispose(); }
@@ -165,9 +172,10 @@ namespace GoveeDreamView
             // Commands sent while a light is still switching on get lost, so say it again shortly after.
             if (t.Armed < 3 && age >= t.Armed * 1500)
             {
-                t.Client.Power(true);
+                // Once it has answered that it takes the stream, more of it would only make it blink.
+                if (!t.Taken) t.Client.Power(true);
                 t.Client.SetBrightness(t.Look.Brightness);
-                if (t.Split) { Thread.Sleep(100); t.Client.EnterStream(); } // sent at once, it is dropped
+                if (t.Split && !t.Taken) { Thread.Sleep(100); t.Client.EnterStream(); } // sent at once, it is dropped
                 t.Sent = t.Look.Brightness; t.Armed++; t.Last = null; t.SentAt = t.Steady = now;
             }
             if (t.Sent != t.Look.Brightness) { t.Client.SetBrightness(t.Look.Brightness); t.Sent = t.Look.Brightness; }
@@ -179,13 +187,14 @@ namespace GoveeDreamView
             else if (t.Look.Effect.StartsWith(ScriptMark))
             {
                 var drawn = Drawn(t);
-                if (drawn == null) return;
+                if (drawn == null) { Changed(t, now); Hold(t, now); return; }
                 Picture(t, cfg, drawn, 0, n, want, false);
             }
             else if (!t.Look.Ambient) Effect(t, Enumerable.Range(0, n).Select(i => (double)(t.Flip ? n - 1 - i : i) / n).ToArray(), now / 1000.0, want);
             else if (screen == null) return;
             else Picture(t, cfg, screen, inset, n, want, true);
             Tune(t, want);
+            if (!Blend(t, want, now)) { Hold(t, now); return; }
 
             if (t.Now == null || t.Now.Length != want.Length) t.Now = want;
             else
@@ -199,11 +208,44 @@ namespace GoveeDreamView
                 if (now < t.CountUntil) for (int i = 0; i < n; i++) { rgb[i * 3] = (byte)(i == n - 1 ? 255 : 0); rgb[i * 3 + 1] = 0; rgb[i * 3 + 2] = (byte)(i < n - 1 ? 90 : 0); }
                 // Without colours for a while (no network, an effect that hung) it may have left the stream mode.
                 if (now - t.SentAt > 10000) { t.Client.EnterStream(); t.Steady = now; }
-                t.Client.SendColors(rgb, n); t.SentAt = now; return;
+                t.Client.SendColors(t.Out = rgb, n); t.SentAt = now; return;
             }
             if (t.Last != null && Math.Abs(t.Last[0] - rgb[0]) + Math.Abs(t.Last[1] - rgb[1]) + Math.Abs(t.Last[2] - rgb[2]) < 4) return;
             t.Client.SetColor(rgb[0], rgb[1], rgb[2]);
             t.Last = rgb; t.LastPlain = now;
+        }
+
+        // ---- from one effect to the next ---------------------------------------------------
+        // A new effect takes a moment to draw, and may begin with black. Until then the light keeps what it showed, and
+        // then turns into the new one: a gap or a jump looks like a blink.
+
+        private static void Changed(Target t, long now)
+        {
+            var show = !t.Look.On ? null : t.Look.Ambient ? "screen" : t.Look.Effect;
+            if (t.Show == show) return;
+            t.From = t.Show != null && show != null ? t.Now?.ToArray() : null;
+            t.Show = show; t.FromAt = now; t.FadeAt = 0;
+        }
+        // Returns false while the old colours should stay.
+        private static bool Blend(Target t, double[] want, long now)
+        {
+            Changed(t, now);
+            if (t.From == null) return true;
+            if (t.From.Length != want.Length) { t.From = null; return true; }
+            if (t.FadeAt == 0)
+            {
+                if (want.Max() < 8 && t.From.Max() >= 8 && now - t.FromAt < 3000) return false;
+                t.FadeAt = now;
+            }
+            double k = (now - t.FadeAt) / 600.0;
+            if (k >= 1) { t.From = null; return true; }
+            for (int i = 0; i < want.Length; i++) want[i] = t.From[i] * (1 - k) + want[i] * k;
+            return true;
+        }
+        private static void Hold(Target t, long now)
+        {
+            if (!t.Split || t.Out == null) return;
+            t.Client.SendColors(t.Out, t.Out.Length / 3); t.SentAt = now;
         }
 
         public const string ScriptMark = "html:";
@@ -219,7 +261,7 @@ namespace GoveeDreamView
             if (!look.On || Same(want)) { }
             else if (script || look.Ambient)
             {
-                if (from == null) return;
+                if (from == null) { Changed(t, now); return; }
                 var one = new byte[3]; var p = t.Place; double wide = 1 - 2 * inset;
                 if (script) { inset = 0; wide = 1; }
                 for (int i = 0; i < n; i++)
@@ -237,6 +279,7 @@ namespace GoveeDreamView
             }
             for (int i = 0; i < want.Length; i++) want[i] *= look.Brightness / 100.0;
             Tune(t, want);
+            if (!Blend(t, want, now)) return;
             if (look.Ambient && look.On && t.Now != null) for (int i = 0; i < want.Length; i++) want[i] = t.Now[i] * cfg.Smoothing + want[i] * (1 - cfg.Smoothing);
             t.Now = want;
             var rgb = want.Select(v => (byte)Math.Max(0, Math.Min(255, v))).ToArray();
@@ -320,7 +363,7 @@ namespace GoveeDreamView
         public void Dispose()
         {
             Thread w;
-            lock (_gate) { _stop = true; w = _worker; foreach (var t in _targets.Values) try { Leave(t); } catch { } _targets.Clear(); }
+            lock (_gate) { _stop = true; w = _worker; foreach (var t in _targets.Values) try { if (t.Usb == null) t.Client.Dispose(); else Leave(t); } catch { } _targets.Clear(); } // a lamp keeps the last colours, and goes on from there when Luma has updated itself
             w?.Join(1000);
         }
     }

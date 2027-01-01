@@ -10,6 +10,7 @@ OWNER, CODE = sys.argv[1], '0123456789ABCDEFGHJK'
 LUMA = pathlib.Path(os.environ['LOCALAPPDATA'], 'Luma')
 LIGHTS = LUMA.parent / 'GoveeDreamView'
 copies, tokens = [], set()
+held, plans, pages = [], [], {} # when this PC said that it drives its lamps, what they show, and its effects
 
 
 def check(ok, what):
@@ -50,6 +51,15 @@ def serve():
                 return 409, {'error': 'still_another_pc'}
             if path.startswith('/v1/backups/'):
                 return 200, copies[int(path.rsplit('/')[-1])]
+            if path == '/v1/lamps':
+                if self.command == 'PUT':
+                    plans.append(body)
+                    return 200, {'missing': [e['sha'] for e in body['effects'] if e['sha'] not in pages]}
+                held.append((time.time(), self.command))
+                return (200, {'changed': [], 'empty': not plans}) if self.command == 'POST' else (204, None)
+            if path.startswith('/v1/lamps/pages/'):
+                pages[path.rsplit('/')[-1]] = body['html']
+                return 204, None
             if path == '/v1/insights':
                 return 200, {'findings': []}
             return (200, {}) if path == '/v1/sync' else (204, None)
@@ -119,7 +129,10 @@ def put(path, text):
 
 check(ask('GET', 'setup')[1]['error'] == 'no_server', 'no copies without a server')
 dock, tool, scripts = LUMA / 'dock.txt', LUMA / 'plugins' / 'ci.json', LUMA / 'core' / 'scripts.json'
-own = {p: p.read_bytes() if p.exists() else None for p in (dock, tool, scripts)}
+lamps, effect = LIGHTS / 'lights.json', LIGHTS / 'effects' / 'ci-lamp.html'
+own = {p: p.read_bytes() if p.exists() else None for p in (dock, tool, scripts, lamps, effect)}
+put(effect, '<title>CI lamp</title><canvas></canvas>')
+put(lamps, json.dumps({'Devices': [{'Id': '1F:80:C5:32:32:36:61:C3', 'Ip': '127.0.0.9', 'Sku': 'H61C3', 'Name': 'CI lamp', 'Icon': 'strip', 'Split': True, 'Look': {'On': True, 'Effect': 'wave'}}]}))
 check(ask('PUT', 'server', {'address': serve(), 'code': CODE})[0] == 204, 'connected')
 try:
     wait('the first copy is made by itself', lambda: copies)
@@ -139,6 +152,15 @@ try:
     restore(number, False)
     check(lights.exists() and b'Fps=7' not in lights.read_bytes(), 'the settings of the lights are back')
     check(not tool.exists() and not scripts.exists(), 'programs only when asked for')
+    # Agent has just read the lamp.
+    wait('Core says that it drives the lamps', lambda: held)
+    plan = wait('and what they show', lambda: next((p for p in reversed(plans) if p['lamps']), None))
+    check([(l['name'], l['look']['effect'], l['segments']) for l in plan['lamps']] == [('CI lamp', 'wave', 10)], 'the lamp with its effect')
+    sha = next(e['sha'] for e in plan['effects'] if e['name'] == 'CI lamp')
+    wait('the effect arrives', lambda: sha in pages)
+    check(hashlib.sha256(pages[sha].encode()).hexdigest() == sha and 'path' not in json.dumps([list(e) for e in plan['effects']]), 'whole, and without its place on this PC')
+    at = len(held)
+    wait('it says so again and again', lambda: len(held) >= at + 2, 20)
     check(len(copies) > number + 1, 'what was there is a copy as well')
     restore(number, True)
     check(tool.exists() and scripts.exists(), 'now with the programs')

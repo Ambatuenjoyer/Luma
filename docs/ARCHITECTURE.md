@@ -157,6 +157,8 @@ Events arrive over the pipe or as `POST /canvas/event` on `127.0.0.1:16034`, the
 
 A Govee light does not say how many segments it has either. `GoveeModels.cs` holds the counts known by model, 10 is assumed for the rest, and the settings can change it (`segments`). A light that is new here starts out with segments. If it does not say during its first effect that it takes the stream, Luma goes on with one colour for the whole light.
 
+A light must not blink, so its stream is begun once: the commands are repeated only until the light answers that it takes them (`RoomStream.Taken`). Between two effects it keeps the old colours until the new effect draws something, then fades over 0.6 s. When the Agent ends, the lights stay in the stream with their last colours, and after an update it goes on from there.
+
 `OledScreen.cs` plays a GIF on the Apex Pro TKL's own screen (wired, third generation): 128x40 dots, on or off, at most 20 pictures a second, dark while the monitors are off. A GIF of another shape is stretched to the screen; the settings can show all of it with black beside it, or cut off its edges. **Lighting, Settings, Keyboard screen** and the page of the keyboard's light have the button to choose one; it is copied to `%LOCALAPPDATA%\GoveeDreamView\oled.gif`. Without one, `lightcontrol/oled.gif` plays. SteelSeries GG is not needed; while it runs, both write to that screen. Only nightly offers the GIF: `OledScreen.Offered` reads the channel in `version.json`.
 
 Home Assistant would belong behind the same protocol.

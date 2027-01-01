@@ -44,6 +44,7 @@ namespace GoveeDreamView
         public int Vivid { get; set; } = 100;    // colour strength in percent, for lights that look pale or too strong
         [ScriptIgnore] public bool Usb => Id.StartsWith("usb:");
         [ScriptIgnore] public DateTime Seen;     // last answer from the device
+        [ScriptIgnore] public DateTime Streams;  // when it last said that it takes the stream
         [ScriptIgnore] public DateTime Touched;  // last command: a status sent before it must not undo it
     }
 
@@ -100,8 +101,15 @@ namespace GoveeDreamView
             _file = file; _controlPort = controlPort; _replyPort = replyPort; _scan = fixedIps == null; _stream = stream;
             _look = new Timer(_ =>
             {
+                var before = _ticked; _ticked = DateTime.UtcNow;
                 if (!Monitor.TryEnter(_gate, 200)) return;
-                try { if (_store.Devices.Any(d => !d.Usb && Moving(d))) Refresh(false); } finally { Monitor.Exit(_gate); }
+                try
+                {
+                    Share(before);
+                    if (_store.Devices.Any(d => !d.Usb && Moving(d))) Refresh(false);
+                    if (DateTime.UtcNow < _soon) _look.Change(400, 5000); // just started: does it take the stream?
+                }
+                finally { Monitor.Exit(_gate); }
             }, null, Timeout.Infinite, Timeout.Infinite);
             _store = Load(file);
             _store.Removed ??= new List<LightDevice>();
@@ -126,8 +134,11 @@ namespace GoveeDreamView
                 if (d.Own) _stream?.Set(d, d.Look); // these keep nothing themselves, so they go on where they were
             }
             _store.Before = null;
+            _go = new Timer(_ => { lock (_gate) if (_mine) GoOn(); });
             _look.Change(5000, 5000);
+            if (_again.Count > 0) Refresh(false); // a light may still be in the stream from before
         }
+        private DateTime _soon;
 
         private static Store Load(string file)
         {
@@ -143,6 +154,9 @@ namespace GoveeDreamView
 
         private void Save()
         {
+            // What still waits to go on is what the light should show, and not what it shows meanwhile.
+            var shown = _store.Devices.ToDictionary(d => d, d => d.Look);
+            foreach (var d in _store.Devices) d.Look = Wanted(d);
             try { Files.Write(_file, new JavaScriptSerializer().Serialize(_store), 300); _unsaved = false; }
             catch (Exception ex)
             {
@@ -150,6 +164,7 @@ namespace GoveeDreamView
                 _unsaved = true;
                 try { _later.Change(2000, Timeout.Infinite); } catch (ObjectDisposedException) { }
             }
+            finally { foreach (var d in shown) d.Key.Look = d.Value; }
         }
         private bool _unsaved;
 
@@ -185,6 +200,8 @@ namespace GoveeDreamView
                     case "match": // one colour on every moving light, to compare them by eye. It ends by itself.
                         _stream?.Compare(Str(q, "color") == "" ? null : Hex(Str(q, "color")));
                         break;
+                    case "lamps.plan": return Plan();
+                    case "lamps.take": Take(q); break;
                     case "again": _hand = false; Again(new[] { Str(q, "id") }); break;
                     case "remove":
                     {
@@ -285,21 +302,115 @@ namespace GoveeDreamView
                 }
         }
 
-        // Once at the start: lights that showed an effect or the screen go on with it.
-        public void Resume()
+        // ---- shared with Luma Server ------------------------------------------------------
+        // The server goes on with the effects of the lamps on the network while this PC is away. A lamp cannot tell two senders
+        // apart. So nothing is sent to them from here until Luma Core has asked the server to stop, see core/src/lamps.rs.
+        // What is set here meanwhile waits in _again.
+
+        private const int PatienceSeconds = 20; // without Core nobody asks the server, and the lamps should work all the same
+        private bool _mine = true, _shared, _leased, _started, _orphan;
+        private DateTime _closed, _heard, _ticked = DateTime.UtcNow;
+        private readonly HashSet<string> _asked = new HashSet<string>(); // set here while closed: that wins over what was set at the server
+        private readonly Timer _go;
+        public bool Shared { set { lock (_gate) { _shared = value; if (value) Close(); } } }
+
+        private void Close(bool orphan = false)
+        {
+            _closed = DateTime.UtcNow; _orphan = orphan;
+            if (!_mine) return;
+            _mine = _leased = false; _asked.Clear();
+            foreach (var d in _store.Devices.Where(d => !d.Usb && Moving(d)))
+            {
+                _again[d.Id] = d.Look.Copy();
+                _stream.Remove(d.Id, false); _watch.Remove(d.Id); d.Streams = DateTime.MinValue;
+            }
+        }
+        /// The PC goes to sleep, or has just woken up.
+        public void Away() { lock (_gate) if (_shared) Close(); }
+
+        private void Open(bool leased)
+        {
+            _leased = leased; _heard = DateTime.UtcNow;
+            if (_mine) return;
+            _mine = true; _orphan = false;
+            if (!_started) return;
+            Refresh(false); // a lamp that still takes the stream goes on without a blink
+            _go.Change(900, Timeout.Infinite);
+        }
+
+        private void Share(DateTime before)
+        {
+            if (!_shared) return;
+            var now = DateTime.UtcNow;
+            // This PC has slept without saying so, long enough for the server to begin.
+            if (now - before > TimeSpan.FromSeconds(18)) Close();
+            else if (_mine && _leased && now - _heard > TimeSpan.FromSeconds(15)) { Log.Write("Luma Core is silent, the lamps are left to the server"); Close(true); }
+            else if (!_mine && !_orphan && now - _closed > TimeSpan.FromSeconds(PatienceSeconds)) { Log.Write("Nobody has asked the server, the lamps go on"); Open(false); }
+        }
+
+        /// From Core, every few seconds. Tells it whether the lamps wait for it, and what to compare to see that the plan is another.
+        public object Heard()
         {
             lock (_gate)
             {
-                foreach (var d in _store.Devices)
-                {
-                    if (!_again.TryGetValue(d.Id, out var look)) continue;
-                    bool effect = !string.IsNullOrEmpty(look.Effect);
-                    if (effect && look.Effect.StartsWith(RoomStream.ScriptMark) && (_scripts == null || !_scripts.Has(look.Effect.Substring(RoomStream.ScriptMark.Length)))) continue;
-                    Log.Write(d.Sku + ": goes on with " + (effect ? look.Effect : "the screen"));
-                    Apply(d, look);
-                }
-                _again.Clear();
+                _heard = DateTime.UtcNow;
+                var lamps = Lamps();
+                return new { open = _mine, count = lamps.Count, plan = new JavaScriptSerializer().Serialize(lamps).GetHashCode() + "." + (_scripts?.Version ?? 0) };
             }
+        }
+
+        // What the server needs to go on with the lamps. During a game that is what they showed before.
+        private List<object> Lamps() => _store.Devices.Where(d => !d.Usb).Select(d =>
+        {
+            var l = _store.Before != null && _store.Before.TryGetValue(d.Id, out var before) ? before : Wanted(d);
+            return (object)new Dictionary<string, object>
+            {
+                ["id"] = d.Id, ["name"] = d.Name, ["ip"] = d.Ip, ["segments"] = d.Count, ["split"] = d.Split, ["flip"] = d.Flip, ["area"] = d.Area, ["depth"] = _stream?.Depth ?? .2,
+                ["place"] = d.Place, ["gain"] = d.Gain, ["vivid"] = d.Vivid,
+                ["look"] = new { on = l.On, brightness = l.Brightness, color = l.Color, kelvin = l.Kelvin, effect = l.Effect ?? "", palette = l.Palette ?? new List<string>(), speed = l.Speed }
+            };
+        }).ToList();
+        private Dictionary<string, object> Plan() => new Dictionary<string, object> { ["lamps"] = Lamps(), ["effects"] = _scripts?.Plan(RoomStream.ScriptMark) ?? new List<object>() };
+
+        // The lamps are ours again. `changed` are those that were set at the server since.
+        private void Take(Dictionary<string, object> q)
+        {
+            if (!_mine && q.TryGetValue("changed", out var list) && list is System.Collections.IEnumerable all)
+                foreach (var c in all.OfType<Dictionary<string, object>>())
+                {
+                    var d = _store.Devices.FirstOrDefault(x => x.Id == Str(c, "id") && !x.Usb);
+                    if (d == null || _asked.Contains(d.Id) || !(c["look"] is Dictionary<string, object> set)) continue;
+                    var look = Wanted(d).Copy(); look.Ambient = false;
+                    try { Edit(look, set.Where(s => s.Key != "on" && s.Key != "kelvin").ToDictionary(s => s.Key, s => s.Value)); }
+                    catch (ArgumentException ex) { Log.Write("From the server: " + ex.Message); continue; }
+                    look.On = Bool(set, "on");
+                    Log.Write(d.Sku + ": was set at the server, " + (look.On && look.Effect != "" ? look.Effect : "no effect"));
+                    if (look.Effect.StartsWith(RoomStream.ScriptMark)) _scripts.Take(look.Effect.Substring(RoomStream.ScriptMark.Length), d.Id, c.TryGetValue("own", out var own) ? own as Dictionary<string, object> : null);
+                    if (_store.Before != null && _store.Before.ContainsKey(d.Id)) _store.Before[d.Id] = look;
+                    else if (look.On && look.Effect != "") _again[d.Id] = look;
+                    else { _again.Remove(d.Id); d.Look.Effect = ""; d.Look.Ambient = false; } // its colour it tells itself
+                    _dirty = true;
+                }
+            Open(Bool(q, "leased"));
+            _later.Change(2000, Timeout.Infinite);
+        }
+
+        private LightLook Wanted(LightDevice d) => _again.TryGetValue(d.Id, out var look) ? look : d.Look;
+
+        // Once at the start: lights that showed an effect or the screen go on with it.
+        public void Resume() { lock (_gate) { _started = true; if (_mine) GoOn(); } }
+        private void GoOn()
+        {
+            foreach (var d in _store.Devices)
+            {
+                if (!_again.TryGetValue(d.Id, out var look)) continue;
+                bool effect = !string.IsNullOrEmpty(look.Effect);
+                if (effect && look.Effect.StartsWith(RoomStream.ScriptMark) && (_scripts == null || !_scripts.Has(look.Effect.Substring(RoomStream.ScriptMark.Length)))) continue;
+                if (effect || look.Ambient) Log.Write(d.Sku + ": goes on with " + (effect ? look.Effect : "the screen"));
+                else d.Look = With(d.Look, l => l.On = false); // so that everything is sent, whatever the server did
+                Apply(d, look);
+            }
+            _again.Clear();
         }
 
         // Called when a game starts (its name) and when it has closed (null).
@@ -320,7 +431,7 @@ namespace GoveeDreamView
                     Log.Write("Game closed, lights go back");
                     // A light the person changed during the game keeps that.
                     foreach (var d in _store.Devices)
-                        if (_store.Before.TryGetValue(d.Id, out var was) && d.Look.On && d.Look.Effect == RoomStream.ScriptMark + _store.GameEffect) Apply(d, was);
+                        if (_store.Before.TryGetValue(d.Id, out var was) && Wanted(d).On && Wanted(d).Effect == RoomStream.ScriptMark + _store.GameEffect) Apply(d, was);
                     _store.Before = null;
                 }
                 else return;
@@ -363,7 +474,7 @@ namespace GoveeDreamView
             if (q.ContainsKey("vivid")) { d.Vivid = Range(q, "vivid", 0, 200); meta = true; }
             if (q.ContainsKey("gain") || q.ContainsKey("vivid")) _stream?.Compare(_stream.Comparing);
             if (meta && _stream != null && _stream.Has(d.Id)) _stream.Set(d, d.Look);
-            var look = d.Look.Copy();
+            var look = Wanted(d).Copy();
             if (Edit(look, q)) { Apply(d, look); _dirty = true; }
             if (meta) Save();
         }
@@ -406,8 +517,21 @@ namespace GoveeDreamView
         // Brings one light to `want`, sending only what differs.
         private void Apply(LightDevice d, LightLook want)
         {
+            if (!d.Usb && !_mine)
+            {
+                if (_orphan && _hand) Open(false); // somebody sits here, and Core does not come back
+                else
+                {
+                    Chosen(d, want);
+                    if (!want.On) want.Ambient = false;
+                    if (want.Ambient) want.Effect = "";
+                    _again[d.Id] = want; _asked.Add(d.Id);
+                    _later.Change(2000, Timeout.Infinite);
+                    return;
+                }
+            }
             var now = d.Look;
-            _watch.Remove(d.Id);
+            _watch.Remove(d.Id); _again.Remove(d.Id);
             if (d.Usb)
             {
                 if (!want.On) want.Ambient = false;
@@ -425,8 +549,18 @@ namespace GoveeDreamView
             if (_stream == null) want.Ambient = false;
             bool move = _stream != null && want.On && (want.Ambient || !string.IsNullOrEmpty(want.Effect));
             bool moved = _stream != null && _stream.Has(d.Id);
-            if (moved && !move) _stream.Remove(d.Id);
-            if (move) _stream.Set(d, want);
+            if (moved && !move) { _stream.Remove(d.Id); d.Streams = DateTime.MinValue; }
+            else if (!move && d.Streams != DateTime.MinValue)
+            {
+                // Still in the stream from before a restart. There it would miss a plain command now and then.
+                try { using (var c = new GoveeClient(d.Ip, _controlPort)) c.Deactivate(); } catch (Exception ex) { Log.Write("Light " + d.Sku + ": " + ex.Message); }
+                d.Streams = DateTime.MinValue; moved = true;
+            }
+            if (move)
+            {
+                _stream.Set(d, want, d.Split && now.On && DateTime.UtcNow - d.Streams < TimeSpan.FromSeconds(10), now.Brightness);
+                if (!moved) { _soon = DateTime.UtcNow.AddSeconds(3); _look.Change(700, 5000); }
+            }
             else if (!want.On) Send(d, "turn", "{\"value\":0}");
             else
             {
@@ -448,7 +582,7 @@ namespace GoveeDreamView
             // A light that is unplugged right now keeps what the scene already knew about it.
             foreach (var d in _store.Devices.Where(d => Online(d) && (!d.Usb || d.Own))) s.Lights[d.Id] = Live(d);
         }
-        private LightLook Live(LightDevice d) => With(d.Look, l => { l.Ambient = Following(d); l.On |= l.Ambient; });
+        private LightLook Live(LightDevice d) => _again.ContainsKey(d.Id) ? Wanted(d).Copy() : With(d.Look, l => { l.Ambient = Following(d); l.On |= l.Ambient; });
         private bool Moving(LightDevice d) => _stream != null && _stream.Has(d.Id);
 
         private void Send(LightDevice d, string cmd, string data)
@@ -465,7 +599,7 @@ namespace GoveeDreamView
                 ["id"] = d.Id, ["name"] = d.Name, ["model"] = d.Sku, ["icon"] = d.Icon, ["online"] = Online(d),
                 ["area"] = d.Area, ["split"] = d.Split, ["segments"] = d.Count, ["flip"] = d.Flip, ["usb"] = d.Usb, ["own"] = d.Own, ["screen"] = Settings?.Screen == true && d.Id == OledScreen.Keyboard, ["busy"] = _usb?.Find(d.Id)?.Busy ?? "",
                 ["place"] = d.Place ?? _usb?.Find(d.Id)?.Place.ToList(), ["gain"] = d.Gain ?? new List<double> { 1, 1, 1 }, ["vivid"] = d.Vivid,
-                ["look"] = Show(d.Look, Following(d))
+                ["look"] = _again.ContainsKey(d.Id) ? Show(Wanted(d), Wanted(d).Ambient) : Show(d.Look, Following(d))
             }).ToList(),
             ["open"] = _store.Scenes.Where(s => s.Id == _open).SelectMany(s => s.Lights).ToDictionary(l => l.Key, l => (object)Show(l.Value, l.Value.Ambient)),
             ["scenes"] = _store.Scenes.Select(s => new Dictionary<string, object> { ["id"] = s.Id, ["name"] = s.Name }).ToList(),
@@ -531,7 +665,7 @@ namespace GoveeDreamView
                 }
                 List<string> ips; HashSet<string> moving;
                 if (!Monitor.TryEnter(_gate, 200)) return;
-                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); moving = new HashSet<string>(_store.Devices.Where(d => !d.Usb && d.Split && Moving(d)).Select(d => d.Ip)); } finally { Monitor.Exit(_gate); }
+                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); moving = new HashSet<string>(_store.Devices.Where(d => !d.Usb && d.Split).Select(d => d.Ip)); } finally { Monitor.Exit(_gate); }
                 foreach (var ip in ips) { Ask(sock, ip); if (moving.Contains(ip)) Ask(sock, ip, "status"); }
                 var buf = new byte[8192];
                 var end = DateTime.UtcNow.AddMilliseconds(scan ? 1500 : 700);
@@ -590,7 +724,13 @@ namespace GoveeDreamView
                 var light = _store.Devices.FirstOrDefault(x => x.Ip == ip);
                 if (light == null) return false;
                 light.Seen = DateTime.UtcNow;
-                if (mode) { if (Moving(light)) Streams(light, Str(data, "pt")); return false; }
+                if (mode)
+                {
+                    bool takes = Str(data, "pt") == "uwABsgEJ" && (!data.TryGetValue("onOff", out var lit) || Convert.ToInt32(lit) == 1);
+                    light.Streams = takes && light.Touched.AddSeconds(1.5) < asked ? DateTime.UtcNow : DateTime.MinValue;
+                    if (Moving(light)) { if (light.Touched.AddSeconds(.3) < asked) _stream.Taken(light.Id, takes); Streams(light, Str(data, "pt")); }
+                    return false;
+                }
                 // Lights report a new state a moment late; do not let the slider jump back.
                 if (light.Touched.AddSeconds(1.5) > asked) return false;
                 var look = light.Look.Copy();
@@ -692,6 +832,6 @@ namespace GoveeDreamView
             if (s.Length == 0) return fallback ?? throw new ArgumentException("A name is needed.");
             return s.Length > 32 ? s.Substring(0, 32) : s;
         }
-        public void Dispose() { _look.Dispose(); _later.Dispose(); lock (_gate) if (_store.Devices.Any(d => d.Own)) Save(); _send.Dispose(); }
+        public void Dispose() { _look.Dispose(); _go.Dispose(); _later.Dispose(); lock (_gate) if (_store.Devices.Any(d => d.Own)) Save(); _send.Dispose(); }
     }
 }

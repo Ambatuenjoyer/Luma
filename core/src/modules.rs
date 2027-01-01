@@ -38,7 +38,8 @@ impl Module {
             Self::Hardware => hardware::watch(core).await,
             Self::Playback => playback::watch(core).await,
             Self::Frames => frames::watch(core).await,
-            Self::Server => server::watch(core).await,
+            // Lamps are handed over every few seconds, whatever else is being sent.
+            Self::Server => tokio::select! { end = server::watch(core.clone()) => end, end = lamps::watch(core) => end },
             Self::Journal => journal::watch(core).await,
         }
     }

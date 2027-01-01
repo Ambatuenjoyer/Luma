@@ -47,7 +47,7 @@ async fn agent(request: Value) -> Result<Value> {
         }
     };
     check_peer(&pipe)?;
-    let limit = if request["op"] == "outputs.sync" { 256 * 1024 } else { 16384 };
+    let limit = if request["op"] == "outputs.sync" || request["op"] == "lamps.take" { 256 * 1024 } else { 16384 };
     let data = serde_json::to_vec(&request)?;
     ensure!(data.len() <= limit, "oversize request");
     ensure!(pipe.write(&data).await? == data.len(), "short message");
@@ -67,6 +67,7 @@ mod frames;
 mod games;
 mod hardware;
 mod journal;
+mod lamps;
 mod modules;
 mod playback;
 mod remote;
@@ -117,6 +118,7 @@ struct Core {
     remote: Arc<remote::Remote>,
     activity: Arc<activity::Activity>,
     server: Arc<server::Server>,
+    lamps: Arc<lamps::Lamps>,
 }
 
 impl Core {
@@ -286,6 +288,7 @@ impl Core {
                             Err(e) => tracing::warn!(error=%e,"activity storage unavailable"),
                         }
                     }
+                    self.lamps.see(&reply["lamps"]);
                     let set = server::newer(hands.as_ref(), &reply["hands"]);
                     hands = Some(reply["hands"].clone());
                     if !set.is_empty() {
@@ -295,6 +298,7 @@ impl Core {
                     delay = 3;
                 }
                 _ => {
+                    self.lamps.see(&Value::Null);
                     self.unavailable();
                     delay = (delay * 2).min(30);
                 }
@@ -354,6 +358,7 @@ async fn run(root: std::path::PathBuf) -> Result<()> {
         remote,
         activity: Default::default(),
         server: Arc::new(server::Server::load(root.join("server.dpapi"))),
+        lamps: Default::default(),
         owner,
         store,
         events: broadcast::channel(128).0,

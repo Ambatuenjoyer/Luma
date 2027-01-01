@@ -34,7 +34,7 @@ namespace GoveeDreamView
                 using (var stream = new RoomStream(() => plain, _ => new TestScreen(), int.Parse(args[3]), usb, scripts))
                 using (var hub = new LightHub(args[2], int.Parse(args[3]), int.Parse(args[4]), ips, stream, usb, scripts))
                 using (new GameWatch(hub.Game, args[2] + ".game"))
-                using (new LumaPipe(hub, args[1])) { hub.Settings = new LightSettings(new TestSettingsHost(plain), true); hub.Resume(); Thread.Sleep(Timeout.Infinite); }
+                using (new LumaPipe(hub, args[1])) { hub.Shared = Environment.GetEnvironmentVariable("LIGHTCONTROL_TEST_SHARED") != null; hub.Settings = new LightSettings(new TestSettingsHost(plain), true); Thread.Sleep(1500); hub.Resume(); Thread.Sleep(Timeout.Infinite); }
                 return;
             }
 
@@ -175,12 +175,13 @@ namespace GoveeDreamView
             _scripts = new ScriptHost(Config.DataDirectory, new[] { System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WhirlwindFX", "Effects") },
                 () => ScreenCapture.Open(_cfg.HdrWhiteNits), EventServer.Port);
             _stream = new RoomStream(() => _cfg, c => ScreenCapture.Open(c.HdrWhiteNits), usb: _usb, scripts: _scripts);
-            _rearm = new System.Threading.Timer(_ => _stream.Rearm());
+            _rearm = new System.Threading.Timer(_ => _stream.Rearm(all: false));
             _hub = new LightHub(System.IO.Path.Combine(Config.DataDirectory, "lights.json"), stream: _stream, usb: _usb, scripts: _scripts);
             _hub.Owned = () => _ui.Post(_ => GuardMouse(), null);
             _hub.Settings = new LightSettings(this, OledScreen.Offered);
             _pipe = new LumaPipe(_hub);
 #if LUMA_AGENT
+            _hub.Shared = true;
             _agent = new SessionAgent(_hub, _ui);
             _games = new GameWatch(name => {
                 _agent.Activity.GameChanged(name, _games.GamePid);
@@ -206,6 +207,7 @@ namespace GoveeDreamView
         // After sleep a lamp has left the stream mode, without saying so.
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
+            if (e.Mode != PowerModes.StatusChange) _hub.Away();
             if (e.Mode != PowerModes.Resume) return;
             _usb.Reset();
             _stream.Rearm(); _rearm.Change(15000, Timeout.Infinite); // again once the network is back
