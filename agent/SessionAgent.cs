@@ -173,6 +173,7 @@ namespace GoveeDreamView
                         keybd_event(key, 0, 0, UIntPtr.Zero);
                         keybd_event(key, 0, 2, UIntPtr.Zero);
                         return new { requested = true };
+                    case "display.sleep": MonitorsOff.Soon(); return new { requested = true };
                     case "hotkey.press":
                         string refused = Hotkeys.Press(id);
                         return refused == null ? new { requested = true } : (object)new { error = refused };

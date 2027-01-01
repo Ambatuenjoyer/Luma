@@ -13,11 +13,22 @@ pub struct Command {
     pub value: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<Light>,
+    /// Where the screens of a profile should stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<Vec<Spot>>,
     #[serde(default)]
     pub confirm: bool,
     /// Set by Core alone: the owner gave this device the right, so Agent does not ask again.
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spot {
+    pub id: String,
+    pub x: i32,
+    pub y: i32,
 }
 
 /// What to change about a lamp. The rest stays as it is.
@@ -78,7 +89,7 @@ macro_rules! registry {
         }
         pub fn catalog() -> Vec<Value> {
             vec![$(json!({"op":$name,"scope":$scope,"requires_id":$argument,
-                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"requires_light":Op::$kind==Op::Light,"timeout_ms":Op::$kind.timeout_ms()})),+]
+                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"requires_light":Op::$kind==Op::Light,"requires_places":Op::$kind==Op::Arrange,"timeout_ms":Op::$kind.timeout_ms()})),+]
         }
     };
 }
@@ -89,10 +100,13 @@ registry! {
     Clear => ("display.clear_audio","owner",true,false),
     Save => ("display.save","owner",true,false),
     Delete => ("display.delete","owner",true,true),
+    Update => ("display.update","owner",true,false),
+    Arrange => ("display.arrange","owner",true,false),
     Always => ("display.always","owner",true,false),
     Sometimes => ("display.not_always","owner",true,false),
     Restore => ("display.restore","display",false,true),
     Release => ("display.release","display",false,false),
+    Dark => ("display.sleep","display",false,false),
     Audio => ("audio.select","audio",true,false),
     Launch => ("app.launch","apps",true,false),
     Close => ("app.close","apps",true,true),
@@ -126,7 +140,7 @@ pub fn valid_profile(id:&str)->bool {
 
 impl Op {
     pub fn output(self)->bool {
-        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Always|Self::Sometimes|Self::Restore|Self::Release|Self::Audio)
+        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Update|Self::Arrange|Self::Always|Self::Sometimes|Self::Restore|Self::Release|Self::Audio)
     }
 
     /// Commands in different lanes do not wait for each other. A display switch
@@ -141,7 +155,7 @@ impl Op {
 
     fn timeout_ms(self)->u64 {
         if self==Self::Script {return scripts::LONGEST*1000+5000;}
-        if self==Self::Display {100000} else if self.output() {90000} else if self.info().3 {18000} else {4500}
+        if matches!(self,Self::Display|Self::Arrange) {100000} else if self.output() {90000} else if self.info().3 {18000} else {4500}
     }
 }
 
@@ -154,12 +168,15 @@ impl Command {
             && self.value.is_none_or(|v| v<=100)
             && self.light.is_some()==(self.op==Op::Light)
             && self.light.as_ref().is_none_or(|l| l.valid())
+            && self.places.is_some()==(self.op==Op::Arrange)
+            && self.places.as_ref().is_none_or(|p|(1..=16).contains(&p.len())
+                && p.iter().all(|s|valid_id(&s.id) && s.x.unsigned_abs()<=100_000 && s.y.unsigned_abs()<=100_000))
             && self.audio_id.as_deref().is_none_or(|id|!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control))
             && self.id.as_deref().is_none_or(|id|match self.op {
                 Op::Audio=>!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control),
                 // A lamp's own name for itself, such as "1F:80:C5:32:32:36:72:4E" or "usb:apex".
                 Op::Light=>lamp(id),
-                Op::Display|Op::Bind|Op::Clear|Op::Save|Op::Delete=>valid_profile(id),
+                Op::Display|Op::Bind|Op::Clear|Op::Save|Op::Update|Op::Arrange|Op::Delete=>valid_profile(id),
                 _=>valid_id(id)
             })
             && (!danger || self.confirm)
@@ -178,6 +195,7 @@ pub async fn execute(core: &Core, command: Command, hand: bool) -> Value {
     }
     // Two quick taps on a button run one after the other. A long queue does not build up.
     let lane = &core.lanes[command.op.lane()];
+    let about = command.id.clone().filter(|_| command.op.output());
     let wait = Duration::from_millis(if command.op.lane() == 0 { 3000 } else { 0 });
     let Ok(Ok(_permit)) = tokio::time::timeout(wait, lane.acquire()).await else {
         return json!({"status":"failed","error":"busy"});
@@ -214,7 +232,7 @@ pub async fn execute(core: &Core, command: Command, hand: bool) -> Value {
     };
     result["execution"] = json!(execution);
     if result["error"].is_null() {tracing::info!(command=name,status=?result["status"],"command finished");}
-    else {tracing::info!(command=name,status=?result["status"],error=?result["error"],detail=?result["detail"],"command finished");}
+    else {tracing::info!(command=name,?about,status=?result["status"],error=?result["error"],detail=?result["detail"],"command finished");}
     core.change(
         "command.finished",
         json!({"op":name,"outcome":result}),
@@ -243,6 +261,10 @@ fn rejects_shell_paths_and_unconfirmed_power() {
         json!({"op":"volume.set","value":101}),
         json!({"op":"volume.up","value":5}),
         json!({"op":"system.sleep","confirm":true,"approved":true}),
+        json!({"op":"display.arrange","id":"Desk"}),
+        json!({"op":"display.arrange","id":"Desk","places":[]}),
+        json!({"op":"display.arrange","id":"Desk","places":[{"id":"1-2","x":100001,"y":0}]}),
+        json!({"op":"display.apply","id":"Desk","places":[{"id":"1-2","x":0,"y":0}]}),
     ] {
         assert!(!serde_json::from_value::<Command>(v).is_ok_and(|c| c.valid()));
     }
@@ -269,6 +291,8 @@ fn a_lamp_takes_known_changes_only() {
 #[test]
 fn accepts_named_profiles_and_opaque_audio_ids_only_in_the_right_context() {
     for value in [json!({"op":"display.apply","id":"TV Gaming"}),
+                  json!({"op":"display.sleep"}),
+                  json!({"op":"display.arrange","id":"TV Gaming","places":[{"id":"69071-45312","x":-1440,"y":0}]}),
                   json!({"op":"audio.select","id":"{0.0.0.00000000}.{device}"})] {
         assert!(serde_json::from_value::<Command>(value).unwrap().valid());
     }

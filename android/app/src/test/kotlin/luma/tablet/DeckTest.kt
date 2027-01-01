@@ -31,6 +31,7 @@ class DeckTest {
         val seen = Seen(Status.Online, state)
         assertFalse(works(k("lighting.apply", "s"), seen, setOf("lighting"))) // The part that does it is not there.
         assertFalse(works(k("display.apply", "Desk"), seen, setOf("read"))); assertTrue(works(k("display.apply", "Desk"), seen, setOf("display")))
+        assertFalse(works(k("display.sleep"), seen, setOf("display"))) // So is the one that turns the monitors off.
         assertFalse(works(k("volume.mute"), seen.copy(status = Status.Offline), setOf("audio"))); assertTrue(works(k("wake"), seen.copy(status = Status.Offline), emptySet()))
     }
     @Test fun `hotkeys come from the list on the PC`() {
