@@ -24,7 +24,7 @@ namespace GoveeDreamView
         private bool disposed, core = true, wrong;
         private string report = "", conflicts = "", unusable = "";
         private readonly System.Windows.Forms.Timer expiry = new System.Windows.Forms.Timer { Interval=1000 };
-        private string draftOf = "", draft = ""; // where the screens of a profile were dragged to, "id,x,y;id,x,y"
+        private string draftOf = "", draft = ""; // where the screens of a profile, or those that are on, were dragged to, "id,x,y;id,x,y"
         private bool draftSending, draftSaved;
         private void Forget() { draftOf=draft=""; draftSaved=false; }
         private bool pending => ticket != null;
@@ -261,11 +261,17 @@ namespace GoveeDreamView
             return places;
         }
 
-        // The screens of a profile as the shell draws them: "id|x|y|width|height|main|name", at the place they were dragged to.
-        private string[] Screens(Row profile)
+        private const string OnNow="\n"; // in place of the name of a profile, which has no line break
+
+        // The screens that are on, in the form of those of a profile.
+        private Row[] Shown() => Rows(display,"monitors").Where(m=>Known && Flag(m,"active") && Child(m,"position")!=null && Child(m,"resolution")!=null).Select(m=>new Row {
+            ["id"]=TextOf(m,"id"), ["name"]=TextOf(m,"name"), ["main"]=Flag(m,"primary"),
+            ["x"]=Child(m,"position")["x"], ["y"]=Child(m,"position")["y"], ["width"]=Child(m,"resolution")["width"], ["height"]=Child(m,"resolution")["height"] }).ToArray();
+
+        // Screens as the shell draws them: "id|x|y|width|height|main|name", at the place they were dragged to.
+        private string[] Screens(string of,Row[] screens)
         {
-            var screens=Rows(profile,"screens").ToArray();
-            var moved=draft!="" && draftOf==TextOf(profile,"name") ? Places(draft).ToDictionary(p=>TextOf(p,"id")) : null;
+            var moved=draft!="" && draftOf==of ? Places(draft).ToDictionary(p=>TextOf(p,"id")) : null;
             if (moved!=null && (moved.Count!=screens.Length || screens.Any(s=>!moved.ContainsKey(TextOf(s,"id"))))) { Forget(); moved=null; }
             return screens.Select(s=>{
                 var at=moved==null ? s : moved[TextOf(s,"id")];
@@ -285,8 +291,9 @@ namespace GoveeDreamView
             else if (key=="dark_none") SetDark("");
             else if (key=="release") Run("display.release");
             else if (key=="restore") Run("display.restore",null,true);
-            else if (key=="move") { Places(text); draftOf=id.Substring(ArrangePage.Length); draft=text; draftSaved=false; report=""; }
+            else if (key=="move") { Places(text); draftOf=id=="displays" ? OnNow : id.Substring(ArrangePage.Length); draft=text; draftSaved=false; report=""; }
             else if (key=="forget") Forget();
+            else if (key=="arrange" && id=="displays") { var used=TextOf(display,"active"); if (used!="") Run("display.arrange",used,false,null,Places(draft)); else Run("display.move",null,false,null,Places(draft)); }
             else if (key=="arrange") Run("display.arrange",id.Substring(ArrangePage.Length),false,null,Places(draft));
             else if (key=="update") Run("display.update",id.Substring(ProfilePage.Length));
             else if (key=="always") Run("display.always",id.Substring(ScreenPage.Length));
@@ -330,7 +337,7 @@ namespace GoveeDreamView
                 conflicts!="" ? "Shortcuts used by another program:"+conflicts :
                 Flag(display,"recovery_pending") ? "The last change was not finished. Restore the previous layout under Profiles to try again." :
                 id!="displays" ? "" : TextOf(display,"last_error")!="" ? TextOf(display,"last_error") :
-                Active()!="" ? Active()+" is in use." : "The screens are in none of the saved profiles now.";
+                (Active()!="" ? Active()+" is in use." : "In none of the saved profiles.")+(Shown().Length>1 && Live ? " Drag the screens to where they stand." : "");
         }
 
         private static Row Item(string type,string key,string label,object value=null,string hint="") => new Row {
@@ -347,15 +354,18 @@ namespace GoveeDreamView
             if (id=="displays") {
                 title="Displays";
                 var monitors=Rows(display,"monitors").ToArray();
-                // What is on right now, to look at.
-                var now_on=monitors.Where(m=>Known && Flag(m,"active") && Child(m,"position")!=null && Child(m,"resolution")!=null).Select(m=>string.Join("|",TextOf(m,"id"),
-                    TextOf(Child(m,"position"),"x"),TextOf(Child(m,"position"),"y"),TextOf(Child(m,"resolution"),"width"),TextOf(Child(m,"resolution"),"height"),
-                    Flag(m,"primary") ? "1" : "0",TextOf(m,"name"))).ToArray();
-                if (now_on.Length>0) { var canvas=Item("screens","","On now"); canvas["values"]=now_on; rows.Add(canvas); }
+                // What is on right now. Dragged, it can be used at once; a profile in use then keeps it too.
+                var shown=Shown();
+                if (shown.Length>0) {
+                    var canvas=Item("screens",Live && shown.Length>1 ? "move" : "","On now"); canvas["values"]=Screens(OnNow,shown); rows.Add(canvas);
+                    if (Live && draft!="" && draftOf==OnNow) {
+                        rows.Add(Item("button","arrange",TextOf(display,"active")=="" ? "Use this arrangement" : "Use it and save it in "+TextOf(display,"active")));
+                        rows.Add(Item("button","forget","Put them back"));
+                        return rows;
+                    }
+                }
                 int on=monitors.Count(m=>Flag(m,"active")), shortcuts=profiles.Count(p=>TextOf(p,"shortcut")!="");
                 rows.Add(Item("page","displays.profiles","Profiles",null,!Known ? "Not known now" : now!="" ? now+" in use" : profiles.Length==0 ? "None yet" : "None in use"));
-                var used=profiles.FirstOrDefault(p=>TextOf(p,"name")==TextOf(display,"active"));
-                if (used!=null && Rows(used,"screens").Count()>1) rows.Add(Item("page",ArrangePage+TextOf(used,"name"),"Arrange the screens",null,"Drag them to where they stand"));
                 rows.Add(Item("page","displays.monitors","Monitors",null,on+" of "+monitors.Length+" on"));
                 rows.Add(Item("page","displays.sound","Sound output",null,Rows(sound,"devices").Where(d=>TextOf(d,"id")==current).Select(d=>TextOf(d,"name")).FirstOrDefault() ?? "None"));
                 rows.Add(Item("page","displays.shortcuts","Shortcuts",null,unusable!="" ? "Some do not work" : conflicts!="" ? "Some are taken by another program" : !Flag(settings,"profile_hotkeys") ? "Off for the profiles" : shortcuts==1 ? "For 1 profile and monitors off" : shortcuts>1 ? "For "+shortcuts+" profiles and monitors off" : "For turning the monitors off"));
@@ -432,7 +442,7 @@ namespace GoveeDreamView
             if (profile==null) { rows.Add(Item("text","",display==null ? "Not known yet" : "This profile is not there")); return rows; }
             var audio=Child(profile,"audio");
             if (prefix==ArrangePage) {
-                var screens=Screens(profile);
+                var screens=Screens(name,Rows(profile,"screens").ToArray());
                 if (screens.Length==0) { rows.Add(Item("text","","Nothing to arrange")); return rows; }
                 var canvas=Item("screens",Live ? "move" : "","Screens"); canvas["values"]=screens;
                 rows.Add(canvas);

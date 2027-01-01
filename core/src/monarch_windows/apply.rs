@@ -192,30 +192,32 @@ fn commit(
     let apply = SDC_APPLY | SDC_SAVE_TO_DATABASE;
     let failed = |status| ManagerError::Backend(format!("SetDisplayConfig failed: {status}"));
     let mut status = set(paths, modes, apply | flags | SDC_NO_OPTIMIZATION);
-    if status == 0 {
+    if status == 0 && !flags.contains(SDC_ALLOW_CHANGES) {
         return Ok(());
     }
-    log_rejected_plan(status, paths, modes);
-    if status != 31 {
-        return Err(failed(status));
-    }
-    pause(Duration::from_millis(1500));
-    status = set(paths, modes, apply | flags | SDC_ALLOW_CHANGES);
-    diagnostics::log(format!("display_config:apply_adjusted:{status}"));
     if status != 0 {
-        pause(Duration::from_millis(1500));
-        let mut bare = paths.to_vec();
-        for path in &mut bare {
-            super::recovery::clear_modes(path);
-        }
-        status = set(
-            &bare,
-            &[],
-            apply | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
-        );
-        diagnostics::log(format!("display_config:apply_attach_first:{status}"));
-        if status != 0 {
+        log_rejected_plan(status, paths, modes);
+        if status != 31 {
             return Err(failed(status));
+        }
+        pause(Duration::from_millis(1500));
+        status = set(paths, modes, apply | flags | SDC_ALLOW_CHANGES);
+        diagnostics::log(format!("display_config:apply_adjusted:{status}"));
+        if status != 0 {
+            pause(Duration::from_millis(1500));
+            let mut bare = paths.to_vec();
+            for path in &mut bare {
+                super::recovery::clear_modes(path);
+            }
+            status = set(
+                &bare,
+                &[],
+                apply | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+            );
+            diagnostics::log(format!("display_config:apply_attach_first:{status}"));
+            if status != 0 {
+                return Err(failed(status));
+            }
         }
     }
     // Windows may have chosen other modes than the requested ones.
@@ -640,18 +642,32 @@ pub(super) fn validate_plan(
     paths: &[DISPLAYCONFIG_PATH_INFO],
     modes: &[DISPLAYCONFIG_MODE_INFO],
 ) -> Result<SET_DISPLAY_CONFIG_FLAGS, ManagerError> {
-    validate_plan_with(paths, modes, |flags| unsafe {
-        SetDisplayConfig(Some(paths), Some(modes), flags)
+    let ask = || {
+        validate_plan_with(paths, modes, |paths, modes, flags| unsafe {
+            SetDisplayConfig(Some(paths), (!modes.is_empty()).then_some(modes), flags)
+        })
+    };
+    // Luma: a driver that is still busy with the last change answers like one that cannot do it.
+    ask().or_else(|error| {
+        if !error.to_string().contains("(31)") {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        ask()
     })
 }
 
 fn validate_plan_with(
     paths: &[DISPLAYCONFIG_PATH_INFO],
     modes: &[DISPLAYCONFIG_MODE_INFO],
-    mut validate: impl FnMut(SET_DISPLAY_CONFIG_FLAGS) -> i32,
+    mut validate: impl FnMut(
+        &[DISPLAYCONFIG_PATH_INFO],
+        &[DISPLAYCONFIG_MODE_INFO],
+        SET_DISPLAY_CONFIG_FLAGS,
+    ) -> i32,
 ) -> Result<SET_DISPLAY_CONFIG_FLAGS, ManagerError> {
     let flags = SDC_USE_SUPPLIED_DISPLAY_CONFIG;
-    let status = validate(SDC_VALIDATE | flags);
+    let status = validate(paths, modes, SDC_VALIDATE | flags);
     if status == 0 {
         return Ok(flags);
     }
@@ -660,21 +676,31 @@ fn validate_plan_with(
     // preferences are not exact driver rationals, and some drivers reject best
     // mode selection with ERROR_BAD_CONFIGURATION or ERROR_GEN_FAILURE. Let
     // Windows resolve those timings, then verify every requested property inside
-    // the existing recovery transaction. Never retry malformed/access errors or
-    // relax a complete set of observed timings.
-    if matches!(status, 1610 | 31)
-        && paths.iter().any(|path| {
+    // the existing recovery transaction. Never retry malformed/access errors.
+    // Luma: ERROR_GEN_FAILURE also came for a complete set of observed timings,
+    // when one of three running monitors was to go off and the others to stay.
+    if status == 31 || status == 1610 && paths.iter().any(|path| {
             path.flags & DISPLAYCONFIG_PATH_ACTIVE_FLAG != 0
                 && unsafe { path.targetInfo.Anonymous.modeInfoIdx } == u32::MAX
         })
     {
         let flags = flags | SDC_ALLOW_CHANGES;
-        let retry = validate(SDC_VALIDATE | flags);
+        let retry = validate(paths, modes, SDC_VALIDATE | flags);
         diagnostics::log(format!(
             "display_config:timing_resolution_validation:{retry}"
         ));
         if retry == 0 {
             return Ok(flags);
+        }
+        // Luma: `commit` can attach the monitors first and set their modes afterwards.
+        if status == 31 && retry == 31 {
+            let mut bare = paths.to_vec();
+            bare.iter_mut().for_each(super::recovery::clear_modes);
+            let attach = validate(&bare, &[], SDC_VALIDATE | flags);
+            diagnostics::log(format!("display_config:attach_first_validation:{attach}"));
+            if attach == 0 {
+                return Ok(flags);
+            }
         }
         log_rejected_plan(retry, paths, modes);
         return Err(validation_error(retry));
@@ -1227,7 +1253,7 @@ mod tests {
             desired.outputs[1].refresh_rate_mhz = 100_049;
             let (paths, modes) = plan_layout(&desired, &snapshot).unwrap();
             let mut calls = Vec::new();
-            let flags = validate_plan_with(&paths, &modes, |flags| {
+            let flags = validate_plan_with(&paths, &modes, |_, _, flags| {
                 calls.push(flags);
                 if calls.len() == 1 {
                     status
@@ -1263,10 +1289,30 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_of_known_timings_is_tried_in_other_ways() {
+        let snapshot = active_modes();
+        let (paths, modes) = plan_layout(&snapshot.layout, &snapshot).unwrap();
+        let run = |answers: &[i32]| {
+            let mut calls = Vec::new();
+            let result = validate_plan_with(&paths, &modes, |_, modes, flags| {
+                calls.push((modes.is_empty(), flags.contains(SDC_ALLOW_CHANGES)));
+                answers[calls.len() - 1]
+            });
+            (result.map(|f| f.contains(SDC_ALLOW_CHANGES)).ok(), calls)
+        };
+        assert_eq!(run(&[31, 0]), (Some(true), vec![(false, false), (false, true)]));
+        assert_eq!(run(&[31, 31, 0]), (Some(true), vec![(false, false), (false, true), (true, true)]));
+        assert_eq!(run(&[31, 31, 31]).0, None);
+        // Bad data stays bad, and a known timing that does not fit is not replaced.
+        assert_eq!(run(&[87]), (None, vec![(false, false)]));
+        assert_eq!(run(&[1610]), (None, vec![(false, false)]));
+    }
+
+    #[test]
     fn strict_validation_success_never_enables_mode_changes() {
         let snapshot = active_modes();
         let (paths, modes) = plan_layout(&snapshot.layout, &snapshot).unwrap();
-        let flags = validate_plan_with(&paths, &modes, |flags| {
+        let flags = validate_plan_with(&paths, &modes, |_, _, flags| {
             assert_eq!(flags, SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG);
             0
         })
@@ -1283,12 +1329,12 @@ mod tests {
                 desired.outputs[1].refresh_rate_mhz = 100_049;
             }
             let (paths, modes) = plan_layout(&desired, &snapshot).unwrap();
-            for status in [87, 5, 50, 1610, 31] {
-                if !complete && matches!(status, 1610 | 31) {
+            for status in [87, 5, 50, 1610] {
+                if !complete && status == 1610 {
                     continue;
                 }
                 let mut calls = 0;
-                let result = validate_plan_with(&paths, &modes, |_| {
+                let result = validate_plan_with(&paths, &modes, |_, _, _| {
                     calls += 1;
                     status
                 });
@@ -1305,7 +1351,7 @@ mod tests {
         desired.outputs[1].refresh_rate_mhz = 100_049;
         let (paths, modes) = plan_layout(&desired, &snapshot).unwrap();
         let mut calls = 0;
-        let error = validate_plan_with(&paths, &modes, |_| {
+        let error = validate_plan_with(&paths, &modes, |_, _, _| {
             calls += 1;
             if calls == 1 {
                 1610
@@ -1331,7 +1377,7 @@ mod tests {
         desired.outputs[1].hdr_enabled = Some(false);
         desired.outputs[1].scale_percent = Some(125);
         let (paths, modes) = plan_layout(&desired, &snapshot).unwrap();
-        let flags = validate_plan_with(&paths, &modes, |flags| {
+        let flags = validate_plan_with(&paths, &modes, |_, _, flags| {
             if flags.contains(SDC_ALLOW_CHANGES) {
                 0
             } else {

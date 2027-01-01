@@ -89,7 +89,7 @@ macro_rules! registry {
         }
         pub fn catalog() -> Vec<Value> {
             vec![$(json!({"op":$name,"scope":$scope,"requires_id":$argument,
-                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"requires_light":Op::$kind==Op::Light,"requires_places":Op::$kind==Op::Arrange,"timeout_ms":Op::$kind.timeout_ms()})),+]
+                "confirmation":$confirm,"requires_audio_id":Op::$kind==Op::Bind,"requires_value":Op::$kind==Op::Volume,"requires_light":Op::$kind==Op::Light,"requires_places":Op::$kind.places(),"timeout_ms":Op::$kind.timeout_ms()})),+]
         }
     };
 }
@@ -102,6 +102,7 @@ registry! {
     Delete => ("display.delete","owner",true,true),
     Update => ("display.update","owner",true,false),
     Arrange => ("display.arrange","owner",true,false),
+    Move => ("display.move","owner",false,false),
     Always => ("display.always","owner",true,false),
     Sometimes => ("display.not_always","owner",true,false),
     Restore => ("display.restore","display",false,true),
@@ -140,7 +141,7 @@ pub fn valid_profile(id:&str)->bool {
 
 impl Op {
     pub fn output(self)->bool {
-        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Update|Self::Arrange|Self::Always|Self::Sometimes|Self::Restore|Self::Release|Self::Audio)
+        matches!(self,Self::Display|Self::Bind|Self::Clear|Self::Save|Self::Delete|Self::Update|Self::Arrange|Self::Move|Self::Always|Self::Sometimes|Self::Restore|Self::Release|Self::Audio)
     }
 
     /// Commands in different lanes do not wait for each other. A display switch
@@ -149,13 +150,17 @@ impl Op {
         if self.output() {1} else if self==Self::Script {2} else {0}
     }
 
+    fn places(self)->bool {
+        matches!(self,Self::Arrange|Self::Move)
+    }
+
     fn volume(self)->bool {
         matches!(self,Self::Louder|Self::Quieter|Self::Mute|Self::Volume)
     }
 
     fn timeout_ms(self)->u64 {
         if self==Self::Script {return scripts::LONGEST*1000+5000;}
-        if matches!(self,Self::Display|Self::Arrange) {100000} else if self.output() {90000} else if self.info().3 {18000} else {4500}
+        if matches!(self,Self::Display|Self::Arrange|Self::Move) {100000} else if self.output() {90000} else if self.info().3 {18000} else {4500}
     }
 }
 
@@ -168,7 +173,7 @@ impl Command {
             && self.value.is_none_or(|v| v<=100)
             && self.light.is_some()==(self.op==Op::Light)
             && self.light.as_ref().is_none_or(|l| l.valid())
-            && self.places.is_some()==(self.op==Op::Arrange)
+            && self.places.is_some()==self.op.places()
             && self.places.as_ref().is_none_or(|p|(1..=16).contains(&p.len())
                 && p.iter().all(|s|valid_id(&s.id) && s.x.unsigned_abs()<=100_000 && s.y.unsigned_abs()<=100_000))
             && self.audio_id.as_deref().is_none_or(|id|!id.is_empty() && id.len()<=1024 && !id.chars().any(char::is_control))
@@ -262,6 +267,8 @@ fn rejects_shell_paths_and_unconfirmed_power() {
         json!({"op":"volume.up","value":5}),
         json!({"op":"system.sleep","confirm":true,"approved":true}),
         json!({"op":"display.arrange","id":"Desk"}),
+        json!({"op":"display.move"}),
+        json!({"op":"display.move","id":"Desk","places":[{"id":"1-2","x":0,"y":0}]}),
         json!({"op":"display.arrange","id":"Desk","places":[]}),
         json!({"op":"display.arrange","id":"Desk","places":[{"id":"1-2","x":100001,"y":0}]}),
         json!({"op":"display.apply","id":"Desk","places":[{"id":"1-2","x":0,"y":0}]}),
@@ -292,6 +299,7 @@ fn a_lamp_takes_known_changes_only() {
 fn accepts_named_profiles_and_opaque_audio_ids_only_in_the_right_context() {
     for value in [json!({"op":"display.apply","id":"TV Gaming"}),
                   json!({"op":"display.sleep"}),
+                  json!({"op":"display.move","places":[{"id":"69071-45312","x":-1440,"y":0}]}),
                   json!({"op":"display.arrange","id":"TV Gaming","places":[{"id":"69071-45312","x":-1440,"y":0}]}),
                   json!({"op":"audio.select","id":"{0.0.0.00000000}.{device}"})] {
         assert!(serde_json::from_value::<Command>(value).unwrap().valid());
