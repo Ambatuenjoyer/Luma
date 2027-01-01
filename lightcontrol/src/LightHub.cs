@@ -44,6 +44,7 @@ namespace GoveeDreamView
         public int Vivid { get; set; } = 100;    // colour strength in percent, for lights that look pale or too strong
         [ScriptIgnore] public bool Usb => Id.StartsWith("usb:");
         [ScriptIgnore] public DateTime Seen;     // last answer from the device
+        [ScriptIgnore] public DateTime Streams;  // when it last said that it takes the stream
         [ScriptIgnore] public DateTime Touched;  // last command: a status sent before it must not undo it
     }
 
@@ -101,7 +102,12 @@ namespace GoveeDreamView
             _look = new Timer(_ =>
             {
                 if (!Monitor.TryEnter(_gate, 200)) return;
-                try { if (_store.Devices.Any(d => !d.Usb && Moving(d))) Refresh(false); } finally { Monitor.Exit(_gate); }
+                try
+                {
+                    if (_store.Devices.Any(d => !d.Usb && Moving(d))) Refresh(false);
+                    if (DateTime.UtcNow < _soon) _look.Change(400, 5000); // just started: does it take the stream?
+                }
+                finally { Monitor.Exit(_gate); }
             }, null, Timeout.Infinite, Timeout.Infinite);
             _store = Load(file);
             _store.Removed ??= new List<LightDevice>();
@@ -127,7 +133,9 @@ namespace GoveeDreamView
             }
             _store.Before = null;
             _look.Change(5000, 5000);
+            if (_again.Count > 0) Refresh(false); // a light may still be in the stream from before
         }
+        private DateTime _soon;
 
         private static Store Load(string file)
         {
@@ -407,7 +415,7 @@ namespace GoveeDreamView
         private void Apply(LightDevice d, LightLook want)
         {
             var now = d.Look;
-            _watch.Remove(d.Id);
+            _watch.Remove(d.Id); _again.Remove(d.Id);
             if (d.Usb)
             {
                 if (!want.On) want.Ambient = false;
@@ -425,8 +433,18 @@ namespace GoveeDreamView
             if (_stream == null) want.Ambient = false;
             bool move = _stream != null && want.On && (want.Ambient || !string.IsNullOrEmpty(want.Effect));
             bool moved = _stream != null && _stream.Has(d.Id);
-            if (moved && !move) _stream.Remove(d.Id);
-            if (move) _stream.Set(d, want);
+            if (moved && !move) { _stream.Remove(d.Id); d.Streams = DateTime.MinValue; }
+            else if (!move && d.Streams != DateTime.MinValue)
+            {
+                // Still in the stream from before a restart. There it would miss a plain command now and then.
+                try { using (var c = new GoveeClient(d.Ip, _controlPort)) c.Deactivate(); } catch (Exception ex) { Log.Write("Light " + d.Sku + ": " + ex.Message); }
+                d.Streams = DateTime.MinValue; moved = true;
+            }
+            if (move)
+            {
+                _stream.Set(d, want, d.Split && now.On && DateTime.UtcNow - d.Streams < TimeSpan.FromSeconds(10), now.Brightness);
+                if (!moved) { _soon = DateTime.UtcNow.AddSeconds(3); _look.Change(700, 5000); }
+            }
             else if (!want.On) Send(d, "turn", "{\"value\":0}");
             else
             {
@@ -531,7 +549,7 @@ namespace GoveeDreamView
                 }
                 List<string> ips; HashSet<string> moving;
                 if (!Monitor.TryEnter(_gate, 200)) return;
-                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); moving = new HashSet<string>(_store.Devices.Where(d => !d.Usb && d.Split && Moving(d)).Select(d => d.Ip)); } finally { Monitor.Exit(_gate); }
+                try { ips = _store.Devices.Where(d => !d.Usb).Select(d => d.Ip).ToList(); moving = new HashSet<string>(_store.Devices.Where(d => !d.Usb && d.Split).Select(d => d.Ip)); } finally { Monitor.Exit(_gate); }
                 foreach (var ip in ips) { Ask(sock, ip); if (moving.Contains(ip)) Ask(sock, ip, "status"); }
                 var buf = new byte[8192];
                 var end = DateTime.UtcNow.AddMilliseconds(scan ? 1500 : 700);
@@ -590,7 +608,13 @@ namespace GoveeDreamView
                 var light = _store.Devices.FirstOrDefault(x => x.Ip == ip);
                 if (light == null) return false;
                 light.Seen = DateTime.UtcNow;
-                if (mode) { if (Moving(light)) Streams(light, Str(data, "pt")); return false; }
+                if (mode)
+                {
+                    bool takes = Str(data, "pt") == "uwABsgEJ" && (!data.TryGetValue("onOff", out var lit) || Convert.ToInt32(lit) == 1);
+                    light.Streams = takes && light.Touched.AddSeconds(1.5) < asked ? DateTime.UtcNow : DateTime.MinValue;
+                    if (Moving(light)) { if (light.Touched.AddSeconds(.3) < asked) _stream.Taken(light.Id, takes); Streams(light, Str(data, "pt")); }
+                    return false;
+                }
                 // Lights report a new state a moment late; do not let the slider jump back.
                 if (light.Touched.AddSeconds(1.5) > asked) return false;
                 var look = light.Look.Copy();

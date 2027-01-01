@@ -37,6 +37,10 @@ open(os.path.join(home, 'copies.html'), 'w').write('''<html><canvas id="exCanvas
 var c=document.getElementById('exCanvas').getContext('2d'),palette=['00FF00','00FF00','00FF00'];
 function onCanvasApiEvent(e){if(e.event.indexOf('palette:')===0)palette=e.event.split(':').slice(1);}
 function draw(){requestAnimationFrame(draw);for(var i=0;i<3;i++){c.fillStyle='#'+palette[i];c.fillRect(i*107,0,107,200);}}draw();</script></html>''')
+# Takes a while to show something, as effects do that load or fade in.
+open(os.path.join(home, 'late.html'), 'w').write('''<html><canvas id="exCanvas" width="320" height="200"></canvas><script>
+var c=document.getElementById('exCanvas').getContext('2d'),from=Date.now();
+function draw(){requestAnimationFrame(draw);c.fillStyle=Date.now()-from<1000?'#000':'#00f';c.fillRect(0,0,320,200);}draw();</script></html>''')
 mine = glob.glob(os.path.expanduser('~/Documents/WhirlwindFX/Effects/*.html'))
 for f in mine: open(os.path.join(home, os.path.basename(f)), 'wb').write(open(f, 'rb').read())
 knocks = []
@@ -83,6 +87,9 @@ try:
     ask(op='set', id=A, split=True); ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, split=False, area='right'); ask(op='set', id=B, effect='html:plain.html')
     check('light with segments shows both halves', soon(lambda: len(a.seg) == 10 and near(a.seg[0], (255, 0, 0)) and near(a.seg[9], (0, 0, 255))), a.seg[:1] + a.seg[-1:])
     check('plain light shows its side', soon(lambda: near(b.rgb, (0, 0, 255))), b.rgb)
+    time.sleep(4); a.enters = a.dark = 0; a.log.clear(); ask(op='set', id=A, effect='html:late.html')
+    check('from one effect to the next without a gap', soon(lambda: near(a.seg[0], (0, 0, 255)) and near(a.seg[9], (0, 0, 255)), 20) and a.dark == a.enters == 0 and set(a.log) == {'razer'}, (a.seg[:1], a.dark, a.enters, set(a.log)))
+    ask(op='set', id=A, effect='html:plain.html'); check('and back', soon(lambda: near(a.seg[0], (255, 0, 0)), 20) and a.dark == a.enters == 0, (a.seg[:1], a.dark, a.enters))
     u = look('usb:test'); check('USB light is left alone at first', not u['own'] and u['online'])
     ask(op='set', id='usb:test', effect='html:plain.html'); check('USB light joins in', look('usb:test')['own'] and look('usb:test')['look']['effectName'] == 'Plain & simple')
     ask(op='effect.set', id='plain.html', values={'tone': '#00FF00', 'size': 7})
@@ -121,8 +128,9 @@ try:
     os.remove(store + '.game'); check('it closes: back to before', soon(lambda: not playing() and a.rgb == (0x10, 0x20, 0x30) and not a.stream) and look(A)['look']['color'] == '#102030', a.rgb)
     ask(op='set', id=A, effect='html:plain.html'); ask(op='set', id=B, effect='html:plain.html')
     time.sleep(3); check('the others go on after it was closed', near(at(frame('plain.html'), .2), (0, 255, 0)))
-    ask(op='set', id=B, color='#102030'); time.sleep(3); p.kill(); p.wait(); a.seg = [(0, 0, 0)]; p = start()
+    ask(op='set', id=B, color='#102030'); time.sleep(3); p.kill(); p.wait(); a.seg = [(0, 0, 0)]; a.enters = 0; p = start()
     check('after a restart the effect goes on, a plain light stays plain', soon(lambda: near(a.seg[0], (0, 255, 0)), 45) and look(A)['look']['effect'] == 'html:plain.html' and look(B)['look']['effect'] == '', (a.seg[:1], look(A)['look']['effect'], look(B)['look']['effect'])) # the browser starts anew, as slowly as at first
+    check('and the lamp, still in the stream, does not begin anew', a.enters == 0, a.enters)
     if n: show()
     # A virus scanner has the files for a moment, while they are read at the start and while they are written.
     p.kill(); p.wait(); a.seg = [(0, 0, 0)]; free = [hold(store), hold(os.path.join(home, 'plain.html'))]; p = start(); time.sleep(2); free[0](); time.sleep(.5); free[1]()
