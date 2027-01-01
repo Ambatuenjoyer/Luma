@@ -230,7 +230,7 @@ fn launch(core: Core, r: Routine, game: Option<Game>) -> StatusCode {
 fn undo(state: &Value, step: &commands::Command) -> Option<commands::Command> {
     use commands::Op;
     let text = |v: &Value| v.as_str().map(str::to_owned);
-    let mut back = commands::Command { op: step.op, id: None, audio_id: None, value: None, light: None, confirm: false, approved: false };
+    let mut back = commands::Command { op: step.op, id: None, audio_id: None, value: None, places: None, light: None, confirm: false, approved: false };
     match step.op {
         Op::Display => back.id = Some(text(&state["display"]["active"])?),
         Op::Audio => back.id = Some(text(&state["audio"]["defaults"]["multimedia"])?),

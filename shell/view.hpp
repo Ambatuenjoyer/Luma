@@ -4,6 +4,7 @@
 #include "canvas.hpp"
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 namespace luma {
 enum class Act {
@@ -14,7 +15,7 @@ enum class Act {
   LightMode, LightArea, LightSplit, LightFlip, LightSpeed, LightPalette, SceneLight, SceneLightOpen, SceneShow,
   Downloads, Plugin, PluginItem, GamesOpen, GamesSwitch, NoteOpen, NoteDrop, NoteClear, NoteSettings, NoteAllow, DownloadOpen, DownloadShow, DownloadFolder,
   Month, Today, Day, EventDrop, StartPin, StartItem, StartTab, Folder,
-  Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, MediaBack, MediaSkip,
+  Tray, TrayItem, Clipboard, Snip, DesktopAdd, NextEvent, WeatherOpen, OutputPick, MediaPlay, EffectsAll, EffectsOne, EffectPick, EffectStar, EffectOpen, EffectAdd, EffectSet, EffectSlide, EffectDefaults, EffectGame, MatchOpen, MatchShow, MatchSlide, MatchReset, LightRelease, LightRemove, RemovedPage, LightRestore, ScreenMove, MediaBack, MediaSkip,
   Activity, ActivityTab, ActivitySpan, ActivitySort, ActivityGame, ActivityMark, ActivityAllow, ActivityCourse, // Mark: a place in a chart, only for pointing at
   LumaSettings, LumaSetting, // The settings of Luma itself; Settings is the one of Windows.
   Lock, Sleep, SignOut, Restart, Shutdown, App
@@ -26,7 +27,53 @@ struct Light { std::wstring id, name; bool on = false; unsigned color = 0xffffff
   bool split = false, flip = false, in = true;  // in: part of the scene that is being edited
   bool usb = false, own = false, screen = false; float match[4] = {1, 1, 1, .5f}; std::wstring busy, effect_name; }; // screen: has one that plays a GIF; match: red, green, blue, colour strength (half = unchanged); busy: the other program that drives it
 struct Fx { std::wstring id, title, by; bool favorite = false; int missing = 0; };
-struct FxSetting { std::wstring key, label, type, text, hint; double min = 0, max = 100, number = 0, step = 0; unsigned color = 0; float hue = 0, sat = 1, val = 1; std::vector<std::wstring> values; };
+// A monitor in an arrangement, in pixels of the desktop. dx and dy: how far it is being dragged right now.
+struct Screen { std::wstring id, name; int x = 0, y = 0, w = 1, h = 1; bool main = false; int dx = 0, dy = 0; };
+inline bool overlap(Screen const& a, Screen const& b) { return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h; }
+inline bool touch(Screen const& a, Screen const& b) {
+  bool level = a.y < b.y + b.h && b.y < a.y + a.h, above = a.x < b.x + b.w && b.x < a.x + a.w;
+  return (level && (a.x + a.w == b.x || b.x + b.w == a.x)) || (above && (a.y + a.h == b.y || b.y + b.h == a.y));
+}
+// Windows wants all screens to touch and none to cover another. What was dropped goes to the nearest such place,
+// and lines up with its neighbour when it is almost level. Screens it held together move up to the others.
+inline void settle(std::vector<Screen>& all, int moved) {
+  std::vector<int> rest, done;
+  for (int i = 0; i < int(all.size()); i++) if (i != moved) { if (all[i].main) rest.insert(rest.begin(), i); else rest.push_back(i); }
+  auto fits = [&](Screen const& s) {
+    return std::none_of(done.begin(), done.end(), [&](int i) { return overlap(s, all[i]); }) && std::any_of(done.begin(), done.end(), [&](int i) { return touch(s, all[i]); });
+  };
+  auto place = [&](Screen& s) {
+    if (done.empty() || fits(s)) return;
+    auto along = [](int at, int size, int o, int other) { // Beside the other one: at least a quarter of the smaller side in common.
+      int common = (std::max)(1, (std::min)(size, other) / 4);
+      at = std::clamp(at, o - size + common, o + other - common);
+      for (int line : {o, o + other - size, o + (other - size) / 2}) if (std::abs(at - line) < 160) return line;
+      return at;
+    };
+    Screen best = s; double least = -1;
+    for (int i : done) {
+      auto& o = all[i];
+      int x = along(s.x, s.w, o.x, o.w), y = along(s.y, s.h, o.y, o.h);
+      std::pair<int, int> const spots[] = {{o.x - s.w, y}, {o.x + o.w, y}, {x, o.y - s.h}, {x, o.y + o.h}, {o.x - s.w, o.y}, {o.x + o.w, o.y}, {o.x, o.y - s.h}, {o.x, o.y + o.h}};
+      for (auto [sx, sy] : spots) {
+        Screen t = s; t.x = sx; t.y = sy;
+        double away = std::hypot(double(sx - s.x), double(sy - s.y));
+        if (fits(t) && (least < 0 || away < least)) { best = t; least = away; }
+      }
+    }
+    s = best;
+  };
+  while (!rest.empty()) {
+    auto next = done.empty() ? rest.begin() : std::find_if(rest.begin(), rest.end(), [&](int i) { return fits(all[i]); });
+    if (next == rest.end()) next = rest.begin();
+    int i = *next;
+    rest.erase(next);
+    place(all[i]);
+    done.push_back(i);
+  }
+  if (moved >= 0 && moved < int(all.size())) place(all[moved]);
+}
+struct FxSetting { std::vector<Screen> screens; std::wstring key, label, type, text, hint; double min = 0, max = 100, number = 0, step = 0; unsigned color = 0; float hue = 0, sat = 1, val = 1; std::vector<std::wstring> values; };
 struct FxPage { std::wstring id, title, missing, error, light, note; bool own = false, picked = false; std::vector<FxSetting> settings; };
 struct Scene { std::wstring id, name; };
 struct App {
@@ -812,6 +859,17 @@ class Painter {
       : m.page == Page::Downloads ? (std::max)(0, int(m.downloads.size()) - DownloadRows)
       : m.page == Page::Plugin && has_plugin(m) ? (std::max)(0, int(m.plugins[m.plugin].items.size()) - PluginRows) : 0;
   }
+  static constexpr float ScreensHeight = 200; // instead of the 50 of other rows
+  static bool has_screens(Model const& m) { return std::any_of(m.fx.settings.begin(), m.fx.settings.end(), [](auto& s) { return s.type == L"screens"; }); }
+  // How the arrangement is shown: pixels of the desktop times .scale, from .x and .y on. Room is left around it for dragging.
+  struct Fit { float scale, x, y; };
+  static Fit fit(std::vector<Screen> const& all, float top) {
+    int l = INT_MAX, t = INT_MAX, r = INT_MIN, b = INT_MIN;
+    for (auto& s : all) { l = (std::min)(l, s.x); t = (std::min)(t, s.y); r = (std::max)(r, s.x + s.w); b = (std::max)(b, s.y + s.h); }
+    if (all.empty()) return {1, 0, 0};
+    float scale = (std::min)((Wide - 60) / float((std::max)(1, r - l)), (ScreensHeight - 62) / float((std::max)(1, b - t)));
+    return {scale, FlyoutWidth / 2 - (l + r) / 2.f * scale, top + (ScreensHeight - 12) / 2 - (t + b) / 2.f * scale};
+  }
   static bool has_device(Model const& m) { return m.device >= 0 && m.device < int(m.set().size()); }
   static bool has_plugin(Model const& m) { return m.plugin >= 0 && m.plugin < int(m.plugins.size()); }
   // The panel and the search window lie on a sheet of the same glass as the top bar, this wide around the cards.
@@ -835,7 +893,7 @@ class Painter {
       case Page::Removed: return 66 + 44.f * (std::min)(SceneRows, int(m.removed.size()));
       case Page::Effects: return 82 + (m.effects.empty() ? 60 : (std::min)(FxRows, int(m.effects.size())) * 48.f) + 62;
       case Page::Effect: return 56 + (m.fx.missing.empty() && m.fx.error.empty() ? 0 : 40) + (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f + (m.fx.light.empty() ? 108 : 82); // light: its own settings, a line of text more and a row less
-      case Page::Setup: return 56 + (m.fx.note.empty() ? 0 : 44) + (m.fx.settings.empty() ? 46 : (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f) + 10;
+      case Page::Setup: return (has_screens(m) ? ScreensHeight - 50 : 0) + 56 + (m.fx.note.empty() ? 0 : 44) + (m.fx.settings.empty() ? 46 : (std::min)(SettingRows, int(m.fx.settings.size())) * 50.f) + 10;
       case Page::Settings: return 56 + std::size(LumaRows) * 50.f + 10;
       case Page::Device: return m.in_scene ? 390.f : has_device(m) && m.set()[m.device].screen ? 590.f : 548.f;
       case Page::Activity: return ActivityHeight;
@@ -1397,6 +1455,23 @@ class Painter {
       } else if (s.type == L"entry") {
         entry(m, L"", y + 6);
         if (!m.typing) c.text(s.label, {Pad + 12, y + 6, FlyoutWidth - 50, y + 42}, Align::Left, .6f, false, -1);
+      } else if (s.type == L"screens") {
+        c.layer({Pad, y, FlyoutWidth - Pad, y + ScreensHeight - 12}, inner(), .05f);
+        auto f = fit(s.screens, y);
+        for (int n = 0; n < int(s.screens.size()); n++) {
+          auto& o = s.screens[n];
+          bool held = o.dx || o.dy;
+          float x = f.x + (o.x + o.dx) * f.scale, t = f.y + (o.y + o.dy) * f.scale;
+          Rect r{x + 1, t + 1, x + o.w * f.scale - 1, t + o.h * f.scale - 1};
+          c.fill(r, 5, mix(c.theme.surface, c.theme.text, held ? .3f : .18f));
+          if (!s.key.empty()) control(r, Act::ScreenMove, i * 16 + n, 0, 5);
+          c.outline(r, 5, o.main || held ? c.theme.accent : c.theme.text, o.main || held ? 1 : .3f);
+          float middle = (r.top + r.bottom) / 2;
+          bool two = o.main && r.bottom - r.top > 36;
+          c.text(o.name, {r.left + 3, middle - (two ? 16 : 9), r.right - 3, middle + (two ? 2 : 9)}, Align::Center, .9f, false, -3);
+          if (two) c.text(L"Main", {r.left + 3, middle, r.right - 3, middle + 16}, Align::Center, .55f, false, -3);
+        }
+        y += ScreensHeight - 50;
       } else if (s.type == L"headline") {
         c.text(s.hint, {Pad, y, FlyoutWidth - Pad, y + 19}, Align::Left, .6f, false, -1);
         c.text(s.label, {Pad, y + 18, FlyoutWidth - Pad, y + 44}, Align::Left, 1, true, 1);

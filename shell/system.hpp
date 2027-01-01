@@ -478,6 +478,12 @@ class Lights {
           s.key = o.GetNamedString(L"key"); s.label = o.GetNamedString(L"label"); s.type = o.GetNamedString(L"type");
           s.min = o.GetNamedNumber(L"min", 0); s.max = o.GetNamedNumber(L"max", 100); s.step = o.GetNamedNumber(L"step", 0); s.hint = o.GetNamedString(L"hint", L"");
           for (auto c : o.GetNamedArray(L"values", {})) s.values.push_back(std::wstring(c.GetString()));
+          if (s.type == L"screens") for (auto& line : s.values) { // id|x|y|width|height|main|name
+            Screen one; wchar_t id[65]{}; int main = 0, at = 0;
+            if (s.screens.size() < 16 && swscanf_s(line.c_str(), L"%64[^|]|%d|%d|%d|%d|%d|%n", id, unsigned(std::size(id)), &one.x, &one.y, &one.w, &one.h, &main, &at) == 6 && at && one.w > 0 && one.h > 0) {
+              one.id = id; one.main = main != 0; one.name = line.substr(at); s.screens.push_back(one);
+            }
+          }
           if (now.ValueType() == JsonValueType::Number) s.number = now.GetNumber();
           else if (now.ValueType() == JsonValueType::Boolean) s.number = now.GetBoolean();
           else if (now.ValueType() == JsonValueType::String) s.text = now.GetString();

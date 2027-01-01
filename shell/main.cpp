@@ -1484,6 +1484,28 @@ class Shell {
     }
     redraw();
   }
+  // Drags a screen of an arrangement. Where it was dropped goes to Agent, which keeps it until it is saved.
+  POINT held{}; // where the button went down
+  void move_screen(Hit const& h, HWND w, LPARAM lp, bool done) {
+    int row = h.arg / 16, n = h.arg % 16;
+    if (row >= int(model.fx.settings.size()) || n >= int(model.fx.settings[row].screens.size())) return;
+    auto& s = model.fx.settings[row];
+    auto& one = s.screens[n];
+    float scale = Painter::fit(s.screens, 0).scale * GetDpiForWindow(w) / 96.f;
+    one.dx = int((GET_X_LPARAM(lp) - held.x) / scale); one.dy = int((GET_Y_LPARAM(lp) - held.y) / scale);
+    if (done) {
+      bool moved = one.dx || one.dy;
+      one.x += std::exchange(one.dx, 0); one.y += std::exchange(one.dy, 0);
+      if (moved) {
+        settle(s.screens, n);
+        std::wstring all;
+        for (auto& o : s.screens) all += (all.empty() ? L"" : L";") + o.id + L"," + std::to_wstring(o.x) + L"," + std::to_wstring(o.y);
+        ask(Lights::press(model.fx.id, s.key, all));
+      }
+    }
+    redraw();
+  }
+  void drop_screens() { for (auto& s : model.fx.settings) for (auto& o : s.screens) o.dx = o.dy = 0; }
   // Call before drawing. Asks for the next frame only while something is still moving.
   void animate(View& v, HWND w) {
     if (v.step(now_ms(), float(model.current), theme.motion > 0 && animations())) InvalidateRect(w, nullptr, FALSE);
@@ -1527,7 +1549,7 @@ class Shell {
       case WM_MOUSEMOVE: {
         int i = find(s.view, w, lp, &x);
         if (s.carry(w, lp)) return 0;
-        if (s.drag >= 0 && s.drag < int(s.view.hits.size())) s.slide_to(s.view.hits[s.drag], x, false);
+        if (s.drag >= 0 && s.drag < int(s.view.hits.size())) { auto h = s.view.hits[s.drag]; if (h.act == Act::ScreenMove) s.move_screen(h, w, lp, false); else s.slide_to(h, x, false); }
         else hover(s.view, w, i);
         return 0;
       }
@@ -1536,6 +1558,7 @@ class Shell {
         trace("flyout down hit %d", i);
         s.view.focus = -1;
         if (i >= 0 && s.model.page == Page::Tray) s.press_slot(w, s.view.hits[i], lp);
+        if (i >= 0 && s.view.hits[i].act == Act::ScreenMove) { s.drag = i; s.held = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; SetCapture(w); }
         if (i >= 0 && slider(s.view.hits[i])) { s.drag = i; SetCapture(w); s.slide_to(s.view.hits[i], x, false); }
         return 0;
       }
@@ -1545,13 +1568,16 @@ class Shell {
         if (s.release()) return 0;
         if (s.drag >= 0) {
           int d = std::exchange(s.drag, -1);
+          auto h = d < int(s.view.hits.size()) ? s.view.hits[d] : Hit{};
+          if (h.act == Act::ScreenMove) s.move_screen(h, w, lp, true); // Before the capture goes, which ends a drag.
           ReleaseCapture();
-          if (d < int(s.view.hits.size())) s.slide_to(s.view.hits[d], x, true);
+          if (d < int(s.view.hits.size()) && h.act != Act::ScreenMove) s.slide_to(s.view.hits[d], x, true);
         } else if (i >= 0) s.act(s.view.hits[i]);
         return 0;
       }
-      case WM_CAPTURECHANGED: s.drag = -1; s.release(); return 0;
+      case WM_CAPTURECHANGED: s.drag = -1; s.drop_screens(); s.release(); return 0;
       case WM_MOUSEWHEEL: {
+        if (s.drag >= 0) return 0;
         int to = std::clamp(s.model.scroll - GET_WHEEL_DELTA_WPARAM(wp) / 120, 0, Painter::max_scroll(s.model));
         if (to != s.model.scroll) { s.model.scroll = to; s.view.hover = s.view.focus = s.view.last = -1; s.redraw(); }
         return 0;
@@ -2704,10 +2730,14 @@ void preview(std::wstring const& dir, Theme const& t, std::wstring const& progra
     m.fx = {L"rules.one:game", L"Sample game"}; add(L"boolean", L"On", L"", 1); add(L"page", L"When", L"A game starts"); add(L"page", L"Game", L"Sample game"); add(L"combobox", L"Days", L"Every day"); add(L"combobox", L"Time", L"At any time"); add(L"page", L"Display profile", L"TV Gaming"); add(L"page", L"Sound output", L"Headset"); add(L"page", L"Light scene", L"Leave it"); panel(L"flyout-setup-rule");
     m.fx = {L"server.copies", L"Copies of your setup"}; m.fx.note = L"A new one is made by itself when something changed."; add(L"button", L"Make one now"); add(L"page", L"Today, 18:42", L"This PC"); add(L"page", L"30 December, 23:10", L"OLD-PC, before"); panel(L"flyout-setup-copies");
     m.fx = {L"server.copy:1", L"30 December, 23:10"}; m.fx.note = L"Luma closes for a few seconds. What is there now is saved as a copy first."; add(L"text", L"Pinned apps", L"9"); add(L"text", L"Lights", L"6"); add(L"text", L"Light scenes", L"4"); add(L"text", L"Display profiles", L"3"); add(L"button", L"Put this back"); add(L"button", L"Put it back with these programs"); add(L"text", L"render", L"C:\\Tools\\render.exe --all"); add(L"text", L"tools.json", L"Plugin"); panel(L"flyout-setup-copy");
-    m.fx = {L"displays", L"Displays"}; add(L"page", L"Profiles", L"Desk in use"); add(L"page", L"Save current layout", L"As a new profile"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Shortcuts", L"For 2 profiles"); add(L"page", L"Previous layout", L"Undo the last change"); panel(L"flyout-setup-displays");
-    m.fx = {L"displays.profiles", L"Profiles"}; add(L"page", L"Desk", L"In use, Speakers, Ctrl+Alt+1"); add(L"page", L"TV", L"Television, Ctrl+Alt+2"); panel(L"flyout-setup-profiles");
+    m.fx = {L"displays", L"Displays"}; m.fx.note = L"Desk is in use."; add(L"screens", L""); m.fx.settings[0].screens = {{L"1", L"Ultrawide", 0, 0, 5120, 1440, true}, {L"2", L"Portrait", -1440, -400, 1440, 2560}};
+    add(L"page", L"Profiles", L"Desk in use"); add(L"page", L"Arrange the screens", L"Drag them to where they stand"); add(L"page", L"Monitors", L"2 of 3 on"); add(L"page", L"Sound output", L"Speakers"); add(L"page", L"Shortcuts", L"For 2 profiles and monitors off"); add(L"button", L"Turn the monitors off"); panel(L"flyout-setup-displays");
+    m.fx = {L"displays.dark", L"Turn the monitors off"}; m.fx.note = L"The PC keeps running. A key or the mouse turns them back on."; add(L"text", L"Keys", L"Ctrl+Alt+End"); add(L"entry", L"Other keys, such as Ctrl+Alt+End"); add(L"button", L"No keys for it"); add(L"button", L"Turn them off now"); panel(L"flyout-setup-dark");
+    m.fx = {L"displays.profiles", L"Profiles"}; add(L"page", L"Desk", L"In use, Speakers, Ctrl+Alt+1"); add(L"page", L"TV", L"Television, Ctrl+Alt+2"); add(L"page", L"Save current layout", L"As a new profile"); add(L"page", L"Previous layout", L"Undo the last change"); panel(L"flyout-setup-profiles");
     m.fx = {L"displays.save", L"Save current layout"}; m.fx.note = L"This saves which monitors are on, where they stand, and their resolution."; add(L"entry", L"Name of the profile"); panel(L"flyout-setup-save");
     m.fx = {L"displays.monitors", L"Monitors"}; add(L"page", L"Sample ultrawide", L"5120 \u00D7 1440, 240 Hz, HDR, main"); add(L"page", L"Sample drawing tablet", L"1920 \u00D7 1080, 60 Hz, SDR, with every profile"); add(L"page", L"Sample television", L"Off"); panel(L"flyout-setup-monitors");
+    m.fx = {L"displays.arrange:Desk", L"Desk"}; m.fx.note = L"Drag the screens to where they stand on your desk."; add(L"screens", L""); add(L"button", L"Save in Desk"); add(L"button", L"Put them back");
+    m.fx.settings[0].key = L"move"; m.fx.settings[0].screens = {{L"1", L"Ultrawide", 0, 0, 5120, 1440, true}, {L"2", L"Portrait", -1440, -400, 1440, 2560}, {L"3", L"Tablet", -3000, 700, 1920, 1080}}; settle(m.fx.settings[0].screens, 2); panel(L"flyout-setup-arrange");
     m.fx = effect; m.page = Page::Device; m.device = 2; m.lights[2].screen = m.lights[2].usb = true; panel(L"flyout-device-keyboard"); m.lights[2].screen = m.lights[2].usb = false; m.page = Page::Effect;
   }
   m.fx.light = m.lights[3].id = L"four"; m.fx.own = true; panel(L"flyout-effect-one"); m.fx.light.clear();

@@ -154,6 +154,70 @@ fn place(layout: &Layout, screen: &mut OutputConfig) {
     }
 }
 
+/// Leaves an arrangement that Windows accepts as it is: all screens touch and none
+/// covers another. Otherwise the ones that don't fit move to the nearest place that does.
+fn settle(layout: &mut Layout) {
+    let (mut rest,off):(Vec<_>,Vec<_>)=layout.outputs.drain(..).partition(|o|o.enabled);
+    let main=rest.iter().position(|o|o.primary).unwrap_or(0);
+    let mut done=Layout {outputs:vec![rest.remove(main)]};
+    while !rest.is_empty() {
+        let fits=|o:&OutputConfig|{let mut moved=o.clone(); place(&done,&mut moved); moved.position==o.position && touches(&done,o)};
+        let next=rest.iter().position(fits).unwrap_or(0);
+        let mut screen=rest.remove(next);
+        place(&done,&mut screen);
+        done.outputs.push(screen);
+    }
+    let (x,y)=(done.outputs[0].position.x,done.outputs[0].position.y);
+    for o in &mut done.outputs {o.position.x-=x; o.position.y-=y;}
+    done.outputs.extend(off);
+    *layout=done;
+}
+
+fn touches(layout: &Layout, a: &OutputConfig) -> bool {
+    let (w,h)=(|o:&OutputConfig|o.resolution.width as i32,|o:&OutputConfig|o.resolution.height as i32);
+    layout.outputs.iter().any(|b|{
+        let level=a.position.y<b.position.y+h(b) && b.position.y<a.position.y+h(a);
+        let above=a.position.x<b.position.x+w(b) && b.position.x<a.position.x+w(a);
+        level && (a.position.x+w(a)==b.position.x || b.position.x+w(b)==a.position.x)
+            || above && (a.position.y+h(a)==b.position.y || b.position.y+h(b)==a.position.y)
+    })
+}
+
+fn movable(profile: &Profile) -> bool {
+    profile.layout.outputs.iter().filter(|o|o.enabled).all(|o|o.resolution.width>0 && o.clone_group.is_none())
+}
+
+fn arrange(profile: &mut Profile, places: &[commands::Spot]) -> Result<(),ManagerError> {
+    let on=profile.layout.enabled_output_count();
+    if !movable(profile) {
+        return Err(ManagerError::Validation("Screens that show the same picture cannot be moved here.".into()));
+    }
+    let mut moved=0;
+    for o in profile.layout.outputs.iter_mut().filter(|o|o.enabled) {
+        let key=screen_key(&o.display_id);
+        if let Some(p)=places.iter().find(|p|p.id==key) {o.position=Position{x:p.x,y:p.y}; moved+=1;}
+    }
+    if moved!=on || places.len()!=on {
+        return Err(ManagerError::Validation("The screens of this profile have changed meanwhile. Arrange them again.".into()));
+    }
+    settle(&mut profile.layout);
+    Ok(())
+}
+
+/// Names the screens a profile needs when none of them is there. The manager only says that nothing was changed.
+fn absent(profile: &Profile, config: &AppConfig, current: &Layout) -> Option<String> {
+    let wanted:Vec<_>=profile.layout.outputs.iter().filter(|o|o.enabled).collect();
+    if wanted.is_empty() || wanted.iter().any(|o|resolve(&o.display_id,current)!=Found::Missing) {return None;}
+    let names:Vec<_>=wanted.iter().map(|o|config.display_fingerprints.iter()
+        .find(|f|same_screen(&o.display_id,&f.display_id)).map_or("its screen",|f|f.friendly_name.as_str())).collect();
+    Some(format!("{} needs {}, which the PC does not see. Is it switched on and plugged in?",profile.name,names.join(" or ")))
+}
+
+/// What is plugged in and switched on, whether it shows something or not.
+fn connected(layout: &Layout) -> std::collections::BTreeSet<String> {
+    layout.outputs.iter().map(|o|screen_key(&o.display_id)).collect()
+}
+
 /// Puts a screen into a profile. The profile then also works while a screen is missing.
 fn include(profile: &mut Profile, screen: &OutputConfig) {
     profile.display_options.ignore_missing_displays=true;
@@ -207,7 +271,12 @@ fn bindings(cfg: &AppConfig) -> Vec<Value> {
             (i < 10).then(||format!("{}+{}",base.trim(),(i+1)%10))
         } else {cfg.settings.profile_shortcuts.get(name).cloned()};
         let p=cfg.profiles.iter().find(|p|&p.name==name).unwrap();
-        json!({"name":name,"shortcut":shortcut,"audio":p.audio_output,
+        let screens:Vec<_>=p.layout.outputs.iter().filter(|o|o.enabled && movable(p)).map(|o|{
+            let called=cfg.display_fingerprints.iter().find(|f|same_screen(&o.display_id,&f.display_id)).map(|f|&f.friendly_name);
+            json!({"id":screen_key(&o.display_id),"name":called,"x":o.position.x,"y":o.position.y,
+                "width":o.resolution.width,"height":o.resolution.height,"main":o.primary})
+        }).collect();
+        json!({"screens":screens,"name":name,"shortcut":shortcut,"audio":p.audio_output,
                "ignore_missing":p.display_options.ignore_missing_displays})
     }).collect()
 }
@@ -264,9 +333,47 @@ fn endpoint_ready(sound:&AudioSnapshot,id:&str)->bool {
     sound.unavailable_reason.is_none() && sound.devices.iter().any(|d|d.available && d.output.id==id)
 }
 
+/// When the screens last went dark or came back. A monitor that sleeps can look like one that was unplugged,
+/// and bringing its profile back would only wake it.
+struct Rest { dark:bool, since:Option<Instant> }
+static REST:std::sync::Mutex<Rest>=std::sync::Mutex::new(Rest {dark:false,since:None});
+
+impl Rest {
+    fn hear(&mut self,state:u32) {
+        let dark=state==0; // 0 off, 1 on, 2 dimmed
+        if self.dark!=dark {*self=Self {dark,since:Some(Instant::now())};}
+    }
+    /// Also for a while after waking, because monitors come back one by one.
+    fn resting(&self)->bool {
+        self.dark || self.since.is_some_and(|t|t.elapsed()<Duration::from_secs(20))
+    }
+}
+
+fn listen_for_rest() {
+    use windows_sys::{core::GUID,Win32::{System::Power::{PowerSettingRegisterNotification,DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,POWERBROADCAST_SETTING},UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK}};
+    const CONSOLE_DISPLAY_STATE:GUID=GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+    unsafe extern "system" fn heard(_:*const core::ffi::c_void,_:u32,setting:*const core::ffi::c_void)->u32 {
+        // Windows calls this once at once with the state now, and then at each change.
+        if let Some(s)=unsafe {(setting as *const POWERBROADCAST_SETTING).as_ref()} {
+            if s.DataLength>=4 {
+                let state=unsafe {std::ptr::addr_of!((*(setting as *const POWERBROADCAST_SETTING)).Data).cast::<u32>().read_unaligned()};
+                REST.lock().unwrap_or_else(|e|e.into_inner()).hear(state);
+            }
+        }
+        0
+    }
+    // Both live as long as the program.
+    let how=Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {Callback:Some(heard),Context:std::ptr::null_mut()}));
+    let mut handle=std::ptr::null_mut();
+    let code=unsafe {PowerSettingRegisterNotification(&CONSOLE_DISPLAY_STATE,DEVICE_NOTIFY_CALLBACK,how as *mut _ as _,&mut handle)};
+    if code!=0 {tracing::warn!(code,"no word from Windows when the screens go dark");}
+}
+
 impl Engine {
     fn retry_due(&self,layout:&Layout,sound:&AudioSnapshot)->bool {
-        let changed=self.baseline.as_ref()!=Some(layout)
+        // Only when something was plugged in, switched on or off. What somebody changes in
+        // Windows' own settings stays that way until a profile is picked.
+        let changed=self.baseline.as_ref().map(connected)!=Some(connected(layout))
             || self.waiting_audio.as_ref().is_some_and(|id|endpoint_ready(sound,id));
         self.desired.is_some() && changed && self.attempt.is_some_and(|t|t.elapsed()>=Duration::from_secs(5))
     }
@@ -337,10 +444,20 @@ impl Engine {
                 return Ok(json!({"error":"recovery_pending","detail":"The last switch is still being undone."}));
             }
         }
+        if cmd.op==Display {
+            let config=manager.config();
+            let gone=config.profiles.iter().find(|p|p.name==id).zip(manager.get_layout().ok()).and_then(|(p,now)|absent(p,config,&now));
+            if let Some(detail)=gone {return Ok(json!({"error":"screen_missing","detail":detail}));}
+        }
         match cmd.op {
             Display => self.apply(id)?,
-            Save => {
-                if manager.config().profiles.iter().any(|p|p.name.eq_ignore_ascii_case(id)) {
+            Save | Update => {
+                // Saving over a profile keeps its shortcut and its sound output.
+                let there=manager.config().profiles.iter().any(|p|p.name==id);
+                if cmd.op==Update && !there {
+                    return Err(ManagerError::NotFound("Unknown display profile".into()).into());
+                }
+                if cmd.op==Save && manager.config().profiles.iter().any(|p|p.name.eq_ignore_ascii_case(id)) {
                     return Ok(json!({"error":"profile_exists"}));
                 }
                 manager.save_profile(id)?;
@@ -354,6 +471,7 @@ impl Engine {
                     })?;
                 }
             }
+            Arrange => self.rearrange(id,cmd.places.as_deref().unwrap_or_default())?,
             Always | Sometimes => self.mark(id,cmd.op==Always)?,
             Bind | Clear => manager.set_profile_audio(id,cmd.audio_id.as_deref())?,
             Delete => {
@@ -379,6 +497,26 @@ impl Engine {
         LocalStore(directory().join("profiles.json")).save(&config)?;
         self.manager=None;
         Ok(())
+    }
+
+    /// If the profile is in use, the screens move right away. When Windows refuses, the profile stays as it was.
+    fn rearrange(&mut self, name:&str, places:&[commands::Spot]) -> Result<(),ManagerError> {
+        let manager=self.manager.as_ref().unwrap();
+        let before=manager.config().profiles.iter().find(|p|p.name==name).cloned()
+            .ok_or_else(||ManagerError::NotFound("Unknown display profile".into()))?;
+        let in_use=arranged(&before,&manager.get_layout()?);
+        let mut after=before.clone();
+        arrange(&mut after,places)?;
+        let put=|profile:Profile|move |config:&mut AppConfig|{
+            if let Some(p)=config.profiles.iter_mut().find(|p|p.name==profile.name) {*p=profile;}
+            Ok(())
+        };
+        self.edit(put(after))?;
+        if !in_use {return Ok(());}
+        self.connect().map_err(|e|ManagerError::Backend(e.to_string()))?;
+        let result=self.apply(name);
+        if result.is_err() && !self.manager.as_ref().unwrap().has_pending_confirmation() {self.edit(put(before))?;}
+        result
     }
 
     fn mark(&mut self, key:&str, on:bool) -> Result<(),ManagerError> {
@@ -481,7 +619,7 @@ fn cycle(core:&Core, cmd:Option<commands::Command>)->Result<Value> {
             lock
         }
     };
-    let retry=cmd.is_none() && core.snapshot()["state"]["settings"]["keep_profile"]==true;
+    let retry=cmd.is_none() && !REST.lock().unwrap_or_else(|e|e.into_inner()).resting() && core.snapshot()["state"]["settings"]["keep_profile"]==true;
     let result=cmd.as_ref().map(|command|engine.command(command)).transpose();
     let (display,sound)=engine.observe(retry)?;
     publish(core,display,sound);
@@ -499,6 +637,8 @@ pub async fn execute(core:Core, cmd:commands::Command)->Result<Value> {
 }
 
 pub async fn watch(core:Core)->Result<()> {
+    static ONCE:std::sync::Once=std::sync::Once::new();
+    ONCE.call_once(listen_for_rest);
     loop {
         let c=core.clone();
         let task=tokio::task::spawn_blocking(move||cycle(&c,None));
@@ -527,6 +667,19 @@ pub async fn watch(core:Core)->Result<()> {
 mod tests {
     use super::*;
     use monarch::{DisplayId,MonitorIdentity,OutputConfig,Position,Resolution,Rotation};
+    #[test]
+    fn a_sleeping_screen_is_not_a_missing_one() {
+        let mut rest=Rest {dark:false,since:None};
+        rest.hear(1);
+        assert!(!rest.resting()); // What Windows says at the start is no change.
+        rest.hear(0);
+        assert!(rest.resting());
+        rest.hear(1);
+        assert!(rest.resting()); // They come back one by one.
+        rest.hear(2); // Dimming is not going dark.
+        rest.since=Instant::now().checked_sub(Duration::from_secs(21));
+        assert!(rest.since.is_none() || !rest.resting());
+    }
     fn sample() -> Profile {
         Profile {
             name:"TV Gaming".into(),audio_output:None,display_options:Default::default(),
@@ -617,6 +770,67 @@ mod tests {
         assert!(exclude(&mut tv,&sample().layout.outputs[0].display_id).is_err());
         exclude(&mut tv,&tablet.display_id).unwrap();
         assert!(!tv.layout.outputs[1].enabled && tv.layout.outputs[0].enabled);
+    }
+
+    #[test]
+    fn screens_are_moved_within_a_profile() {
+        let mut desk=sample();
+        desk.layout.outputs=vec![screen(1,0,0,5120,1440),screen(2,-1440,0,1440,2560),screen(3,0,0,0,0)];
+        desk.layout.outputs[0].primary=true;
+        desk.layout.outputs[2].enabled=false;
+        let at=|id:u32,x,y|commands::Spot {id:format!("1-{id}"),x,y};
+        let spot=|p:&Profile,id:u32|{let o=p.layout.outputs.iter().find(|o|o.display_id.target_id==id).unwrap(); (o.position.x,o.position.y)};
+
+        // What fits stays exactly where it was put, seen from the main screen.
+        let mut p=desk.clone();
+        arrange(&mut p,&[at(1,100,50),at(2,5220,-400)]).unwrap();
+        assert_eq!((spot(&p,1),spot(&p,2)),((0,0),(5120,-450)));
+        p.layout.ensure_supported().unwrap();
+        assert_eq!(p.layout.outputs.len(),3);
+
+        // A gap is closed, and nothing ends up on top of another screen.
+        arrange(&mut p,&[at(1,0,0),at(2,-3000,-200)]).unwrap();
+        assert_eq!(spot(&p,2),(-1440,-200));
+        arrange(&mut p,&[at(1,0,0),at(2,-300,0)]).unwrap();
+        assert_eq!(spot(&p,2),(-1440,0));
+
+        for wrong in [vec![at(1,0,0)],vec![at(1,0,0),at(3,0,0)],vec![at(1,0,0),at(2,0,0),at(3,0,0)]] {
+            assert!(arrange(&mut desk.clone(),&wrong).is_err());
+        }
+        desk.layout.outputs[1].clone_group=Some("a".into());
+        assert!(arrange(&mut desk,&[at(1,0,0),at(2,-1440,0)]).is_err());
+    }
+
+    #[test]
+    fn names_the_screen_that_is_missing() {
+        // Another screen on the TV's output is not the TV.
+        let (tv,mut config)=(sample(),AppConfig::default());
+        let mut other=screen(2,0,0,1920,1080);
+        other.display_id.adapter_luid=1;
+        let now=Layout {outputs:vec![screen(1,0,0,5120,1440),other]};
+        assert!(absent(&tv,&config,&now).unwrap().contains("needs its screen"));
+        config.display_fingerprints.push(monarch::DisplayFingerprint {display_id:tv.layout.outputs[0].display_id.clone(),friendly_name:"Beyond TV".into()});
+        assert!(absent(&tv,&config,&now).unwrap().starts_with("TV Gaming needs Beyond TV,"));
+        assert_eq!(absent(&tv,&config,&tv.layout),None);
+        // One of two is enough.
+        let mut both=tv.clone();
+        both.layout.outputs.push(screen(1,3840,0,5120,1440));
+        assert_eq!(absent(&both,&config,&now),None);
+    }
+
+    #[test]
+    fn a_change_made_in_windows_is_kept() {
+        let mut engine=Engine::default();
+        let sound=AudioSnapshot::default();
+        let mut now=Layout {outputs:vec![screen(1,0,0,5120,1440),screen(2,-1440,0,1440,2560)]};
+        engine.desired=Some("Desk".into());
+        engine.baseline=Some(now.clone());
+        engine.attempt=Some(Instant::now()-Duration::from_secs(6));
+        now.outputs[1].position.y=-300;
+        now.outputs[0].hdr_enabled=Some(false);
+        assert!(!engine.retry_due(&now,&sound));
+        now.outputs.push(screen(3,5120,0,1920,1080));
+        assert!(engine.retry_due(&now,&sound));
     }
 
     #[test]
