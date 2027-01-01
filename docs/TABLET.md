@@ -61,7 +61,8 @@ With [Home Assistant on Luma Server](CORE.md#luma-server) its lamps and scenes a
 | | |
 |---|---|
 | On, off, brightness, colour, white | Through Home Assistant if the lamp is there, so its automations and Alexa's view are right at once. Otherwise, or when it does not answer, through the PC |
-| Effects, DreamView, Luma's own scenes, lights on USB | Through the PC. They need it to be on |
+| Effects | Through the PC. While it is off Luma Server plays them, if it knows how: those that only run on the PC are not in the list then |
+| DreamView, Luma's own scenes, lights on USB | Through the PC. They need it to be on |
 | Any change to a lamp that shows an effect at that moment | Through the PC, which has to end the effect first |
 
 **Adjust**, or a second tap on the effect that is on, sets that effect for this lamp alone, as the PC's panel does: the own settings of an HTML effect, colours and speed of a built-in one, and for DreamView the part of the screen. *Use the shared settings again* returns an HTML effect to what all lamps have in common.
