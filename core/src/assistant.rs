@@ -266,6 +266,7 @@ Rules:
 - If no place is named, search the whole profile folder with -Recurse -File -ErrorAction SilentlyContinue, whatever kind of file it is.
 - Found files are shown by Luma: let the command output the file objects themselves. Do not format them or pick properties.
 - Pictures are *.jpg, *.jpeg, *.png, *.gif, *.webp, *.heic, *.bmp. Videos are *.mp4, *.mkv, *.mov, *.avi, *.webm, *.wmv. Several kinds need -Include together with -Recurse.
+- A word that describes some of the files, such as screenshots or invoices, is part of their names: '*screenshot*', not every picture.
 - "From the last days, weeks or months" means LastWriteTime -gt that date, "older than" means LastWriteTime -lt that date. Use Get-Date with AddDays or AddMonths, and units such as 10MB for sizes.
 - Use the full paths below, in single quotes. Prefer one pipeline without variables.
 - Create a file with Set-Content, never with > or .NET methods. To add to a file that exists use Add-Content. Several lines are several values: -Value 'one','two'.

@@ -37,7 +37,7 @@ FILES = {  # size in bytes, age in days
     D / 'movie.mp4': (120 << 20, 40), D / 'archive.zip': (8 << 20, 400), D / 'song.mp3': (4 << 20, 10),
     O / 'notes.txt': (0, 1), O / 'taxes/tax 2025.xlsx': (20000, 200), O / 'taxes/tax 2026.xlsx': (30000, 20), O / 'letter.docx': (15000, 800),
     O / 'todo.txt': (0, 0), P / 'cat.png': (300000, 30), P / 'dog.jpg': (400000, 31), P / 'holiday/beach.jpg': (500000, 300),
-    K / 'readme.md': (100, 12), K / 'screenshot 1.png': (1000, 1), K / 'screenshot 2.png': (1000, 2), K / 'shopping.txt': (0, 3),
+    K / 'readme.md': (100, 12), K / 'screenshot 1.png': (1000, 1), K / 'screenshot 2.png': (1000, 2), K / 'shopping.txt': (0, 3), K / 'wedding.jpg': (1000, 50),
 }
 TEXT = {O / 'notes.txt': 'call the dentist\npassword hint: none\n', O / 'todo.txt': 'buy milk\n', K / 'shopping.txt': 'milk\neggs\n'}
 
@@ -91,7 +91,7 @@ CASES = [
     ('list the 3 newest files on my desktop', lambda r, b, a: b == a and {'screenshot 1.png', 'screenshot 2.png', 'shopping.txt'} <= {f['name'] for f in r['files']} and 'readme.md' not in str(r['files']), True),
     ('which programs use the most memory', lambda r, b, a: b == a and len(r['text']) > 40, True),
     ('how much space is free on C', lambda r, b, a: b == a and any(c.isdigit() for c in r['text']), True),
-    ('zeig mir alle Bilder die aelter als 2 Wochen sind', finds('cat.png', 'dog.jpg', 'beach.jpg'), True),
+    ('zeig mir alle Bilder die aelter als 2 Wochen sind', finds('cat.png', 'dog.jpg', 'beach.jpg', 'wedding.jpg'), True),
     ('finde alle Excel Dateien', finds('tax 2025.xlsx', 'tax 2026.xlsx'), True),
     ('what does my todo file say', says('buy milk'), True),
     ('how many files are in my documents folder', says('5'), True),
