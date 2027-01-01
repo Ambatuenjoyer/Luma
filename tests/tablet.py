@@ -369,7 +369,9 @@ def managed(pc):
     time.sleep(3)
     shot('android-page')
     end, last, ways = time.time() + 120, None, [(1300, 600), (600, 1300)]
-    while not any('Wireless debugging' in n[0] for n in (seen := screen())):
+    while True:
+        seen = screen()
+        if any('Wireless debugging' in n[0] for n in seen): break
         if time.time() > end: find('Wireless debugging', 1)
         # Slowly, or the list flies past it. It still does on a busy machine, so at an end of the list it goes back.
         if seen == last: ways.reverse()
